@@ -16,6 +16,16 @@ function jsonSink(): (e: StreamEvent) => void {
   return (e) => output.write(JSON.stringify(e) + '\n');
 }
 
+/** `--print`: plain text only — no ANSI, no chrome, no tool chatter. */
+function printSink(): (e: StreamEvent) => void {
+  let open = false;
+  return (e) => {
+    if (e.type === 'text_delta') { output.write(e.delta); open = true; }
+    else if (open && (e.type === 'turn_end' || e.type === 'agent_end')) { output.write('\n'); open = false; }
+    else if (e.type === 'error') output.write(`Error: ${e.message}\n`);
+  };
+}
+
 // ---------- Interactive renderer ----------
 
 class Renderer {
@@ -123,7 +133,7 @@ function askJson(callId: CallId, name: string, reason: string): Promise<Approval
 
 async function runOnce(cfg: Config, session: Session, prompt: string, mode: Mode): Promise<void> {
   const renderer = mode === 'interactive' ? new Renderer(cfg) : undefined;
-  const sink = mode === 'json' ? jsonSink() : (e: StreamEvent) => renderer?.handle(e);
+  const sink = mode === 'json' ? jsonSink() : mode === 'print' ? printSink() : (e: StreamEvent) => renderer?.handle(e);
   const controller = new AbortController();
 
   if (mode === 'interactive') {
@@ -202,7 +212,8 @@ program
       const session = opts.resume ? Session.resume(cfg, opts.resume) : Session.create(cfg);
       const mode: Mode = opts.json ? 'json' : opts.print ? 'print' : 'interactive';
 
-      if (!opts.json) {
+      // Headless output must stay clean for piping: no session chrome.
+      if (mode === 'interactive') {
         output.write(pc.dim(`· 会话 ${session.id}　日志 ${session.file}\n`));
       }
 
@@ -211,7 +222,9 @@ program
           // read prompt from stdin in non-interactive mode
           const chunks: string[] = [];
           for await (const c of input) chunks.push(c);
-          await runOnce(cfg, session, chunks.join('').trim(), mode);
+          const fromStdin = chunks.join('').trim();
+          if (!fromStdin) throw new Error('没有输入任务：请提供 prompt 参数，或通过 stdin 传入。');
+          await runOnce(cfg, session, fromStdin, mode);
         } else {
           await runOnce(cfg, session, promptArg, mode);
         }

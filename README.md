@@ -60,7 +60,10 @@ src/
   llm/deepseek.ts   DeepSeek 流式 adapter（thinking + reasoning_content）
   tools/            10 个工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions
-test/core.test.ts   19 个单元测试（不需要 API key）
+test/
+  core.test.ts        19 个单元测试（事件日志/投影/权限/压缩/工具，不需要 API key）
+  integration.test.ts 7 个端到端（真实 AgentLoop + DeepSeek adapter 打本地 mock SSE 服务器）
+  cli.test.ts         4 个 CLI 端到端（独立进程 mock server；--json/--print/--sessions/--resume）
 docs/
   design/0001,0002-decisions.md   已确认决策
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
@@ -71,8 +74,18 @@ docs/
 ## 当前状态
 
 - ✅ 骨架、核心契约、事件日志、投影、LLM adapter、10 个工具、权限、压缩、死循环检测、AgentLoop、CLI
-- ✅ `pnpm test` 19/19、`pnpm run check`、`pnpm run build` 全部通过
-- ⏳ **唯一待办**：填入 `DEEPSEEK_API_KEY` 后做一次真实 API 连通性验证，然后跑端到端验收（30 轮不崩 / `--resume` / JSONL 可回放）
+- ✅ `pnpm test` **30/30**、`pnpm run check`、`pnpm run build` 全部通过
+- ✅ **离线端到端已验证**（本地 mock DeepSeek SSE 服务器，无需真实 key）：
+  - 流式输出、工具真实执行落盘、`reasoning_content` 原样存日志并回传（DeepSeek 带 tools 不回传会 400）
+  - `--json` 可解析 JSONL、`--print` 纯文本、`--sessions`、`--resume` 恢复
+  - **35 步长任务不崩**、日志每行合法 JSON、toolCall/toolResult 数量匹配、resume 可重建
+  - 死循环检测正确终止重复调用
+- ✅ 源码 1872 行（目标 ≤2000 行）
+- ⏳ **唯一待办**：填入 `DEEPSEEK_API_KEY` 后做一次**真实 API** 连通性验证（mock 已覆盖协议层，但真实网络/鉴权/计费未验证）
+
+### 本轮修掉的两个真实缺陷
+1. `--print` 模式之前不输出答案（`Renderer` 只在 interactive 创建）→ 新增 `printSink()`，headless 输出保持纯净可管道。
+2. 无 prompt 且 stdin 关闭时会拿空字符串去请求模型 → 加了明确报错。
 
 ## 已知小问题
 

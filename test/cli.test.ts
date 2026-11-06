@@ -1,0 +1,127 @@
+/**
+ * CLI end-to-end smoke: run the real cli.ts as a child process against a mock
+ * DeepSeek SSE server, with DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL injected via
+ * env. Proves --json emits parseable JSONL, --print, --sessions and --resume,
+ * all without a real API key.
+ *
+ * IMPORTANT: the mock server runs in its OWN child process. An in-process
+ * createServer() would deadlock because spawnSync() blocks vitest's event loop,
+ * so the server could never answer the CLI child's HTTP request.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
+const cli = resolve(root, 'src', 'cli.ts');
+const tsxCli = resolve(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const PORT = 18766;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let mock: ChildProcess | undefined;
+
+const mockSource = `
+const http=require('http');
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  res.writeHead(200,{'Content-Type':'text/event-stream'});
+  const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+  res.write(c({content:'CLI-OK'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
+}).listen(${PORT},'127.0.0.1',()=>console.log('MOCK_READY'));
+`;
+
+async function waitForServer(): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(`${BASE}/ping`, { signal: AbortSignal.timeout(500) });
+      await r.arrayBuffer();
+      return; // any response means the socket is listening
+    } catch { /* not ready */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('mock server did not start');
+}
+
+beforeAll(async () => {
+  const file = join(tmpdir(), `lh-mock-${process.pid}.cjs`);
+  writeFileSync(file, mockSource, 'utf8');
+  mock = spawn(process.execPath, [file], { stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('mock readiness timeout')), 8000);
+    mock!.stdout!.on('data', (d: Buffer) => {
+      if (d.toString().includes('MOCK_READY')) { clearTimeout(timer); resolve(); }
+    });
+    mock!.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+  await waitForServer();
+});
+
+afterAll(() => { mock?.kill(); });
+
+function runCli(args: string[], cwd: string): { stdout: string; stderr: string; status: number | null } {
+  const r = spawnSync(process.execPath, [tsxCli, cli, ...args], {
+    cwd,
+    encoding: 'utf8',
+    // stdin MUST be closed: the CLI creates readline on process.stdin, and an
+    // inherited open pipe makes the child never exit.
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      DEEPSEEK_API_KEY: 'sk-mock',
+      DEEPSEEK_BASE_URL: BASE,
+      HARNESS_SESSIONS_DIR: join(cwd, '.harness', 'sessions'),
+      HARNESS_FOLD_REASONING: 'off',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+    },
+  });
+  return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };
+}
+
+describe('CLI E2E (mock server, no real key)', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-cli-')); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('--json emits parseable JSONL event stream with agent_start/agent_end', () => {
+    const r = runCli(['--json', 'hi'], dir);
+    expect(r.status, `stderr: ${r.stderr}`).toBe(0);
+    const lines = r.stdout.trim().split('\n').filter(Boolean);
+    const events = lines.map((l) => { try { return JSON.parse(l); } catch { return { type: 'INVALID', raw: l }; } });
+    expect(events.some((e) => e.type === 'INVALID')).toBe(false);
+    expect(events[0]?.type).toBe('agent_start');
+    expect(events.at(-1)?.type).toBe('agent_end');
+    expect(events.filter((e) => e.type === 'text_delta').map((e) => e.delta).join('')).toBe('CLI-OK');
+    expect(r.stdout).not.toMatch(/\x1b\[/);
+  });
+
+  it('--print produces plain text answer', () => {
+    const r = runCli(['--print', 'hi'], dir);
+    expect(r.status, `stderr: ${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('CLI-OK');
+  });
+
+  it('--sessions lists the session created by a prior run', () => {
+    const first = runCli(['--json', 'hi'], dir);
+    expect(first.status, `stderr: ${first.stderr}`).toBe(0);
+    const list = runCli(['--sessions'], dir);
+    expect(list.status, `stderr: ${list.stderr}`).toBe(0);
+    expect(list.stdout.trim().split('\n').filter(Boolean).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('--resume restores an existing session', () => {
+    const first = runCli(['--json', 'hi'], dir);
+    const start = first.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((e) => e.type === 'agent_start');
+    const id = start.sessionId as string;
+    expect(id).toBeTruthy();
+    const resumed = runCli(['--json', '--resume', id, 'again'], dir);
+    expect(resumed.status, `stderr: ${resumed.stderr}`).toBe(0);
+    const events = resumed.stdout.trim().split('\n').map((l) => JSON.parse(l));
+    expect(events[0]?.type).toBe('agent_start');
+    expect(events.at(-1)?.type).toBe('agent_end');
+  });
+});
