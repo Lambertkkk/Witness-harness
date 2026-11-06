@@ -10,3 +10,8 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+
+# local debug scratch
+_mock.cjs
+_out.txt
+_err.txt

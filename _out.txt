@@ -1,5 +1,0 @@
-{"type":"agent_start","sessionId":"ff7dda61-6dba-407d-9a75-1c35aec2f7ea"}
-{"type":"turn_start","turnId":"88e3b35a-ca2b-4b8b-b17f-49d3e01b09dc"}
-{"type":"text_delta","delta":"CLI-OK"}
-{"type":"turn_end","turnId":"88e3b35a-ca2b-4b8b-b17f-49d3e01b09dc","reason":"completed"}
-{"type":"agent_end","sessionId":"ff7dda61-6dba-407d-9a75-1c35aec2f7ea","reason":"completed"}
