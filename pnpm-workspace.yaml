@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - openai@7.53.0
+onlyBuiltDependencies:
+  - esbuild

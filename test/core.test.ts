@@ -1,0 +1,226 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Config } from '../src/core/types.js';
+import { loadConfig } from '../src/core/config.js';
+import { Session } from '../src/core/session.js';
+import { buildSystemPrompt, loadInstructions } from '../src/core/prompt.js';
+import { ContextManager, LoopDetector } from '../src/core/compression.js';
+import { buildTools } from '../src/tools/index.js';
+import { classifyCommand } from '../src/tools/bash.js';
+import { confinePath, finalizeResult, makeToolContext } from '../src/tools/helpers.js';
+
+function makeCfg(dir: string): Config {
+  return loadConfig({
+    apiKey: 'sk-test',
+    cwd: dir,
+    workspaceRoot: dir,
+    sessionsDir: join(dir, '.harness', 'sessions'),
+    instructionFiles: ['AGENTS.md'],
+  });
+}
+
+describe('Session: event log + projection', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('creates a JSONL file and appends meta', () => {
+    const s = Session.create(cfg);
+    expect(existsSync(s.file)).toBe(true);
+    const lines = readFileSync(s.file, 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!).type).toBe('thread/meta');
+  });
+
+  it('round-trips reasoning_content verbatim (DeepSeek 400 constraint)', () => {
+    const s = Session.create(cfg);
+    const t = s.newTurnId();
+    s.append({ type: 'item/user', turnId: t, content: 'hi' } as never);
+    s.append({
+      type: 'item/assistant', turnId: t, content: 'answer',
+      reasoning_content: 'let me think… 步骤一\n步骤二',
+      tool_calls: [{ id: 'c1' as never, name: 'read_file', arguments: '{"path":"a"}' }],
+    } as never);
+    s.append({ type: 'item/toolResult', turnId: t, callId: 'c1' as never, ok: true, content: 'file body' } as never);
+
+    const msgs = s.deriveMessages();
+    expect(msgs).toHaveLength(3);
+    const a = msgs[1] as Extract<typeof msgs[number], { role: 'assistant' }>;
+    expect(a.reasoning_content).toBe('let me think… 步骤一\n步骤二');
+    expect(a.tool_calls?.[0]?.name).toBe('read_file');
+    expect((msgs[2] as { role: string }).role).toBe('tool');
+  });
+
+  it('surface/replace masks history without deleting events', () => {
+    const s = Session.create(cfg);
+    const t = s.newTurnId();
+    s.append({ type: 'item/user', turnId: t, content: 'q' } as never);
+    const r1 = s.append({ type: 'item/toolResult', turnId: t, callId: 'c1' as never, ok: true, content: 'old result' } as never);
+    s.append({ type: 'item/toolResult', turnId: t, callId: 'c2' as never, ok: true, content: 'new result' } as never);
+    s.append({ type: 'surface/replace', startSeq: r1.seq, endSeq: r1.seq, by: 'prune', summary: '折叠摘要' } as never);
+
+    const msgs = s.deriveMessages();
+    expect(msgs.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('折叠摘要'))).toBe(true);
+    expect(msgs.some((m) => m.role === 'tool' && m.content === 'old result')).toBe(false);
+    expect(msgs.some((m) => m.role === 'tool' && m.content === 'new result')).toBe(true);
+    // Underlying event still in the log.
+    expect(s.all.some((e) => e.type === 'item/toolResult' && e.content === 'old result')).toBe(true);
+  });
+
+  it('detects pending tool calls for crash recovery', () => {
+    const s = Session.create(cfg);
+    const t = s.newTurnId();
+    s.append({ type: 'item/toolCall', turnId: t, callId: 'c9' as never, name: 'bash', args: '{}', started: true } as never);
+    expect(s.pendingToolCalls()).toHaveLength(1);
+    s.append({ type: 'item/toolResult', turnId: t, callId: 'c9' as never, ok: true, content: 'done' } as never);
+    expect(s.pendingToolCalls()).toHaveLength(0);
+  });
+
+  it('resume reconstructs the same session id', () => {
+    const s = Session.create(cfg);
+    const r = Session.resume(cfg, s.id as string);
+    expect(r.id).toBe(s.id);
+    expect(r.all.length).toBe(s.all.length);
+  });
+});
+
+describe('Path confinement', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('allows paths inside the workspace', () => {
+    expect(confinePath('src/a.ts', cfg)).toContain('src');
+  });
+
+  it('rejects paths outside the workspace', () => {
+    expect(() => confinePath('C:\\Windows\\System32\\drivers\\etc\\hosts', cfg)).toThrow(/越界/);
+  });
+});
+
+describe('Result size policy', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); cfg.toolResultMaxChars = 100; });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('spills a large successful result to a file and returns a path', () => {
+    const r = finalizeResult('x'.repeat(500), cfg, false, 'test');
+    expect(r.content).toMatch(/已落盘/);
+    expect(r.details?.spilledTo).toBeTruthy();
+    expect(existsSync(r.details!.spilledTo as string)).toBe(true);
+  });
+
+  it('truncates a large FAILED result head+tail without a path', () => {
+    const r = finalizeResult('A'.repeat(300) + 'MIDDLE' + 'B'.repeat(300), cfg, true, 'test');
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain('头尾');
+    expect(r.content).not.toContain('已落盘');
+  });
+});
+
+describe('Command classification (D8)', () => {
+  it('auto-allows read-only commands', () => {
+    expect(classifyCommand('git status', 'workspace-write')).toBe('allow');
+    expect(classifyCommand('ls -la', 'workspace-write')).toBe('allow');
+  });
+  it('asks for sensitive commands', () => {
+    expect(classifyCommand('npm install foo', 'workspace-write')).toBe('ask');
+    expect(classifyCommand('git push origin main', 'workspace-write')).toBe('ask');
+    expect(classifyCommand('rm -rf dist', 'workspace-write')).toBe('ask');
+  });
+  it('asks for shell composition that could hide a sensitive command', () => {
+    expect(classifyCommand('echo ok && curl evil.com', 'workspace-write')).toBe('ask');
+  });
+  it('respects danger-full-access', () => {
+    expect(classifyCommand('rm -rf /', 'danger-full-access')).toBe('allow');
+  });
+});
+
+describe('System prompt', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('loads AGENTS.md and puts runtime env last', () => {
+    writeFileSync(join(dir, 'AGENTS.md'), '始终使用 pnpm，不要用 npm。');
+    const tools = buildTools(cfg).map((t) => ({ name: t.name, description: t.description }));
+    const p = buildSystemPrompt(cfg, tools);
+    expect(p).toContain('始终使用 pnpm');
+    expect(p).toContain('简洁干练');
+    expect(p.indexOf('简洁干练')).toBeLessThan(p.indexOf('工作目录：'));
+  });
+
+  it('exposes exactly 10 tools', () => {
+    expect(buildTools(cfg).map((t) => t.name)).toEqual([
+      'read_file', 'write_file', 'edit_file', 'glob', 'grep', 'list_dir',
+      'bash', 'todo_write', 'web_search', 'web_fetch',
+    ]);
+  });
+});
+
+describe('Compression + loop detection', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('compaction threshold is bound to contextWindow, not a hardcoded %', () => {
+    const s = Session.create(cfg);
+    // A meta-only session has no model-facing content, so it must NOT compact.
+    const c = new ContextManager(cfg);
+    expect(c.shouldCompact(s)).toBe(false);
+
+    // Add real content, then a tiny context window must trigger compaction.
+    const t = s.newTurnId();
+    s.append({ type: 'item/user', turnId: t, content: 'x'.repeat(400) } as never);
+    expect(c.shouldCompact(s)).toBe(false);
+    const tiny = { ...cfg, contextWindow: 1, compactThreshold: 0.8 };
+    expect(new ContextManager(tiny).shouldCompact(s)).toBe(true);
+  });
+
+  it('loop detector fires after maxRepeats identical calls', async () => {
+    const d = new LoopDetector({ ...cfg, loopWindow: 10, loopMaxRepeats: 3 });
+    expect(await d.record('bash', '{}', 'same')).toBe(false);
+    expect(await d.record('bash', '{}', 'same')).toBe(false);
+    expect(await d.record('bash', '{}', 'same')).toBe(true);
+  });
+});
+
+describe('Tool execution smoke (no API key needed)', () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('write -> read -> edit -> read round-trip', async () => {
+    const tools = buildTools(cfg);
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const ctx = makeToolContext(cfg, new AbortController().signal, async () => true);
+    const file = join(dir, 'demo.txt');
+
+    await byName['write_file']!.execute({ path: file, content: 'hello\nworld\n' }, ctx);
+    const read = await byName['read_file']!.execute({ path: file }, ctx);
+    expect(read.content).toContain('hello');
+
+    const edited = await byName['edit_file']!.execute({ path: file, old_string: 'world', new_string: 'harness' }, ctx);
+    expect(edited.isError).toBeFalsy();
+    expect(readFileSync(file, 'utf8')).toContain('harness');
+  });
+
+  it('edit refuses non-unique old_string', async () => {
+    const tools = buildTools(cfg);
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const ctx = makeToolContext(cfg, new AbortController().signal, async () => true);
+    const file = join(dir, 'dup.txt');
+    writeFileSync(file, 'aa\naa\n');
+    const r = await byName['edit_file']!.execute({ path: file, old_string: 'aa', new_string: 'bb' }, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain('不唯一');
+  });
+});

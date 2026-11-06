@@ -1,0 +1,154 @@
+/**
+ * Core contracts. Everything the model can see must be reconstructable from the
+ * append-only event log. See docs/design/0001-decisions.md and 0002-decisions.md.
+ */
+
+// ---------- Branded ids ----------
+
+export type SessionId = string & { readonly __brand: 'SessionId' };
+export type Seq = number & { readonly __brand: 'Seq' };
+export type CallId = string & { readonly __brand: 'CallId' };
+export type TurnId = string & { readonly __brand: 'TurnId' };
+
+export const asSeq = (n: number): Seq => n as Seq;
+export const asSessionId = (s: string): SessionId => s as SessionId;
+export const asCallId = (s: string): CallId => s as CallId;
+export const asTurnId = (s: string): TurnId => s as TurnId;
+
+// ---------- Model-facing blocks ----------
+
+export type TextBlock = { type: 'text'; text: string };
+export type ImageBlock = { type: 'image'; data: string; mimeType: string };
+export type ContentBlock = TextBlock | ImageBlock;
+
+export type ToolCall = {
+  id: CallId;
+  name: string;
+  /** Raw JSON string, exactly as the model produced it. */
+  arguments: string;
+};
+
+/** A message in derived model-facing history. */
+export type Message =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string | ContentBlock[] }
+  | {
+      role: 'assistant';
+      content: string | null;
+      /** DeepSeek thinking mode: MUST be passed back verbatim on every later
+       * request that carries `tools`, or the API returns 400. */
+      reasoning_content?: string;
+      tool_calls?: ToolCall[];
+    }
+  | { role: 'tool'; tool_call_id: CallId; content: string };
+
+// ---------- Event log (append-only, one JSON object per JSONL line) ----------
+
+export type PermissionMode = 'read-only' | 'workspace-write' | 'danger-full-access';
+
+export type Event =
+  | { seq: Seq; type: 'thread/meta'; sessionId: SessionId; cwd: string; createdAt: string; model: string; contextWindow: number }
+  | { seq: Seq; type: 'turn/start'; turnId: TurnId; trigger: 'user' | 'resume' | 'steer' }
+  | { seq: Seq; type: 'item/user'; turnId: TurnId; content: string | ContentBlock[] }
+  | { seq: Seq; type: 'item/assistant'; turnId: TurnId; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] }
+  | { seq: Seq; type: 'item/toolCall'; turnId: TurnId; callId: CallId; name: string; args: string; started: boolean }
+  | { seq: Seq; type: 'item/toolResult'; turnId: TurnId; callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown> }
+  | { seq: Seq; type: 'turn/end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget'; error?: string }
+  /** Log-only: config + tools, deliberately NOT the prompt (KV-cache stability). */
+  | { seq: Seq; type: 'request/header'; model: string; tools: string[]; permissionMode: PermissionMode }
+  /** Masks a region of history WITHOUT deleting it. Used by compaction. */
+  | { seq: Seq; type: 'surface/replace'; startSeq: Seq; endSeq: Seq; by: 'compaction' | 'prune'; summary: string }
+  | { seq: Seq; type: 'approval/request'; callId: CallId; name: string; reason: string }
+  | { seq: Seq; type: 'approval/decision'; callId: CallId; decision: 'accept' | 'decline' | 'cancel' }
+  | { seq: Seq; type: 'inbox/splice'; target: 'next-step' | 'next-turn'; content: string };
+
+// ---------- Stream events emitted by runTurn() ----------
+
+export type StreamEvent =
+  | { type: 'agent_start'; sessionId: SessionId }
+  | { type: 'turn_start'; turnId: TurnId }
+  | { type: 'text_delta'; delta: string }
+  | { type: 'reasoning_delta'; delta: string }
+  | { type: 'tool_start'; callId: CallId; name: string; args: string }
+  | { type: 'tool_end'; callId: CallId; name: string; ok: boolean; summary: string }
+  | { type: 'approval_request'; callId: CallId; name: string; reason: string }
+  | { type: 'turn_end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget' }
+  | { type: 'agent_end'; sessionId: SessionId; reason: 'completed' | 'aborted' | 'error' | 'budget' }
+  | { type: 'error'; message: string };
+
+// ---------- Tool definition ----------
+
+export type ToolResult = {
+  /** Model-facing text. */
+  content: string;
+  /** Optional structured detail, never sent to the model. */
+  details?: Record<string, unknown>;
+  /** Tool failed (distinct from an exception). */
+  isError?: boolean;
+};
+
+export type ToolContext = {
+  cwd: string;
+  workspaceRoot: string;
+  signal: AbortSignal;
+  permissionMode: PermissionMode;
+  /** Emit progress (e.g. streaming partial output). */
+  onUpdate?: (text: string) => void;
+  /** Ask the user for a one-shot approval. Returns false on any non-accept. */
+  askApproval: (reason: string) => Promise<boolean>;
+  /** Resolve a path and confine it to the workspace. Throws on escape. */
+  resolvePath: (p: string, opts?: { mustExist?: boolean }) => string;
+};
+
+export type ToolDef = {
+  name: string;
+  label: string;
+  description: string;
+  /** JSON Schema object (derived from Zod). */
+  parameters: Record<string, unknown>;
+  /** Whether this tool may run concurrently with others. */
+  parallel: boolean;
+  /** 'read' | 'write' | 'execute' | 'network' | 'state' */
+  category: 'read' | 'write' | 'execute' | 'network' | 'state';
+  execute: (args: unknown, ctx: ToolContext) => Promise<ToolResult> | ToolResult;
+};
+
+// ---------- Config ----------
+
+export type Config = {
+  apiKey: string;
+  baseURL: string;
+  model: string;
+  contextWindow: number;
+  permissionMode: PermissionMode;
+  workspaceRoot: string;
+  cwd: string;
+  /** Enable DeepSeek thinking mode. */
+  thinking: boolean;
+  reasoningEffort: 'low' | 'high' | 'max';
+  /** Fraction of contextWindow that triggers pruning. */
+  compactThreshold: number;
+  /** Max chars of a tool result kept inline before spilling to disk. */
+  toolResultMaxChars: number;
+  /** Max chars of bash output kept inline. */
+  bashMaxChars: number;
+  /** Max results for glob/grep. */
+  searchMaxResults: number;
+  /** Max parallel tool calls per batch. */
+  maxParallelToolCalls: number;
+  /** Tool timeout in ms. */
+  toolTimeoutMs: number;
+  /** Loop-detection window / repeat threshold. */
+  loopWindow: number;
+  loopMaxRepeats: number;
+  /** Directory holding session JSONL files. */
+  sessionsDir: string;
+  /** Project instruction file names, in load order. */
+  instructionFiles: string[];
+  /** Max bytes of instruction content. */
+  instructionMaxBytes: number;
+  /** Fold reasoning in interactive TUI (full text still in JSONL + --json). */
+  foldReasoning: boolean;
+};
+
+export type ApprovalDecision = 'accept' | 'decline' | 'cancel';

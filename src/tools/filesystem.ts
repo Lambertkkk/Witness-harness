@@ -1,0 +1,235 @@
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { z, toJSONSchema } from '../core/zod.js';
+import type { Config, ToolDef, ToolContext, ToolResult } from '../core/types.js';
+import { finalizeResult, capResults, ensureParentDir, describeStat } from './helpers.js';
+
+const readFileSchema = z.object({
+  path: z.string().describe('文件路径（绝对或相对工作区）'),
+  offset: z.number().int().min(1).optional().describe('起始行（1-based）'),
+  limit: z.number().int().min(1).optional().describe('最多读取行数，默认 2000'),
+});
+
+const writeFileSchema = z.object({
+  path: z.string().describe('目标文件路径'),
+  content: z.string().describe('完整文件内容'),
+});
+
+const editFileSchema = z.object({
+  path: z.string().describe('目标文件路径'),
+  old_string: z.string().describe('要替换的原文（必须精确且唯一）'),
+  new_string: z.string().describe('替换后的新文本'),
+});
+
+const globSchema = z.object({
+  pattern: z.string().describe('glob 模式，例如 "src/**/*.ts"'),
+  path: z.string().optional().describe('搜索根目录，默认工作区'),
+});
+
+const grepSchema = z.object({
+  pattern: z.string().describe('正则表达式'),
+  path: z.string().optional().describe('搜索根目录，默认工作区'),
+  include: z.string().optional().describe('文件名过滤，例如 "*.ts"'),
+});
+
+const listDirSchema = z.object({
+  path: z.string().optional().describe('目录路径，默认工作区'),
+});
+
+/** Minimal glob -> regex, supporting **, *, ?, and character classes. */
+function globToRegex(pattern: string): RegExp {
+  let out = '^';
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === '*') {
+      if (pattern[i + 1] === '*') {
+        out += '.*';
+        i++;
+      } else out += '[^/\\\\]*';
+    } else if (c === '?') out += '[^/\\\\]';
+    else if (c === '.') out += '\\.';
+    else if (c === '/') out += '[/\\\\]';
+    else out += c.replace(/[+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(out + '$');
+}
+
+const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', '.harness', 'coverage', '.pnpm']);
+
+function walk(root: string, cfg: Config, out: string[] = [], depth = 0): string[] {
+  if (depth > 20) return out;
+  let entries;
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    if (IGNORE_DIRS.has(e.name)) continue;
+    const full = join(root, e.name);
+    if (e.isDirectory()) walk(full, cfg, out, depth + 1);
+    else out.push(full);
+  }
+  return out;
+}
+
+function toRel(p: string, cfg: Config): string {
+  const r = relative(cfg.workspaceRoot, p);
+  return r || '.';
+}
+
+export function buildFilesystemTools(cfg: Config): ToolDef[] {
+  const readFile: ToolDef = {
+    name: 'read_file',
+    label: '读取文件',
+    description:
+      '读取文件内容，支持 offset/limit 分段读取。' +
+      '优先用本工具而不是 bash cat：大文件会自动截断并给出继续读取的提示。' +
+      '编辑文件前必须先 read_file。',
+    parameters: toJSONSchema(readFileSchema),
+    parallel: true,
+    category: 'read',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = readFileSchema.parse(args);
+      const file = ctx.resolvePath(a.path, { mustExist: true });
+      const all = readFileSync(file, 'utf8').split(/\r?\n/);
+      const offset = (a.offset ?? 1) - 1;
+      const limit = a.limit ?? 2000;
+      const slice = all.slice(offset, offset + limit);
+      const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
+      return finalizeResult(header + slice.join('\n'), cfg, false, 'read');
+    },
+  };
+
+  const writeFile: ToolDef = {
+    name: 'write_file',
+    label: '写文件',
+    description:
+      '把完整内容写入文件（覆盖）。对已有文件必须先 read_file。' +
+      '路径会被限制在工作区内。',
+    parameters: toJSONSchema(writeFileSchema),
+    parallel: false,
+    category: 'write',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = writeFileSchema.parse(args);
+      const file = ctx.resolvePath(a.path);
+      ensureParentDir(file);
+      writeFileSync(file, a.content, 'utf8');
+      return { content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`, details: { path: file } };
+    },
+  };
+
+  const editFile: ToolDef = {
+    name: 'edit_file',
+    label: '编辑文件',
+    description:
+      '用精确字符串替换修改文件：old_string 必须与文件内容完全一致、且在文件中只出现一次。' +
+      '必须先 read_file。若匹配不唯一，本工具会拒绝修改并给出提示，请提供更长的上下文再试。',
+    parameters: toJSONSchema(editFileSchema),
+    parallel: false,
+    category: 'write',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = editFileSchema.parse(args);
+      const file = ctx.resolvePath(a.path, { mustExist: true });
+      const text = readFileSync(file, 'utf8');
+      let count = 0;
+      let idx = 0;
+      while ((idx = text.indexOf(a.old_string, idx)) !== -1) { count++; idx += a.old_string.length; }
+      if (count === 0) {
+        return {
+          content: `编辑失败：在 ${toRel(file, cfg)} 中找不到 old_string。请重新 read_file 确认原文（注意缩进与换行）。`,
+          isError: true,
+        };
+      }
+      if (count > 1) {
+        return {
+          content: `编辑失败：old_string 在 ${toRel(file, cfg)} 中出现 ${count} 次，不唯一。请提供更长的上下文使其唯一，或分多次替换。`,
+          isError: true,
+        };
+      }
+      writeFileSync(file, text.replace(a.old_string, a.new_string), 'utf8');
+      return { content: `已修改 ${toRel(file, cfg)}`, details: { path: file } };
+    },
+  };
+
+  const glob: ToolDef = {
+    name: 'glob',
+    label: '文件匹配',
+    description:
+      '按 glob 模式查找文件路径，结果按修改时间排序，最多返回 100 条。' +
+      '优先用本工具而不是 bash find/ls。',
+    parameters: toJSONSchema(globSchema),
+    parallel: true,
+    category: 'read',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = globSchema.parse(args);
+      const root = ctx.resolvePath(a.path ?? cfg.cwd);
+      const re = globToRegex(a.pattern);
+      const matches = walk(root, cfg)
+        .filter((p) => re.test(toRel(p, cfg).split(sep).join('/')))
+        .map((p) => ({ p, m: statSync(p).mtimeMs }))
+        .sort((x, y) => y.m - x.m)
+        .map((x) => x.p);
+      const capped = capResults(matches, cfg, 'glob');
+      const lines = capped.items.map((p) => toRel(p, cfg));
+      const tail = capped.truncated ? `\n… 已截断，共 ${capped.total} 个匹配（上限 ${cfg.searchMaxResults}）。请缩小 pattern。` : '';
+      return { content: lines.length ? lines.join('\n') + tail : '（无匹配文件）' };
+    },
+  };
+
+  const grep: ToolDef = {
+    name: 'grep',
+    label: '内容搜索',
+    description:
+      '在文件内容中按正则搜索，输出 文件:行号:内容，最多 100 条。' +
+      '优先用本工具而不是 bash rg/grep。',
+    parameters: toJSONSchema(grepSchema),
+    parallel: true,
+    category: 'read',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = grepSchema.parse(args);
+      const root = ctx.resolvePath(a.path ?? cfg.cwd);
+      let re: RegExp;
+      try { re = new RegExp(a.pattern); } catch (e) {
+        return { content: `无效的正则：${(e as Error).message}`, isError: true };
+      }
+      const hits: string[] = [];
+      for (const file of walk(root, cfg)) {
+        if (a.include && !globToRegex(a.include).test(file.split(sep).pop() ?? '')) continue;
+        let lines: string[];
+        try { lines = readFileSync(file, 'utf8').split(/\r?\n/); } catch { continue; }
+        for (let i = 0; i < lines.length; i++) {
+          if (re.test(lines[i]!)) {
+            hits.push(`${toRel(file, cfg)}:${i + 1}:${lines[i]!.slice(0, 300)}`);
+            if (hits.length >= cfg.searchMaxResults + 1) break;
+          }
+        }
+        if (hits.length >= cfg.searchMaxResults + 1) break;
+      }
+      const capped = capResults(hits, cfg, 'grep');
+      const tail = capped.truncated ? `\n… 已截断，超过 ${cfg.searchMaxResults} 条。请缩小范围。` : '';
+      return { content: hits.length ? capped.items.join('\n') + tail : '（无匹配）' };
+    },
+  };
+
+  const listDir: ToolDef = {
+    name: 'list_dir',
+    label: '列目录',
+    description: '列出目录内容（文件/目录 + 大小）。优先用本工具而不是 bash ls。',
+    parameters: toJSONSchema(listDirSchema),
+    parallel: true,
+    category: 'read',
+    execute(args: unknown, ctx: ToolContext): ToolResult {
+      const a = listDirSchema.parse(args);
+      const dir = ctx.resolvePath(a.path ?? cfg.cwd);
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) {
+        return { content: `无法列目录：${(e as Error).message}`, isError: true };
+      }
+      const lines = entries.map((e) => {
+        const full = join(dir, e.name);
+        const kind = e.isDirectory() ? '目录' : `${statSync(full).size} B`;
+        return `${e.isDirectory() ? '▸' : ' '} ${e.name}  (${kind})`;
+      });
+      return { content: lines.length ? lines.join('\n') : '（空目录）' };
+    },
+  };
+
+  return [readFile, writeFile, editFile, glob, grep, listDir];
+}
