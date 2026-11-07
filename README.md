@@ -63,6 +63,9 @@ pnpm test          # vitest（45 个测试，不需要 API key）
 | 项目约定 | 启动读 `AGENTS.md` / `HARNESS.md`，压缩后重注入 |
 | 死循环 | SHA-256 滑窗 10/5（抄 crush） |
 | `max_tokens` | **不发送**，走 provider 默认（[ADR 0005](docs/design/0005-max-tokens.md)）；截断时明确提示 |
+| Skills | `.harness/skills/*.md` 或 `~/.witness-harness/skills/*.md`；`/skill` 查看/激活 |
+| MCP | `.harness/mcp.json` 配置 server；`/mcp` 查看状态；工具自动注册 |
+| 多行输入 | `\` 续行 |
 | TUI | [ADR 0007](docs/design/0007-tui-statusbar.md)：Hermes 状态栏型 — 横幅 + 持久状态栏（模型/token/进度条/时长/权限/thinking） + 工具带耗时 + `/model` 切换 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 
