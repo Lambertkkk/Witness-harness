@@ -1,5 +1,5 @@
 {
-  "name": "llm-harness",
+  "name": "witness-harness",
   "version": "0.1.0",
   "description": "My own agent harness, built from scratch",
   "type": "module",

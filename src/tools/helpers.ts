@@ -48,7 +48,7 @@ export function finalizeResult(text: string, cfg: Config, isError: boolean, labe
     };
   }
 
-  const dir = join(tmpdir(), 'llm-harness-spill');
+  const dir = join(tmpdir(), 'witness-harness-spill');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
   writeFileSync(file, text, 'utf8');
