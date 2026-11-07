@@ -1,46 +1,61 @@
 # llm-harness
 
-我自己的 agent harness，从 0 手写。TypeScript + Node 22 + DeepSeek API，先只做一个 CLI。
+我自己的 agent harness，从 0 手写。TypeScript + Node 22，**DeepSeek 与 LongCat-2.5 双 provider 可切换**，先只做一个 CLI。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [docs/design/0001-decisions.md](docs/design/0001-decisions.md) 与 [0002-decisions.md](docs/design/0002-decisions.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md)。
 
 ## 快速开始
 
+`.env` 里同时放两个 key，互不干扰（`.env` 已被 `.gitignore` 忽略，不会提交）：
+
 ```bash
-# 1. 填 API key（.env 已在 .gitignore 中，不会提交）
-cp .env.example .env
-#    编辑 .env，填入 DEEPSEEK_API_KEY=sk-...
+# 1. 参照 .env.example 填好 .env
+#    HARNESS_PROVIDER=deepseek          # 默认
+#    DEEPSEEK_API_KEY=sk-...
+#    LONGCAT_API_KEY=ak_...
 
-# 2. 交互式运行
-pnpm dev
+# 2. DeepSeek（默认）
+pnpm dev                                    # 交互 TUI
+pnpm dev "给这个项目加一个 --version 输出"   # 一次性任务
 
-# 3. 一次性任务
-pnpm dev "给这个项目加一个 --version 输出"
+# 3. LongCat-2.5（自动去掉联网工具、忽略 reasoning_effort）
+pnpm dev --provider longcat "重构这个函数"
+# 或 HARNESS_PROVIDER=longcat pnpm dev "..."
 
 # 4. headless（JSONL 事件流，可管道 / eval 回放）
+pnpm dev --print "hi"
 pnpm dev --json "列出 src 下的文件" | jq -c 'select(.type=="tool_end")'
 
-# 5. 恢复会话
-pnpm dev --sessions          # 列出历史会话
+# 5. 会话
+pnpm dev --sessions
 pnpm dev --resume <id> "继续上次没做完的部分"
 ```
 
-构建 / 检查 / 测试：
+> 从**任意项目目录**运行都可以：`.env` 从 harness 安装根读取，会话日志写到当前项目的 `.harness/sessions/`。
 
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（19 个测试，不需要 API key）
+pnpm test          # vitest（33 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
 
+| 项 | DeepSeek | LongCat-2.5 |
+|---|---|---|
+| 模型 | `deepseek-flash`（V4.1-Flash-1017，1M 上下文） | `LongCat-2.5`（1,048,576） |
+| 工具 | **10** 个（含官方 Search/Fetch） | **8** 个（无联网端点，实测 404） |
+| `reasoning_effort` | ✅ low / high / max | ❌ 官方不生效，故不发送 |
+| `thinking` / `reasoning_content` | ✅ 顶层字段、原样存日志并回传 | ✅ 完全同构 |
+| 联网 | ✅ `/v1/tools/search` + `/v1/tools/fetch` | ❌ 不注册 |
+
+共同部分：
+
 | 项 | 值 |
 |---|---|
-| 模型 | `deepseek-flash`（V4.1-Flash-1017，1M 上下文） |
-| 工具 | 10 个硬编码：read/write/edit/bash/glob/grep/list_dir/todo_write/web_search/web_fetch |
+| 工具 | read/write/edit/bash/glob/grep/list_dir/todo_write（+ DeepSeek 的 web_search/web_fetch） |
 | 权限 | `workspace-write` 三态 allow/ask/deny；敏感 bash 才问；静默 ≠ 批准 |
-| 输出 | 交互 TUI（思维链折叠）+ `--json` headless |
+| 输出 | 交互 TUI（思维链折叠）+ `--json` headless + `--print` 纯文本 |
 | 会话 | append-only JSONL 事件日志 + 投影；`--resume` / 崩溃恢复 / eval 回放 |
 | 压缩 | 动态阈值 + 结果落盘 + 老结果头尾裁剪（暂不做 LLM 摘要） |
 | 项目约定 | 启动读 `AGENTS.md` / `HARNESS.md`，压缩后重注入 |
@@ -51,21 +66,21 @@ pnpm test          # vitest（19 个测试，不需要 API key）
 ```
 src/
   core/
-    types.ts        核心契约（事件 / 消息 / 工具 / 配置）
-    config.ts       环境 + .env -> Config
+    types.ts        核心契约（事件 / 消息 / 工具 / 配置 / Provider）
+    config.ts       .env -> Config；PROVIDERS 能力表（唯一差异真源）
     session.ts      事件日志 + deriveMessages() 投影（含 reasoning_content 原样回传）
     prompt.ts       system prompt 装配（稳定前缀在前，运行时信息在后）
     compression.ts  两层压缩 + 死循环检测
     loop.ts         AgentLoop：turn/step + 双队列 + 工具并发 + 崩溃恢复
-  llm/deepseek.ts   DeepSeek 流式 adapter（thinking + reasoning_content）
-  tools/            10 个工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
-  cli.ts            交互 TUI / --json / --print / --resume / --sessions
+  llm/deepseek.ts   通用 OpenAI 兼容流式 adapter（两 provider 共用）
+  tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
+  cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        19 个单元测试（事件日志/投影/权限/压缩/工具，不需要 API key）
-  integration.test.ts 7 个端到端（真实 AgentLoop + DeepSeek adapter 打本地 mock SSE 服务器）
-  cli.test.ts         4 个 CLI 端到端（独立进程 mock server；--json/--print/--sessions/--resume）
+  core.test.ts        22 个单元测试（含 provider 切换、能力表、工具数）
+  integration.test.ts 7 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
+  cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
 docs/
-  design/0001,0002-decisions.md   已确认决策
+  design/0001..0004   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -73,24 +88,28 @@ docs/
 
 ## 当前状态
 
-- ✅ 骨架、核心契约、事件日志、投影、LLM adapter、10 个工具、权限、压缩、死循环检测、AgentLoop、CLI
-- ✅ `pnpm test` **30/30**、`pnpm run check`、`pnpm run build` 全部通过
-- ✅ **离线端到端已验证**（本地 mock DeepSeek SSE 服务器，无需真实 key）：
-  - 流式输出、工具真实执行落盘、`reasoning_content` 原样存日志并回传（DeepSeek 带 tools 不回传会 400）
-  - `--json` 可解析 JSONL、`--print` 纯文本、`--sessions`、`--resume` 恢复
-  - **35 步长任务不崩**、日志每行合法 JSON、toolCall/toolResult 数量匹配、resume 可重建
-  - 死循环检测正确终止重复调用
-- ✅ 源码 1872 行（目标 ≤2000 行）
-- ⏳ **唯一待办**：填入 `DEEPSEEK_API_KEY` 后做一次**真实 API** 连通性验证（mock 已覆盖协议层，但真实网络/鉴权/计费未验证）
+- ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
+- ✅ `pnpm test` **33/33**、`pnpm run check`、`pnpm run build` 全部通过
+- ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测
+- ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
+  - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
+  - LongCat `--print` 2.9s；带 `read_file` 工具调用 **5.5s** → `hello-from-harness`
+  - 真实 thinking 流式、`reasoning_content` 回传、tool 消息带 `name`（LongCat 要求）全部验证
+- ✅ 源码约 1900 行（目标 ≤2000 行）
 
-### 本轮修掉的两个真实缺陷
-1. `--print` 模式之前不输出答案（`Renderer` 只在 interactive 创建）→ 新增 `printSink()`，headless 输出保持纯净可管道。
-2. 无 prompt 且 stdin 关闭时会拿空字符串去请求模型 → 加了明确报错。
+### 真实调用暴露并修掉的 4 个缺陷
+1. **tool_calls 的 `name` 为空**：adapter 返回扁平 `{id,name,arguments}`，却经过一个期望 OpenAI 嵌套形状的转换器 → `name:""` → LongCat 报 `Cannot resolve tool name for tool_call_id`。已改为直接构造，并给 tool 结果消息补 `name`（DeepSeek 忽略该字段）。
+2. **环境变量改名导致 mock 测试打到生产 API**：`DEEPSEEK_BASE_URL` 被 `HARNESS_BASE_URL` 取代后测试失效。已保留向后兼容 + 通用变量优先 + 测试环境清空真实 key 三重防呆。
+3. **从子目录运行读不到 `.env`**：dotenv 默认用 cwd。已改为从 harness 安装根读取。
+4. **headless 运行不退出**：OpenAI SDK 的 keep-alive socket 让 `--print`/`--json` 在打印答案后仍挂住（实测 302s）。已让 headless 完成后显式 `process.exit(0)` → 5.5s 正常退出。
 
 ## 已知小问题
 
 - pnpm 12 会打印 `ERR_PNPM_IGNORED_BUILDS`（esbuild 构建脚本策略）。预编译二进制已就位，`tsx` / `vitest` / `tsc` 实测可用，不阻塞使用。
+- LongCat 官方不支持 `reasoning_effort`，也不提供 Search/Fetch 端点；这两点已按 ADR 0004 处理，不是缺陷。
 
 ## 后续决策（到对应阶段前再讨论）
 
-交互按键布局 / `--json` 字段版本 / `AGENTS.md` 多文件合并规则 / resume 的 CLI 形态 / 压缩后重注入内容 / 多 provider / MCP / ACP / Web / 跨会话记忆 / 插件系统。
+`max_tokens`（DeepSeek thinking 默认 64K / LongCat 上限 262,144）/ 交互中 `/think` 切换 /
+审批"本次会话都允许" / TUI 按键与 Ctrl+C 语义 / `--json` 字段版本 / `AGENTS.md` 多文件合并 /
+压缩后重注入内容 / MCP / ACP / Web / 跨会话记忆 / 插件系统。

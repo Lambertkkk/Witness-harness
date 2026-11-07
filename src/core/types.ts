@@ -47,7 +47,7 @@ export type Message =
 export type PermissionMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 
 export type Event =
-  | { seq: Seq; type: 'thread/meta'; sessionId: SessionId; cwd: string; createdAt: string; model: string; contextWindow: number }
+  | { seq: Seq; type: 'thread/meta'; sessionId: SessionId; cwd: string; createdAt: string; provider: Provider; model: string; contextWindow: number }
   | { seq: Seq; type: 'turn/start'; turnId: TurnId; trigger: 'user' | 'resume' | 'steer' }
   | { seq: Seq; type: 'item/user'; turnId: TurnId; content: string | ContentBlock[] }
   | { seq: Seq; type: 'item/assistant'; turnId: TurnId; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] }
@@ -55,7 +55,7 @@ export type Event =
   | { seq: Seq; type: 'item/toolResult'; turnId: TurnId; callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown> }
   | { seq: Seq; type: 'turn/end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget'; error?: string }
   /** Log-only: config + tools, deliberately NOT the prompt (KV-cache stability). */
-  | { seq: Seq; type: 'request/header'; model: string; tools: string[]; permissionMode: PermissionMode }
+  | { seq: Seq; type: 'request/header'; provider: Provider; model: string; tools: string[]; permissionMode: PermissionMode }
   /** Masks a region of history WITHOUT deleting it. Used by compaction. */
   | { seq: Seq; type: 'surface/replace'; startSeq: Seq; endSeq: Seq; by: 'compaction' | 'prune'; summary: string }
   | { seq: Seq; type: 'approval/request'; callId: CallId; name: string; reason: string }
@@ -115,11 +115,19 @@ export type ToolDef = {
 
 // ---------- Config ----------
 
+export type Provider = 'deepseek' | 'longcat';
+
 export type Config = {
+  /** Which provider to use. See ADR 0004. */
+  provider: Provider;
   apiKey: string;
   baseURL: string;
   model: string;
   contextWindow: number;
+  /** Whether this provider honors `reasoning_effort` (LongCat does not). */
+  supportsReasoningEffort: boolean;
+  /** Whether this provider has Search/Fetch endpoints (LongCat does not). */
+  supportsWebTools: boolean;
   permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;

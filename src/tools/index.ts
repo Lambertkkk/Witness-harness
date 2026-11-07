@@ -8,13 +8,14 @@ export type ToolBuildOptions = {
   onTodos?: (todos: { content: string; status: string }[]) => void;
 };
 
-/** The 10 hardcoded tools (ADR 0002 / D9). No registry, no plugins. */
+/** Hardcoded tools (ADR 0002 / D9). No registry, no plugins.
+ * LongCat has no Search/Fetch endpoints, so its toolset is 8 (ADR 0004 / D15). */
 export function buildTools(cfg: Config, opts: ToolBuildOptions = {}): ToolDef[] {
   return [
     ...buildFilesystemTools(cfg),   // 1-6
     buildBashTool(cfg),             // 7
     buildTodoTool(opts.onTodos),    // 8
-    ...buildWebTools(cfg),          // 9-10
+    ...(cfg.supportsWebTools ? buildWebTools(cfg) : []),  // 9-10, DeepSeek only
   ];
 }
 

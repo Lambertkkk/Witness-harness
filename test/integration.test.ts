@@ -29,6 +29,7 @@ type CapturedRequest = {
     role: string;
     content?: unknown;
     reasoning_content?: string;
+    name?: string;
     tool_calls?: { id: string; function: { name: string; arguments: string } }[];
   }[];
 };
@@ -194,9 +195,22 @@ describe('E2E against mock DeepSeek SSE', () => {
     expect(readFileSync(join(dir, 'out.txt'), 'utf8')).toBe('integration-ok');
     expect(events.some((e) => e.type === 'tool_start' && (e as { name: string }).name === 'write_file')).toBe(true);
     expect(events.some((e) => e.type === 'tool_end')).toBe(true);
+    // Regression: assistant tool_calls MUST carry a non-empty name. A previous
+    // bug mapped flat adapter output through an OpenAI-nested converter and
+    // produced name:"" -> LongCat rejected the follow-up with 400.
+    const logLines = readFileSync(s.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const assistant = logLines.find((l: { type: string }) => l.type === 'item/assistant') as {
+      tool_calls?: { name: string }[];
+    };
+    expect(assistant.tool_calls?.[0]?.name).toBe('write_file');
+    expect(assistant.tool_calls?.[0]?.name).not.toBe('');
+
     // Second request must include the tool result message.
     expect(requests).toHaveLength(2);
     expect(requests[1]?.messages?.some((m) => m.role === 'tool')).toBe(true);
+    // ...and that tool message carries the name (LongCat requirement).
+    const toolMsg = requests[1]?.messages?.find((m) => m.role === 'tool') as { name?: string } | undefined;
+    expect(toolMsg?.name).toBe('write_file');
   });
 
   it('reasoning_content is stored AND passed back verbatim on the next request (DeepSeek 400 constraint)', async () => {

@@ -44,6 +44,18 @@ export class DeepSeekAdapter {
     }));
   }
 
+  private toolNameFor(messages: Message[], callId: string): string | undefined {
+    // Walk backwards to the assistant message that declared this call.
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role === 'assistant' && m.tool_calls) {
+        const hit = m.tool_calls.find((c) => (c.id as string) === callId);
+        if (hit) return hit.name;
+      }
+    }
+    return undefined;
+  }
+
   private toWireMessages(messages: Message[]): OpenAI.Chat.ChatCompletionMessageParam[] {
     return messages.map((m) => {
       switch (m.role) {
@@ -51,8 +63,16 @@ export class DeepSeekAdapter {
           return { role: 'system', content: m.content } as OpenAI.Chat.ChatCompletionSystemMessageParam;
         case 'user':
           return { role: 'user', content: m.content as string | OpenAI.Chat.ChatCompletionContentPart[] } as OpenAI.Chat.ChatCompletionUserMessageParam;
-        case 'tool':
-          return { role: 'tool', tool_call_id: m.tool_call_id as string, content: m.content } as OpenAI.Chat.ChatCompletionToolMessageParam;
+        case 'tool': {
+          // LongCat requires the originating tool name on tool-result messages
+          // (or it errors: "Cannot resolve tool name for tool_call_id").
+          // DeepSeek ignores this extra field. Resolved from the preceding
+          // assistant message's tool_calls.
+          const name = this.toolNameFor(messages, m.tool_call_id as string);
+          const base: Record<string, unknown> = { role: 'tool', tool_call_id: m.tool_call_id as string, content: m.content };
+          if (name) base['name'] = name;
+          return base as unknown as OpenAI.Chat.ChatCompletionToolMessageParam;
+        }
         case 'assistant': {
           const base: Record<string, unknown> = { role: 'assistant', content: m.content ?? null };
           if (m.reasoning_content !== undefined) base['reasoning_content'] = m.reasoning_content;
@@ -80,17 +100,15 @@ export class DeepSeekAdapter {
       tools: this.toWireTools(tools),
       stream: true,
     };
-    // DeepSeek: `thinking` takes precedence over `reasoning_effort` for the
-    // on/off switch; `reasoning_effort` controls effort when thinking is on.
-    // In the JS SDK the body is spread verbatim, so both are TOP-LEVEL fields
-    // (the Python SDK's `extra_body` is not needed here).
-    // Verified against https://api-docs.deepseek.com/api/create-chat-completion
-    if (this.cfg.thinking) {
-      body['reasoning_effort'] = this.cfg.reasoningEffort;
-      body['thinking'] = { type: 'enabled' };
-    } else {
-      body['reasoning_effort'] = 'none';
-      body['thinking'] = { type: 'disabled' };
+    // `thinking` is a TOP-LEVEL field in the JS SDK (Python's `extra_body` is
+    // not needed here). Both DeepSeek and LongCat-2.5 use this shape.
+    // Verified: DeepSeek https://api-docs.deepseek.com/api/create-chat-completion
+    //           LongCat  https://longcat.chat/platform/docs/zh/api/chat
+    body['thinking'] = this.cfg.thinking ? { type: 'enabled' } : { type: 'disabled' };
+    // DeepSeek honors reasoning_effort; LongCat explicitly IGNORES it (official
+    // FAQ +实测：传 none 仍思考). Sending it would only mislead the logs.
+    if (this.cfg.supportsReasoningEffort) {
+      body['reasoning_effort'] = this.cfg.thinking ? this.cfg.reasoningEffort : 'none';
     }
 
     let content = '';

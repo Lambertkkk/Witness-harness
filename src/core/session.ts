@@ -74,6 +74,7 @@ export class Session {
       sessionId: this.id,
       cwd: cfg.cwd,
       createdAt: new Date().toISOString(),
+      provider: cfg.provider,
       model: cfg.model,
       contextWindow: cfg.contextWindow,
     } as Omit<Event, 'seq'> as Event);

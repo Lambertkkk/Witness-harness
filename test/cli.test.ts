@@ -71,12 +71,21 @@ function runCli(args: string[], cwd: string): { stdout: string; stderr: string; 
     timeout: 30_000,
     env: {
       ...process.env,
-      DEEPSEEK_API_KEY: 'sk-mock',
-      DEEPSEEK_BASE_URL: BASE,
+      // Generic vars win over any provider-specific ones from the developer's
+      // shell, so these tests can NEVER reach a real API endpoint.
+      HARNESS_PROVIDER: 'deepseek',
+      HARNESS_API_KEY: 'sk-mock',
+      HARNESS_BASE_URL: BASE,
+      HARNESS_MODEL: 'deepseek-flash',
       HARNESS_SESSIONS_DIR: join(cwd, '.harness', 'sessions'),
       HARNESS_FOLD_REASONING: 'off',
       NO_COLOR: '1',
       FORCE_COLOR: '0',
+      // Belt and braces: clear provider keys that might leak in from .env.
+      DEEPSEEK_API_KEY: '',
+      LONGCAT_API_KEY: '',
+      DEEPSEEK_BASE_URL: BASE,
+      LONGCAT_BASE_URL: BASE,
     },
   });
   return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };

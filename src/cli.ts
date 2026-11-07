@@ -44,7 +44,7 @@ class Renderer {
   handle(e: StreamEvent): void {
     switch (e.type) {
       case 'agent_start':
-        output.write(pc.dim(`· 会话 ${e.sessionId.slice(0, 8)} · ${this.cfg.model} · ${this.cfg.permissionMode}\n`));
+        output.write(pc.dim(`· 会话 ${e.sessionId.slice(0, 8)} · ${this.cfg.provider}/${this.cfg.model} · ${this.cfg.permissionMode}\n`));
         break;
       case 'turn_start':
         break;
@@ -188,15 +188,17 @@ program
   .option('-r, --resume <id>', '恢复指定会话（id 或 .jsonl 路径）')
   .option('-s, --sessions', '列出历史会话')
   .option('--mode <mode>', '权限模式：read-only | workspace-write | danger-full-access')
+  .option('--provider <name>', '模型供应商：deepseek（默认）| longcat')
   .option('--no-thinking', '关闭 thinking 模式')
   .option('--effort <level>', 'reasoning effort：low | high | max')
   .action(async (promptArg: string | undefined, opts: {
     json?: boolean; print?: boolean; resume?: string; sessions?: boolean;
-    mode?: string; thinking?: boolean; effort?: string;
+    mode?: string; provider?: string; thinking?: boolean; effort?: string;
   }) => {
     try {
       const overrides: Partial<Config> = {};
       if (opts.mode) overrides.permissionMode = opts.mode as Config['permissionMode'];
+      if (opts.provider) overrides.provider = opts.provider === 'longcat' ? 'longcat' : 'deepseek';
       if (opts.thinking === false) overrides.thinking = false;
       if (opts.effort) overrides.reasoningEffort = opts.effort as Config['reasoningEffort'];
       const cfg = loadConfig(overrides);
@@ -214,7 +216,7 @@ program
 
       // Headless output must stay clean for piping: no session chrome.
       if (mode === 'interactive') {
-        output.write(pc.dim(`· 会话 ${session.id}　日志 ${session.file}\n`));
+        output.write(pc.dim(`· 会话 ${session.id}　${cfg.provider}/${cfg.model}　日志 ${session.file}\n`));
       }
 
       if (promptArg || mode === 'print' || mode === 'json') {
@@ -228,6 +230,10 @@ program
         } else {
           await runOnce(cfg, session, promptArg, mode);
         }
+        // Headless runs must terminate deterministically. The OpenAI SDK keeps
+        // keep-alive sockets (undici) alive, which otherwise leaves the process
+        // hanging for minutes after the answer was already printed.
+        process.exit(0);
       } else {
         await interactive(cfg, session);
       }

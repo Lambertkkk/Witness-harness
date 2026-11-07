@@ -192,6 +192,59 @@ describe('Compression + loop detection', () => {
   });
 });
 
+describe('Provider switching (ADR 0004)', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('deepseek: 10 tools, reasoning_effort supported, deepseek defaults', () => {
+    const cfg = loadConfig({ provider: 'deepseek', apiKey: 'sk-x', cwd: dir, workspaceRoot: dir });
+    expect(cfg.provider).toBe('deepseek');
+    expect(cfg.model).toBe('deepseek-flash');
+    expect(cfg.baseURL).toBe('https://api.deepseek.com');
+    expect(cfg.contextWindow).toBe(1_000_000);
+    expect(cfg.supportsReasoningEffort).toBe(true);
+    expect(cfg.supportsWebTools).toBe(true);
+    expect(buildTools(cfg)).toHaveLength(10);
+  });
+
+  it('longcat: 8 tools (no web), reasoning_effort unsupported, LongCat defaults', () => {
+    const cfg = loadConfig({ provider: 'longcat', apiKey: 'ak-x', cwd: dir, workspaceRoot: dir });
+    expect(cfg.provider).toBe('longcat');
+    expect(cfg.model).toBe('LongCat-2.5');
+    expect(cfg.baseURL).toBe('https://api.longcat.chat/openai/v1');
+    expect(cfg.contextWindow).toBe(1_048_576);
+    expect(cfg.supportsReasoningEffort).toBe(false);
+    expect(cfg.supportsWebTools).toBe(false);
+    const names = buildTools(cfg).map((t) => t.name);
+    expect(names).toHaveLength(8);
+    expect(names).not.toContain('web_search');
+    expect(names).not.toContain('web_fetch');
+  });
+
+  it('generic HARNESS_* vars override provider-specific ones (mock/CI safety)', () => {
+    const prev: Record<string, string | undefined> = {};
+    for (const k of ['HARNESS_BASE_URL','HARNESS_API_KEY','HARNESS_MODEL','DEEPSEEK_BASE_URL','DEEPSEEK_API_KEY']) {
+      prev[k] = process.env[k];
+    }
+    try {
+      process.env.DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+      process.env.DEEPSEEK_API_KEY = 'sk-real';
+      process.env.HARNESS_BASE_URL = 'http://127.0.0.1:9999';
+      process.env.HARNESS_API_KEY = 'sk-mock';
+      process.env.HARNESS_MODEL = 'mock-model';
+      const cfg = loadConfig({ provider: 'deepseek', cwd: dir, workspaceRoot: dir });
+      expect(cfg.baseURL).toBe('http://127.0.0.1:9999');
+      expect(cfg.apiKey).toBe('sk-mock');
+      expect(cfg.model).toBe('mock-model');
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+});
+
 describe('Tool execution smoke (no API key needed)', () => {
   let dir: string;
   let cfg: Config;

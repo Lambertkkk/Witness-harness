@@ -1,12 +1,58 @@
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { config as loadDotenv } from 'dotenv';
-import type { Config, PermissionMode } from './types.js';
+import type { Config, PermissionMode, Provider } from './types.js';
+
+/** Harness install root (…/llm-harness), independent of where the CLI is invoked.
+ * src/core/config.ts -> ../../ = repo root. Works for both tsx (src) and tsc (dist). */
+const HARNESS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const MODE_VALUES: PermissionMode[] = ['read-only', 'workspace-write', 'danger-full-access'];
+
+/** Provider capability table — the single source of truth for differences.
+ * Verified against official docs + live API, see ADR 0004. */
+export const PROVIDERS: Record<Provider, {
+  label: string;
+  keyEnv: string;
+  defaultBaseURL: string;
+  defaultModel: string;
+  contextWindow: number;
+  supportsReasoningEffort: boolean;
+  supportsWebTools: boolean;
+  keyHint: string;
+  keyUrl: string;
+}> = {
+  deepseek: {
+    label: 'DeepSeek',
+    keyEnv: 'DEEPSEEK_API_KEY',
+    defaultBaseURL: 'https://api.deepseek.com',
+    defaultModel: 'deepseek-flash',
+    contextWindow: 1_000_000,
+    supportsReasoningEffort: true,
+    supportsWebTools: true,
+    keyHint: 'sk-...',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+  },
+  longcat: {
+    label: 'LongCat',
+    keyEnv: 'LONGCAT_API_KEY',
+    defaultBaseURL: 'https://api.longcat.chat/openai/v1',
+    defaultModel: 'LongCat-2.5',
+    contextWindow: 1_048_576,
+    supportsReasoningEffort: false,
+    supportsWebTools: false,
+    keyHint: 'ak_...',
+    keyUrl: 'https://longcat.chat/platform/api_keys',
+  },
+};
 
 function parseMode(v: string | undefined, fallback: PermissionMode): PermissionMode {
   if (!v) return fallback;
   return (MODE_VALUES as string[]).includes(v) ? (v as PermissionMode) : fallback;
+}
+
+function parseProvider(v: string | undefined): Provider {
+  return v === 'longcat' ? 'longcat' : 'deepseek';
 }
 
 function num(v: string | undefined, fallback: number): number {
@@ -15,25 +61,64 @@ function num(v: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** First non-empty env value (empty string means "not set"). */
+function envAny(...names: (string | undefined)[]): string | undefined {
+  for (const n of names) {
+    const v = n ? process.env[n] : undefined;
+    if (v && v.trim() !== '') return v;
+  }
+  return undefined;
+}
+
 /**
  * Build config from process.env + .env in cwd. Values from the real environment
  * win over the .env file. No behaviour decisions are made here — every knob is
  * traceable to an ADR or to an env var the user can override.
  */
 export function loadConfig(overrides: Partial<Config> = {}): Config {
-  loadDotenv({ quiet: true });
+  // Load the harness's own .env FIRST (works from any cwd), then the project's
+  // .env for per-project overrides. dotenv never overwrites existing env vars,
+  // so real environment variables still win over both files.
+  loadDotenv({ path: join(HARNESS_ROOT, '.env'), quiet: true });
+  loadDotenv({ path: join(process.cwd(), '.env'), quiet: true });
 
   const cwd = overrides.cwd ?? process.cwd();
   const workspaceRoot = resolve(overrides.workspaceRoot ?? process.env.HARNESS_WORKSPACE ?? cwd);
 
-  const apiKey = overrides.apiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
+  const provider = overrides.provider ?? parseProvider(process.env.HARNESS_PROVIDER);
+  const preset = PROVIDERS[provider];
+
+  // Provider-specific key, with a generic HARNESS_API_KEY escape hatch.
+  // Backwards compat: DEEPSEEK_* / LONGCAT_* aliases are still honored.
+  // Generic HARNESS_* vars take PRIORITY so tests/CI can force a mock endpoint.
+  const apiKey = overrides.apiKey ?? envAny(
+    'HARNESS_API_KEY', preset.keyEnv,
+    provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'LONGCAT_API_KEY',
+  ) ?? '';
+  const baseURL = overrides.baseURL ?? envAny(
+    'HARNESS_BASE_URL',
+    provider === 'deepseek' ? 'DEEPSEEK_BASE_URL' : 'LONGCAT_BASE_URL',
+  ) ?? preset.defaultBaseURL;
+  const model = overrides.model ?? envAny(
+    'HARNESS_MODEL',
+    provider === 'deepseek' ? 'DEEPSEEK_MODEL' : 'LONGCAT_MODEL',
+  ) ?? preset.defaultModel;
+  const contextWindow = num(
+    overrides.contextWindow?.toString() ?? envAny(
+      'HARNESS_CONTEXT_WINDOW',
+      provider === 'deepseek' ? 'DEEPSEEK_CONTEXT_WINDOW' : 'LONGCAT_CONTEXT_WINDOW',
+    ),
+    preset.contextWindow,
+  );
 
   return {
+    provider,
     apiKey,
-    baseURL: overrides.baseURL ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com',
-    model: overrides.model ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-flash',
-    // DSH defaultContextWindow is 1_000_000 (dsh-sdk-minimal/cordis.patch.yml L30).
-    contextWindow: num(overrides.contextWindow?.toString() ?? process.env.DEEPSEEK_CONTEXT_WINDOW, 1_000_000),
+    baseURL,
+    model,
+    contextWindow,
+    supportsReasoningEffort: preset.supportsReasoningEffort,
+    supportsWebTools: preset.supportsWebTools,
     permissionMode: parseMode(
       overrides.permissionMode ?? process.env.HARNESS_PERMISSION_MODE,
       'workspace-write',
@@ -59,11 +144,12 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
 }
 
 export function requireApiKey(cfg: Config): void {
-  if (!cfg.apiKey) {
-    throw new Error(
-      '缺少 DEEPSEEK_API_KEY。请在项目根目录创建 .env（参见 .env.example）并填入：\n' +
-        '  DEEPSEEK_API_KEY=sk-...\n' +
-        '获取地址：https://platform.deepseek.com/api_keys',
-    );
-  }
+  if (cfg.apiKey) return;
+  const preset = PROVIDERS[cfg.provider];
+  throw new Error(
+    `缺少 ${preset.keyEnv}（当前 provider：${preset.label}）。请在项目根目录创建 .env（参见 .env.example）并填入：\n` +
+      `  ${preset.keyEnv}=${preset.keyHint}\n` +
+      `获取地址：${preset.keyUrl}\n` +
+      `提示：可用 HARNESS_PROVIDER=longcat|deepseek 切换，两边 key 可同时放在 .env 里。`,
+  );
 }

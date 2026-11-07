@@ -8,7 +8,6 @@ import { buildSystemPrompt } from './prompt.js';
 import { ContextManager, LoopDetector } from './compression.js';
 import { buildTools, toolSummary } from '../tools/index.js';
 import { makeToolContext, finalizeResult } from '../tools/helpers.js';
-import { toToolCalls } from './session.js';
 
 export type RunInput = {
   /** User prompt for this run. */
@@ -63,6 +62,7 @@ export class AgentLoop {
   private logHeader(permissionMode: Config['permissionMode']): void {
     this.session.append({
       type: 'request/header',
+      provider: this.cfg.provider,
       model: this.cfg.model,
       tools: this.tools.map((t) => t.name),
       permissionMode,
@@ -176,7 +176,15 @@ export class AgentLoop {
       }
 
       // Persist the assistant message. reasoning_content MUST be stored verbatim.
-      const internalCalls = toToolCalls(toolCalls);
+      // The adapter already returns flat {id,name,arguments}; do NOT pass through
+      // toToolCalls() (which expects OpenAI's nested function shape) — that would
+      // silently produce name:"" and make LongCat reject the follow-up with
+      // "Cannot resolve tool name for tool_call_id".
+      const internalCalls = toolCalls.map((c) => ({
+        id: asCallId(c.id || `call_${Math.random().toString(36).slice(2)}`),
+        name: c.name,
+        arguments: c.arguments || '{}',
+      }));
       this.session.append({
         type: 'item/assistant',
         turnId,
