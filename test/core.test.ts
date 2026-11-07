@@ -9,6 +9,7 @@ import { buildSystemPrompt, loadInstructions } from '../src/core/prompt.js';
 import { ContextManager, LoopDetector } from '../src/core/compression.js';
 import { buildTools } from '../src/tools/index.js';
 import { classifyCommand } from '../src/tools/bash.js';
+import { decideInterrupt, DOUBLE_TAP_MS } from '../src/core/interrupt.js';
 import { confinePath, finalizeResult, makeToolContext } from '../src/tools/helpers.js';
 
 function makeCfg(dir: string): Config {
@@ -189,6 +190,31 @@ describe('Compression + loop detection', () => {
     expect(await d.record('bash', '{}', 'same')).toBe(false);
     expect(await d.record('bash', '{}', 'same')).toBe(false);
     expect(await d.record('bash', '{}', 'same')).toBe(true);
+  });
+});
+
+describe('Ctrl+C policy (ADR 0006 / D22)', () => {
+  it('aborts a running task and preserves the session', () => {
+    const r = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
+    expect(r.decision.action).toBe('abort');
+    expect(r.lastInterruptAt).toBe(10_000);
+  });
+
+  it('single Ctrl+C while idle is only a hint', () => {
+    const r = decideInterrupt({ running: false, now: 10_000, lastInterruptAt: 0 });
+    expect(r.decision.action).toBe('hint');
+  });
+
+  it('second Ctrl+C within 2s while idle exits', () => {
+    const first = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
+    const second = decideInterrupt({ running: false, now: 10_500, lastInterruptAt: first.lastInterruptAt });
+    expect(second.decision.action).toBe('exit');
+  });
+
+  it('second Ctrl+C after >2s is only a hint again', () => {
+    const first = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
+    const second = decideInterrupt({ running: false, now: 10_000 + DOUBLE_TAP_MS + 1, lastInterruptAt: first.lastInterruptAt });
+    expect(second.decision.action).toBe('hint');
   });
 });
 

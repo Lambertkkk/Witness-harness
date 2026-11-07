@@ -256,8 +256,13 @@ export class AgentLoop {
         this.emit({ type: 'approval_request', callId, name: c.name, reason });
         this.session.append({ type: 'approval/request', callId, name: c.name, reason } as Omit<Event, 'seq'> as Event);
         const d = await this.currentInput!.askApproval(callId, c.name, reason);
-        this.session.append({ type: 'approval/decision', callId, decision: d === 'accept' ? 'accept' : d === 'cancel' ? 'cancel' : 'decline' } as Omit<Event, 'seq'> as Event);
-        return d === 'accept';
+        // 'accept_session' is a CLI-level convenience (D21); downstream the
+        // authorization is identical to a one-shot accept.
+        this.session.append({
+          type: 'approval/decision', callId,
+          decision: d === 'accept_session' ? 'accept_session' : d === 'accept' ? 'accept' : d === 'cancel' ? 'cancel' : 'decline',
+        } as Omit<Event, 'seq'> as Event);
+        return d === 'accept' || d === 'accept_session';
       };
 
       const ctx = makeToolContext(this.cfg, signal, askApproval);

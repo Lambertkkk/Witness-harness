@@ -1,0 +1,196 @@
+/**
+ * Interactive-mode UX tests (ADR 0006): /think, startup hint, unknown command,
+ * and session-scoped approval memory.
+ *
+ * These drive the REAL cli.ts via a piped stdin script against a mock server.
+ * No real API key is used. Interactive mode's readline reads from the pipe.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
+const cli = resolve(root, 'src', 'cli.ts');
+const tsxCli = resolve(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const PORT = 18767;
+const PORT_APPROVAL = 18768;
+const BASE = `http://127.0.0.1:${PORT}`;
+const BASE_APPROVAL = `http://127.0.0.1:${PORT_APPROVAL}`;
+
+let mock: ChildProcess | undefined;
+let approvalMock: ChildProcess | undefined;
+
+/** Plain-answer server for /think etc. */
+const mockSource = `
+const http=require('http');
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  res.writeHead(200,{'Content-Type':'text/event-stream'});
+  const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+  res.write(c({content:'ok'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
+}).listen(${PORT},'127.0.0.1',()=>console.log('MOCK_READY'));
+`;
+
+/** Approval server: asks for the SAME sensitive bash command twice in a row.
+ *  Turn 1 -> tool call; sees tool result -> turn 2 SAME tool call; sees result -> final text. */
+const approvalSource = `
+const http=require('http');
+let callsIssued=0;
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  let raw=''; req.on('data',c=>raw+=c); req.on('end',()=>{
+    const body=JSON.parse(raw||'{}');
+    const msgs=body.messages||[];
+    const toolResults=msgs.filter(m=>m.role==='tool').length;
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+    // Issue the SAME sensitive bash call twice, then stop. Keyed on how many
+    // tool results we've already seen in THIS conversation.
+    if(toolResults<2 && callsIssued<2){
+      callsIssued++;
+      const id='call_'+callsIssued;
+      res.write(c({tool_calls:[{index:0,id,type:'function',function:{name:'bash',arguments:JSON.stringify({command:'npm install foo'})}}]}));
+      res.write(c({},'tool_calls')); res.end('data: [DONE]\\n\\n'); return;
+    }
+    res.write(c({content:'done'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
+  });
+}).listen(${PORT_APPROVAL},'127.0.0.1',()=>console.log('MOCK_READY'));
+`;
+
+async function startServer(source: string, name: string): Promise<ChildProcess> {
+  const file = join(tmpdir(), `lh-mock-${name}-${process.pid}.cjs`);
+  writeFileSync(file, source, 'utf8');
+  const p = spawn(process.execPath, [file], { stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${name} readiness timeout`)), 8000);
+    p.stdout!.on('data', (d: Buffer) => {
+      if (d.toString().includes('MOCK_READY')) { clearTimeout(timer); resolve(); }
+    });
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+  return p;
+}
+
+async function waitPort(base: string): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    try { await fetch(`${base}/ping`, { signal: AbortSignal.timeout(500) }); return; } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+beforeAll(async () => {
+  mock = await startServer(mockSource, 'ux');
+  approvalMock = await startServer(approvalSource, 'approval');
+  await waitPort(BASE);
+  await waitPort(BASE_APPROVAL);
+});
+
+afterAll(() => { mock?.kill(); approvalMock?.kill(); });
+
+function runInteractive(script: string, cwd: string, base = BASE): { stdout: string; status: number | null } {
+  const r = spawnSync(process.execPath, [tsxCli, cli], {
+    cwd,
+    input: script,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      HARNESS_PROVIDER: 'deepseek',
+      HARNESS_API_KEY: 'sk-mock',
+      HARNESS_BASE_URL: base,
+      HARNESS_MODEL: 'deepseek-flash',
+      HARNESS_SESSIONS_DIR: join(cwd, '.harness', 'sessions'),
+      HARNESS_FOLD_REASONING: 'off',
+      NO_COLOR: '1', FORCE_COLOR: '0',
+      DEEPSEEK_API_KEY: '', LONGCAT_API_KEY: '',
+      DEEPSEEK_BASE_URL: base, LONGCAT_BASE_URL: base,
+    },
+  });
+  return { stdout: r.stdout ?? '', status: r.status };
+}
+
+/** Paced stdin writer: sends lines with delays so readline doesn't dispatch
+ *  the approval answer before the question is actually asked. */
+function runInteractivePaced(lines: string[], cwd: string, base = BASE): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [tsxCli, cli], {
+      cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        HARNESS_PROVIDER: 'deepseek',
+        HARNESS_API_KEY: 'sk-mock',
+        HARNESS_BASE_URL: base,
+        HARNESS_MODEL: 'deepseek-flash',
+        HARNESS_SESSIONS_DIR: join(cwd, '.harness', 'sessions'),
+        HARNESS_FOLD_REASONING: 'off',
+        NO_COLOR: '1', FORCE_COLOR: '0',
+        DEEPSEEK_API_KEY: '', LONGCAT_API_KEY: '',
+        DEEPSEEK_BASE_URL: base, LONGCAT_BASE_URL: base,
+      },
+    });
+    let stdout = '';
+    p.stdout!.on('data', (d: Buffer) => { stdout += d.toString(); });
+    p.stderr!.on('data', (d: Buffer) => { stdout += d.toString(); });
+    let i = 0;
+    const send = () => {
+      if (i >= lines.length) { p.stdin.end(); return; }
+      p.stdin.write(lines[i] + '\n');
+      i++;
+      setTimeout(send, 900);
+    };
+    send();
+    const timer = setTimeout(() => { p.kill(); reject(new Error('paced run timeout')); }, 25_000);
+    p.on('close', () => { clearTimeout(timer); resolve(stdout); });
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+describe('Interactive UX (ADR 0006)', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-ux-')); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('startup hint is accurate (mentions /think, Ctrl+R, Ctrl+C semantics)', () => {
+    const r = runInteractive('/exit\n', dir);
+    expect(r.stdout).toContain('/think');
+    expect(r.stdout).toContain('Ctrl+R');
+    expect(r.stdout).toContain('连按两次退出');
+    expect(r.stdout).toContain('Ctrl+D 退出');
+  });
+
+  it('/think prints status, toggles on/off, rejects bad args', () => {
+    const r = runInteractive('/think\n/think off\n/think\n/think maybe\n/exit\n', dir);
+    expect(r.stdout).toContain('thinking 当前：开启');
+    expect(r.stdout).toContain('thinking 已关闭');
+    expect(r.stdout).toContain('thinking 当前：关闭');
+    expect(r.stdout).toContain('用法：/think');
+  });
+
+  it('unknown slash commands get a clear hint, session stays alive', () => {
+    const r = runInteractive('/bogus\n/exit\n', dir);
+    expect(r.stdout).toContain('未知命令 /bogus');
+    expect(r.stdout).toContain('/think /new /exit');
+  });
+
+  it('/new opens a fresh session and keeps the prompt alive', () => {
+    const r = runInteractive('/new\n/exit\n', dir);
+    expect(r.stdout).toContain('新会话');
+  });
+
+  it('approval "a" remembers the command for the rest of the session', async () => {
+    // First sensitive bash -> answer 'a'. The second identical call must be
+    // auto-allowed WITHOUT another prompt (only one "允许？" line in output).
+    const out = await runInteractivePaced(
+      ['run the same command twice', 'a', '/exit'], dir, BASE_APPROVAL,
+    );
+    const prompts = out.split('允许？').length - 1;
+    if (prompts === 0) throw new Error(`no approval prompt; stdout was:\n${out}`);
+    expect(prompts).toBe(1);
+    expect(out).toContain('本会话已允许该命令，自动放行');
+    expect(out).toContain('done');
+  });
+});

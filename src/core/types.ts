@@ -59,7 +59,7 @@ export type Event =
   /** Masks a region of history WITHOUT deleting it. Used by compaction. */
   | { seq: Seq; type: 'surface/replace'; startSeq: Seq; endSeq: Seq; by: 'compaction' | 'prune'; summary: string }
   | { seq: Seq; type: 'approval/request'; callId: CallId; name: string; reason: string }
-  | { seq: Seq; type: 'approval/decision'; callId: CallId; decision: 'accept' | 'decline' | 'cancel' }
+  | { seq: Seq; type: 'approval/decision'; callId: CallId; decision: ApprovalDecision }
   | { seq: Seq; type: 'inbox/splice'; target: 'next-step' | 'next-turn'; content: string };
 
 // ---------- Stream events emitted by runTurn() ----------
@@ -161,4 +161,4 @@ export type Config = {
   foldReasoning: boolean;
 };
 
-export type ApprovalDecision = 'accept' | 'decline' | 'cancel';
+export type ApprovalDecision = 'accept' | 'accept_session' | 'decline' | 'cancel';
