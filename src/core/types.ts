@@ -50,7 +50,7 @@ export type Event =
   | { seq: Seq; type: 'thread/meta'; sessionId: SessionId; cwd: string; createdAt: string; provider: Provider; model: string; contextWindow: number }
   | { seq: Seq; type: 'turn/start'; turnId: TurnId; trigger: 'user' | 'resume' | 'steer' }
   | { seq: Seq; type: 'item/user'; turnId: TurnId; content: string | ContentBlock[] }
-  | { seq: Seq; type: 'item/assistant'; turnId: TurnId; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] }
+  | { seq: Seq; type: 'item/assistant'; turnId: TurnId; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[]; truncated?: boolean }
   | { seq: Seq; type: 'item/toolCall'; turnId: TurnId; callId: CallId; name: string; args: string; started: boolean }
   | { seq: Seq; type: 'item/toolResult'; turnId: TurnId; callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown> }
   | { seq: Seq; type: 'turn/end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget'; error?: string }
@@ -69,6 +69,8 @@ export type StreamEvent =
   | { type: 'turn_start'; turnId: TurnId }
   | { type: 'text_delta'; delta: string }
   | { type: 'reasoning_delta'; delta: string }
+  /** Output hit the provider's max_tokens: content is truncated. ADR 0005. */
+  | { type: 'truncated'; finishReason: string }
   | { type: 'tool_start'; callId: CallId; name: string; args: string }
   | { type: 'tool_end'; callId: CallId; name: string; ok: boolean; summary: string }
   | { type: 'approval_request'; callId: CallId; name: string; reason: string }

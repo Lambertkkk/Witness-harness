@@ -35,7 +35,7 @@ type CapturedRequest = {
 };
 
 let requests: CapturedRequest[] = [];
-let scenario: 'simple' | 'one_tool' | 'reasoning_then_tool' | 'long_run' | 'identical_loop' = 'simple';
+let scenario: 'simple' | 'one_tool' | 'reasoning_then_tool' | 'long_run' | 'identical_loop' | 'truncated' = 'simple';
 let longRunSteps = 0;
 let port = 0;
 let server: Server;
@@ -65,6 +65,10 @@ function respond(res: ServerResponse, body: CapturedRequest): void {
     res.write(chunk({ content: '你好，' }));
     res.write(chunk({ content: '已完成。' }));
     res.write(chunk({}, 'stop'));
+  } else if (scenario === 'truncated') {
+    // ADR 0005: finish_reason='length' must surface a truncated event.
+    res.write(chunk({ content: '这是一段被截断的输出' }));
+    res.write(chunk({}, 'length'));
   } else if (scenario === 'one_tool') {
     if (last?.role === 'tool') {
       // Second request: model saw the tool result -> final answer.
@@ -268,6 +272,19 @@ describe('E2E against mock DeepSeek SSE', () => {
     const r = Session.resume(cfg, s.id as string);
     expect(r.all.length).toBe(parsed.length);
     expect(r.deriveMessages().filter((m) => m.role === 'tool').length).toBeGreaterThanOrEqual(35);
+  });
+
+  it('truncation (finish_reason=length) emits a truncated event and marks the log (ADR 0005)', async () => {
+    scenario = 'truncated';
+    const s = Session.create(cfg);
+    const { result, events } = await run(cfg, s, '写一段很长的内容');
+    expect(result.reason).toBe('completed');
+    const trunc = events.find((e) => e.type === 'truncated') as { finishReason: string } | undefined;
+    expect(trunc).toBeDefined();
+    expect(trunc?.finishReason).toBe('length');
+    const log = readFileSync(s.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const assistant = log.find((l: { type: string }) => l.type === 'item/assistant');
+    expect(assistant.truncated).toBe(true);
   });
 
   it('loop detector stops a run of identical tool calls (fail-safe)', async () => {

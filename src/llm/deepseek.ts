@@ -6,6 +6,8 @@ export type LLMChunk =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_calls'; calls: { id: string; name: string; arguments: string }[] }
+  /** finish_reason was 'length' (or 'incomplete'): output was truncated. */
+  | { type: 'truncated'; finishReason: string }
   | { type: 'done'; finishReason: string | null };
 
 export type LLMDone = {
@@ -155,6 +157,12 @@ export class DeepSeekAdapter {
       .map(([, v]) => ({ id: v.id || `call_${Math.random().toString(36).slice(2)}`, name: v.name, arguments: v.arguments || '{}' }));
 
     if (calls.length) yield { type: 'tool_calls', calls };
+    // ADR 0005: surface truncation explicitly instead of silently swallowing it.
+    // 'length' = Chat Completions hit max_tokens; 'incomplete'/'content_filter'
+    // are the equivalent non-clean stops on other endpoints.
+    if (finishReason && ['length', 'incomplete', 'content_filter'].includes(finishReason)) {
+      yield { type: 'truncated', finishReason };
+    }
     yield { type: 'done', finishReason };
 
     return {

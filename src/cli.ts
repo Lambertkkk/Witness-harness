@@ -23,6 +23,10 @@ function printSink(): (e: StreamEvent) => void {
     if (e.type === 'text_delta') { output.write(e.delta); open = true; }
     else if (open && (e.type === 'turn_end' || e.type === 'agent_end')) { output.write('\n'); open = false; }
     else if (e.type === 'error') output.write(`Error: ${e.message}\n`);
+    else if (e.type === 'truncated') {
+      // stderr only: stdout must stay clean for piping.
+      process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}），内容可能不完整\n`);
+    }
   };
 }
 
@@ -74,6 +78,10 @@ class Renderer {
         break;
       case 'tool_end':
         output.write(pc.dim(`  ${e.summary}\n`));
+        break;
+      case 'truncated':
+        this.closeLine();
+        output.write(pc.yellow(`⚠ 本轮输出达到上限（finish_reason=${e.finishReason}），内容可能被截断，请检查后继续。\n`));
         break;
       case 'approval_request':
         this.closeLine();

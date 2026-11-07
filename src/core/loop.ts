@@ -148,6 +148,7 @@ export class AgentLoop {
       let reasoning: string | undefined;
       let toolCalls: { id: string; name: string; arguments: string }[] = [];
 
+      let truncated = false;
       while (true) {
         const next = await stream.next();
         if (next.done) { done = next; break; }
@@ -163,6 +164,10 @@ export class AgentLoop {
             break;
           case 'tool_calls':
             toolCalls = chunk.calls;
+            break;
+          case 'truncated':
+            truncated = true;
+            this.emit({ type: 'truncated', finishReason: chunk.finishReason });
             break;
           case 'done':
             break;
@@ -191,6 +196,7 @@ export class AgentLoop {
         content: content || null,
         ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
         ...(internalCalls?.length ? { tool_calls: internalCalls } : {}),
+        ...(truncated ? { truncated: true } : {}),
       } as Omit<Event, 'seq'> as Event);
 
       if (!toolCalls.length) return signal.aborted ? 'aborted' : 'completed';
