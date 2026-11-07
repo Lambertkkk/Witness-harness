@@ -105,7 +105,7 @@ class Renderer {
   toggleReasoning(): void {
     if (!this.reasoningBuf) { output.write(pc.dim('[本轮还没有思维链]\n')); return; }
     const w = Math.min(TERM_COLS() - 4, 72);
-    output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ thinking') + pc.dim(` ${this.reasoningBuf.length} 字 ` + '─'.repeat(Math.max(0, w - 20))) + pc.dim('╮\n'));
+    output.write('\n' + pc.dim('╭─ ') + pc.yellow('◈ thinking') + pc.dim(` ${this.reasoningBuf.length} 字 ` + '─'.repeat(Math.max(0, w - 20))) + pc.dim('╮\n'));
     // Wrap text at box width
     const text = this.reasoningBuf;
     for (let i = 0; i < text.length; i += w - 4) {
@@ -126,11 +126,11 @@ class Renderer {
     const barStr = bar('█'.repeat(filled)) + pc.dim('░'.repeat(20 - filled));
     output.write(
       pc.dim('  ') +
-      pc.bold(pc.magenta(` ${this.cfg.provider} `)) + pc.cyan(this.cfg.model) +
+      pc.bold(pc.yellow(` ${this.cfg.provider} `)) + pc.cyan(this.cfg.model) +
       pc.dim(' │ ') + (pct < 80 ? pc.bold(pc.cyan(humanTokens(tokens))) : pc.bold(pc.red(humanTokens(tokens)))) + pc.dim(`/${humanTokens(win)}`) +
       pc.dim(' │ ') + barStr + pc.dim(` ${pct}%`) +
       pc.dim(' │ ') + pc.green(elapsed) +
-      pc.dim(' │ ') + (this.cfg.thinking ? pc.magenta('⚡') : pc.dim('fast')) +
+      pc.dim(' │ ') + (this.cfg.thinking ? pc.yellow('⚡') : pc.dim('fast')) +
       '\n'
     );
   }
@@ -162,7 +162,7 @@ class Renderer {
           const spinChars = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
           const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
           const tail = this.reasoningBuf.slice(-40).replace(/\s+/g, ' ');
-          output.write(`\r  ${pc.magenta(spin)} ${pc.dim('think')} ${pc.dim(tail)}` + ' '.repeat(Math.max(0, 45 - tail.length)));
+          output.write(`\r  ${pc.yellow(spin)} ${pc.dim('think')} ${pc.dim(tail)}` + ' '.repeat(Math.max(0, 45 - tail.length)));
         }
         break;
 
@@ -307,8 +307,8 @@ function printBanner(cfg: Config, session: Session): void {
   const bot = pc.cyan(`╰${'─'.repeat(w - 2)}╯`);
   const row = (s: string) => pc.cyan('│ ') + s + ' '.repeat(Math.max(0, w - 4 - displayWidth(s))) + pc.cyan(' │');
   output.write(top + '\n');
-  output.write(row(pc.bold(pc.bgMagenta(pc.white(' ✦ witness-harness '))) + pc.dim(' 我自己的 agent harness')) + '\n');
-  output.write(row(pc.bold(pc.cyan(' 模型  ')) + pc.bgMagenta(pc.white(` ${cfg.provider} `)) + pc.cyan(` ${cfg.model}`) + pc.dim(` · ${tools} 工具 · `) + pc.yellow(cfg.permissionMode)) + '\n');
+  output.write(row(pc.bold(pc.bgYellow(pc.white(' ✦ witness-harness '))) + pc.dim(' 我自己的 agent harness')) + '\n');
+  output.write(row(pc.bold(pc.cyan(' 模型  ')) + pc.bgYellow(pc.white(` ${cfg.provider} `)) + pc.cyan(` ${cfg.model}`) + pc.dim(` · ${tools} 工具 · `) + pc.yellow(cfg.permissionMode)) + '\n');
   output.write(row(pc.bold(pc.green(' 工作区 ')) + pc.dim(truncate(cfg.cwd, w - 14))) + '\n');
   output.write(row(pc.bold(pc.blue(' 会话  ')) + pc.cyan(session.id.slice(0, 8)) + pc.dim(' · ') + pc.yellow('/model') + pc.dim(' 切模型 · ') + pc.yellow('/help') + pc.dim(' 命令')) + '\n');
   output.write(bot + '\n');
