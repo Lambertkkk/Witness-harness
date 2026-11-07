@@ -307,8 +307,8 @@ function printBanner(cfg: Config, session: Session): void {
   const bot = pc.cyan(`╰${'─'.repeat(w - 2)}╯`);
   const row = (s: string) => pc.cyan('│ ') + s + ' '.repeat(Math.max(0, w - 4 - displayWidth(s))) + pc.cyan(' │');
   output.write(top + '\n');
-  output.write(row(pc.bold(pc.bgYellow(pc.white(' ✦ witness-harness '))) + pc.dim(' 我自己的 agent harness')) + '\n');
-  output.write(row(pc.bold(pc.cyan(' 模型  ')) + pc.bgYellow(pc.white(` ${cfg.provider} `)) + pc.cyan(` ${cfg.model}`) + pc.dim(` · ${tools} 工具 · `) + pc.yellow(cfg.permissionMode)) + '\n');
+  output.write(row(pc.bold(pc.cyan(' ✦ witness-harness ')) + pc.dim(' 我自己的 agent harness')) + '\n');
+  output.write(row(pc.bold(pc.cyan(' 模型  ')) + pc.yellow(` ${cfg.provider} `) + pc.cyan(` ${cfg.model}`) + pc.dim(` · ${tools} 工具 · `) + pc.yellow(cfg.permissionMode)) + '\n');
   output.write(row(pc.bold(pc.green(' 工作区 ')) + pc.dim(truncate(cfg.cwd, w - 14))) + '\n');
   output.write(row(pc.bold(pc.blue(' 会话  ')) + pc.cyan(session.id.slice(0, 8)) + pc.dim(' · ') + pc.yellow('/model') + pc.dim(' 切模型 · ') + pc.yellow('/help') + pc.dim(' 命令')) + '\n');
   output.write(bot + '\n');
