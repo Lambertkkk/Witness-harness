@@ -88,8 +88,11 @@ const state = new InteractiveState();
 
 class Renderer {
   private reasoningBuf = '';
-  private reasoningExpanded = false;
+  private reasoningStarted = false;
+  private responseStarted = false;
   private textBuf = '';
+  private inCodeBlock = false;
+  private codeBlockBuf: string[] = [];
   private toolStarts = new Map<string, number>();
   private toolCount = 0;
   private turnStart = 0;
@@ -98,20 +101,14 @@ class Renderer {
     state.renderer = this;
   }
 
-  /** D23: Ctrl+R — show/hide last reasoning. */
+  /** Ctrl+R: show full reasoning content in a clean box. */
   toggleReasoning(): void {
-    if (!this.cfg.foldReasoning) { output.write(pc.dim('[全展开模式，无需 Ctrl+R]\n')); return; }
     if (!this.reasoningBuf) { output.write(pc.dim('[本轮还没有思维链]\n')); return; }
-    this.reasoningExpanded = !this.reasoningExpanded;
-    if (this.reasoningExpanded) {
-      output.write(pc.magenta('╭─ 思维链 ') + pc.dim('─'.repeat(Math.min(40, TERM_COLS() - 20))) + '\n');
-      for (const line of this.reasoningBuf.split('\n')) {
-        output.write(pc.magenta('│ ') + pc.dim(line) + '\n');
-      }
-      output.write(pc.magenta('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
-    } else {
-      output.write(pc.dim(`[思维链已收起 (${this.reasoningBuf.length} 字) · Ctrl+R 展开]\n`));
+    output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ 思维链') + pc.dim(' ' + '─'.repeat(Math.min(44, TERM_COLS() - 16))) + '\n');
+    for (const line of this.reasoningBuf.split('\n')) {
+      output.write(pc.dim('│ ' + line) + '\n');
     }
+    output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
   }
 
   /** Print a one-line status summary — only at turn boundaries. */
@@ -149,27 +146,56 @@ class Renderer {
 
       case 'reasoning_delta':
         this.reasoningBuf += e.delta;
-        if (this.cfg.foldReasoning && !this.reasoningExpanded) {
-          // Compact single-line indicator, only update occasionally
-          if (this.reasoningBuf.length % 80 < e.delta.length) {
-            output.write(`\r${pc.magenta('▸')} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}` + ' '.repeat(20));
-          }
-        } else {
+        if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
+        } else {
+          // Stream line-by-line into the dim box (no cumulative reprint)
+          if (!this.reasoningStarted) {
+            this.reasoningStarted = true;
+            output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ 思考') + pc.dim(' ' + '─'.repeat(Math.min(44, TERM_COLS() - 16))) + '\n');
+          }
+          // Print complete lines as they arrive
+          if (this.reasoningBuf.includes('\n')) {
+            const idx = this.reasoningBuf.lastIndexOf('\n');
+            const complete = this.reasoningBuf.slice(0, idx);
+            this.reasoningBuf = this.reasoningBuf.slice(idx + 1);
+            for (const line of complete.split('\n')) {
+              output.write(pc.dim('│ ' + line) + '\n');
+            }
+          }
         }
         break;
 
       case 'text_delta':
-        // Clear the thinking indicator line before starting text
-        if (this.reasoningBuf && this.cfg.foldReasoning) {
-          output.write('\r' + ' '.repeat(50) + '\r');
+        // Close the reasoning box before showing response
+        if (this.reasoningStarted) {
+          // Flush remaining reasoning line
+          if (this.reasoningBuf) output.write(pc.dim('│ ' + this.reasoningBuf) + '\n');
+          output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
+          this.reasoningStarted = false;
+          this.reasoningBuf = '';
         }
-        if (!this.textBuf) output.write('\n' + pc.green('✦ '));
+        // ✦ only once at the start of the response
+        if (!this.responseStarted) {
+          this.responseStarted = true;
+          output.write('\n');
+        }
         this.textBuf += e.delta;
         if (this.textBuf.includes('\n')) {
           const idx = this.textBuf.lastIndexOf('\n');
-          output.write(renderMarkdown(this.textBuf.slice(0, idx)) + '\n');
+          const complete = this.textBuf.slice(0, idx);
           this.textBuf = this.textBuf.slice(idx + 1);
+          // Track code block state across render calls
+          for (const line of complete.split('\n')) {
+            if (line.trimStart().startsWith('```')) {
+              this.inCodeBlock = !this.inCodeBlock;
+            }
+            if (this.inCodeBlock) {
+              output.write('  ' + pc.cyan(line) + '\n');
+            } else {
+              output.write(renderMarkdown(line) + '\n');
+            }
+          }
         }
         break;
 
@@ -197,8 +223,15 @@ class Renderer {
         break;
 
       case 'turn_end': {
+        // Close any open reasoning box
+        if (this.reasoningStarted) {
+          if (this.reasoningBuf) output.write(pc.dim('│ ' + this.reasoningBuf) + '\n');
+          output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
+          this.reasoningStarted = false;
+          this.reasoningBuf = '';
+        }
         if (this.textBuf) { output.write(renderMarkdown(this.textBuf) + '\n'); this.textBuf = ''; }
-        this.reasoningExpanded = false;
+        this.responseStarted = false;
         output.write('\n');
         this.statusLine();
         output.write('\n');

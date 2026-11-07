@@ -35,11 +35,7 @@ export function renderMarkdown(text: string): string {
     // --- Code block ---
     if (line.trimStart().startsWith('```')) {
       if (inCodeBlock) {
-        // Close code block
-        const code = codeBuf.join('\n');
-        out.push(pc.dim('  ┌─ code ────────────────────────────────'));
-        for (const cl of code.split('\n')) out.push(pc.dim('  │ ') + pc.cyan(cl));
-        out.push(pc.dim('  └────────────────────────────────────────'));
+        for (const cl of codeBuf) out.push('  ' + pc.cyan(cl));
         codeBuf = [];
         inCodeBlock = false;
       } else {
@@ -115,10 +111,7 @@ export function renderMarkdown(text: string): string {
 
   // Flush unclosed code block
   if (inCodeBlock && codeBuf.length) {
-    const code = codeBuf.join('\n');
-    out.push(pc.dim('  ┌─ code ────────────────────────────────'));
-    for (const cl of code.split('\n')) out.push(pc.dim('  │ ') + pc.cyan(cl));
-    out.push(pc.dim('  └────────────────────────────────────────'));
+    for (const cl of codeBuf) out.push('  ' + pc.cyan(cl));
   }
 
   return out.join('\n');
