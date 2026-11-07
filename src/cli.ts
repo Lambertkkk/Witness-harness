@@ -159,14 +159,14 @@ class Renderer {
 
   /** D23: Ctrl+R toggles the most recent reasoning segment. */
   toggleReasoning(): void {
-    if (!this.cfg.foldReasoning) { output.write(pc.dim('\r[当前为全展开模式，无需 Ctrl+R]   \n')); return; }
-    if (!this.reasoningBuf) { output.write(pc.dim('\r[本轮还没有思维链]   \n')); return; }
+    if (!this.cfg.foldReasoning) { output.write('\r' + ' '.repeat(60) + '\r' + pc.dim('[全展开模式，无需 Ctrl+R]\n')); return; }
+    if (!this.reasoningBuf) { output.write('\r' + ' '.repeat(60) + '\r' + pc.dim('[本轮还没有思维链]\n')); return; }
     this.reasoningExpanded = !this.reasoningExpanded;
     if (this.reasoningExpanded) {
       this.closeLine();
-      output.write(pc.dim(`── 思维链 ──\n${this.reasoningBuf}\n────────────\n`));
+      output.write(pc.magenta(`╭─ 思维链 ${'─'.repeat(40)}\n`) + pc.dim(`${this.reasoningBuf}\n`) + pc.magenta(`╰${'─'.repeat(50)}\n`));
     } else {
-      output.write(pc.dim(`\r… 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开   `));
+      output.write('\r' + ' '.repeat(60) + '\r' + pc.magenta('▸') + pc.dim(` 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开`));
     }
   }
 
@@ -193,7 +193,8 @@ class Renderer {
         if (!this.cfg.foldReasoning || this.reasoningExpanded) {
           output.write(pc.dim(e.delta)); this.lineOpen = true;
         } else if (this.reasoningBuf.length % 40 < e.delta.length) {
-          output.write(pc.magenta(`▸`) + pc.dim(` 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开   `));
+          // \r overwrites the same line — NOT a new line each delta.
+          output.write('\r' + ' '.repeat(60) + '\r' + pc.magenta('▸') + pc.dim(` 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开`));
         }
         break;
       case 'text_delta':
@@ -209,7 +210,7 @@ class Renderer {
         this.toolStarts.set(e.callId as string, Date.now());
         this.status?.setBusy(true);
         output.write(`  ${pc.cyan('▸')} ${pc.bold(pc.cyan(e.name))} ${pc.dim(truncate(e.args, 90))}\n`);
-        break;
+        break; // no refresh() here — reduce status bar redraws
       }
       case 'tool_end': {
         const ms = Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
