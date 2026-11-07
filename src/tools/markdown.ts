@@ -1,27 +1,15 @@
 /**
  * Lightweight markdown → ANSI renderer for terminal output.
- * Handles the most common formatting without a full parser:
- * - **bold** → ANSI bold
- * - `inline code` → dimmed with background
- * - # headers → bold + color
- * - - / * lists → bullet prefix
- * - ```code blocks``` → dimmed
- * - > blockquotes → italic/dimmed
- * - | tables | → aligned columns
+ * Inspired by Hermes (strip verbose wrappers) + pi-open-tui (clean code frames).
  */
 import pc from 'picocolors';
 
 function renderInline(text: string): string {
   return text
-    // **bold** (two-pass to avoid nested issues)
     .replace(/\*\*([^*]+)\*\*/g, (_, s) => pc.bold(s))
-    // *italic*
-    .replace(/\*([^*]+)\*/g, (_, s) => pc.italic(s))
-    // `inline code`
-    .replace(/`([^`]+)`/g, (_, s) => pc.bgBlack(pc.white(` ${s} `)))
-    // [link](url) → show text only
+    .replace(/\*([^*]+)\*/g, (_, s) => s) // strip italics (Hermes-style)
+    .replace(/`([^`]+)`/g, (_, s) => pc.bgBlack(pc.white(' ' + s + ' ')))
     .replace(/\[([^\]]+)\]\([^)]+\)/g, (_, s) => pc.underline(s))
-    // ~~strikethrough~~
     .replace(/~~([^~]+)~~/g, (_, s) => `\x1b[9m${s}\x1b[29m`);
 }
 
@@ -30,16 +18,27 @@ export function renderMarkdown(text: string): string {
   const out: string[] = [];
   let inCodeBlock = false;
   let codeBuf: string[] = [];
+  let codeLang = '';
 
   for (const line of lines) {
-    // --- Code block ---
-    if (line.trimStart().startsWith('```')) {
+    // --- Code block (pi-open-tui style: rounded frame) ---
+    const fence = line.trimStart().match(/^```(\w*)/);
+    if (fence) {
       if (inCodeBlock) {
-        for (const cl of codeBuf) out.push('  ' + pc.cyan(cl));
+        // Close: render with rounded frame
+        const w = Math.min(68, Math.max(...codeBuf.map((c) => c.length), 20) + 4);
+        const lang = codeLang ? `─ ${codeLang} ` : '─';
+        out.push(pc.dim('╭' + lang + '─'.repeat(Math.max(0, w - lang.length - 1)) + '╮'));
+        for (const cl of codeBuf) {
+          out.push(pc.dim('│ ') + pc.cyan(cl.padEnd(w - 2)) + pc.dim(' │'));
+        }
+        out.push(pc.dim('╰' + '─'.repeat(w) + '╯'));
         codeBuf = [];
+        codeLang = '';
         inCodeBlock = false;
       } else {
         inCodeBlock = true;
+        codeLang = fence[1] ?? '';
       }
       continue;
     }
@@ -52,66 +51,57 @@ export function renderMarkdown(text: string): string {
     const h = line.match(/^(#{1,4})\s+(.*)/);
     if (h) {
       const level = h[1]!.length;
-      const text = h[2]!;
-      const prefix = level === 1 ? pc.bold(pc.magenta(`\n${text}`))
-        : level === 2 ? pc.bold(pc.cyan(`\n${text}`))
-        : level === 3 ? pc.bold(`\n${text}`)
-        : pc.bold(pc.dim(`\n${text}`));
-      out.push(prefix);
+      const t = h[2]!;
+      out.push(level <= 2 ? pc.bold(pc.cyan(`\n${t}`)) : pc.bold(`\n${t}`));
       continue;
     }
 
     // --- Horizontal rule ---
-    if (/^---+$/.test(line.trim()) || /^===+$/.test(line.trim())) {
-      out.push(pc.dim('─'.repeat(60)));
+    if (/^---+$/.test(line.trim())) {
+      out.push(pc.dim('─'.repeat(56)));
       continue;
     }
 
     // --- Blockquote ---
     if (line.trimStart().startsWith('>')) {
-      const content = line.replace(/^>\s*/, '');
-      out.push(pc.dim('▌ ') + pc.italic(renderInline(content)));
+      out.push(pc.dim('▌ ') + pc.dim(renderInline(line.replace(/^>\s*/, ''))));
       continue;
     }
 
     // --- Unordered list ---
     const li = line.match(/^(\s*)([-*+])\s+(.*)/);
     if (li) {
-      const indent = li[1]!;
-      const marker = pc.cyan('•');
-      out.push(`${indent}  ${marker} ${renderInline(li[3]!)}`);
+      out.push(`${li[1]}  ${pc.cyan('•')} ${renderInline(li[3]!)}`);
       continue;
     }
 
     // --- Ordered list ---
     const ol = line.match(/^(\s*)(\d+)[.)]\s+(.*)/);
     if (ol) {
-      const indent = ol[1]!;
-      const num = pc.yellow(ol[2]! + '.');
-      out.push(`${indent}  ${num} ${renderInline(ol[3]!)}`);
+      out.push(`${ol[1]}  ${pc.yellow(ol[2]! + '.')} ${renderInline(ol[3]!)}`);
       continue;
     }
 
-    // --- Table (simple) ---
+    // --- Table ---
     if (line.trimStart().startsWith('|') && line.includes('|')) {
       const cells = line.split('|').map((c) => c.trim()).filter((c) => c);
-      if (cells.every((c) => /^[-: ]+$/.test(c))) continue; // separator row
-      const rendered = cells.map((c) => pc.cyan(renderInline(c)));
-      out.push('  ' + rendered.join(pc.dim(' │ ')));
+      if (cells.every((c) => /^[-: ]+$/.test(c))) continue;
+      out.push('  ' + cells.map((c) => pc.cyan(renderInline(c))).join(pc.dim(' │ ')));
       continue;
     }
 
-    // --- Regular text ---
-    if (line.trim() === '') {
-      out.push('');
-    } else {
-      out.push(renderInline(line));
-    }
+    // --- Regular text (Hermes-style: strip verbose markdown wrappers) ---
+    if (line.trim() === '') out.push('');
+    else out.push(renderInline(line));
   }
 
   // Flush unclosed code block
   if (inCodeBlock && codeBuf.length) {
-    for (const cl of codeBuf) out.push('  ' + pc.cyan(cl));
+    const w = Math.min(68, Math.max(...codeBuf.map((c) => c.length), 20) + 4);
+    const lang = codeLang ? `─ ${codeLang} ` : '─';
+    out.push(pc.dim('╭' + lang + '─'.repeat(Math.max(0, w - lang.length - 1)) + '╮'));
+    for (const cl of codeBuf) out.push(pc.dim('│ ') + pc.cyan(cl.padEnd(w - 2)) + pc.dim(' │'));
+    out.push(pc.dim('╰' + '─'.repeat(w) + '╯'));
   }
 
   return out.join('\n');

@@ -149,33 +149,24 @@ class Renderer {
         if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
         } else {
-          // Stream line-by-line into the dim box (no cumulative reprint)
+          // Hermes-style animated thinking indicator
           if (!this.reasoningStarted) {
             this.reasoningStarted = true;
-            output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ 思考') + pc.dim(' ' + '─'.repeat(Math.min(44, TERM_COLS() - 16))) + '\n');
+            output.write('\n');
           }
-          // Print complete lines as they arrive
-          if (this.reasoningBuf.includes('\n')) {
-            const idx = this.reasoningBuf.lastIndexOf('\n');
-            const complete = this.reasoningBuf.slice(0, idx);
-            this.reasoningBuf = this.reasoningBuf.slice(idx + 1);
-            for (const line of complete.split('\n')) {
-              output.write(pc.dim('│ ' + line) + '\n');
-            }
-          }
+          const chars = ['◜', '◠', '◝', '◞', '◟', '◟'];
+          const ch = chars[Math.floor(Date.now() / 250) % chars.length];
+          output.write(`\r  ${pc.magenta(ch)} ${pc.dim(`thinking… ${this.reasoningBuf.length} 字`)}`);
         }
         break;
 
       case 'text_delta':
-        // Close the reasoning box before showing response
+        // Clear thinking indicator
         if (this.reasoningStarted) {
-          // Flush remaining reasoning line
-          if (this.reasoningBuf) output.write(pc.dim('│ ' + this.reasoningBuf) + '\n');
-          output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
+          output.write('\r' + ' '.repeat(50) + '\r');
           this.reasoningStarted = false;
           this.reasoningBuf = '';
         }
-        // ✦ only once at the start of the response
         if (!this.responseStarted) {
           this.responseStarted = true;
           output.write('\n');
@@ -190,11 +181,7 @@ class Renderer {
             if (line.trimStart().startsWith('```')) {
               this.inCodeBlock = !this.inCodeBlock;
             }
-            if (this.inCodeBlock) {
-              output.write('  ' + pc.cyan(line) + '\n');
-            } else {
-              output.write(renderMarkdown(line) + '\n');
-            }
+            output.write(renderMarkdown(line) + '\n');
           }
         }
         break;
@@ -202,15 +189,18 @@ class Renderer {
       case 'tool_start': {
         this.toolCount++;
         this.toolStarts.set(e.callId as string, Date.now());
-        output.write(pc.dim(`  ${this.toolCount}. `) + pc.bold(pc.cyan(e.name)) + pc.dim(' ' + truncate(e.args, 70)) + '\n');
+        // pi-open-tui style: ● ToolName(args)
+        output.write(pc.cyan('  ● ') + pc.bold(e.name) + pc.dim('(' + truncate(e.args, 60) + ')') + '\n');
         break;
       }
 
       case 'tool_end': {
         const ms = Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
-        const mark = e.ok ? pc.green('✓') : pc.red('✗');
-        output.write(`     ${mark} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)} ${pc.dim(e.summary.slice(0, 80))}\n`);
+        // pi-open-tui style: └ result
+        const mark = e.ok ? pc.green('└') : pc.red('└');
+        const summary = e.summary.slice(0, 70);
+        output.write(`    ${mark} ${pc.dim(summary)} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)}\n`);
         break;
       }
 
@@ -223,15 +213,15 @@ class Renderer {
         break;
 
       case 'turn_end': {
-        // Close any open reasoning box
+        // Clear thinking indicator if still showing
         if (this.reasoningStarted) {
-          if (this.reasoningBuf) output.write(pc.dim('│ ' + this.reasoningBuf) + '\n');
-          output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
+          output.write('\r' + ' '.repeat(50) + '\r');
           this.reasoningStarted = false;
           this.reasoningBuf = '';
         }
         if (this.textBuf) { output.write(renderMarkdown(this.textBuf) + '\n'); this.textBuf = ''; }
         this.responseStarted = false;
+        this.inCodeBlock = false;
         output.write('\n');
         this.statusLine();
         output.write('\n');
