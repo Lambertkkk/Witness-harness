@@ -221,19 +221,17 @@ class Renderer {
         if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
         } else {
-          // pi-open-tui style thinking peek: rolling preview of latest thought
+          // Clean single-line indicator (no raw text tail)
           if (!this.reasoningStarted) {
             this.reasoningStarted = true;
             output.write("\n");
           }
-          // Show last ~40 chars as a rolling preview with spinner
           const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
           const spin =
             spinChars[Math.floor(Date.now() / 120) % spinChars.length];
-          const tail = this.reasoningBuf.slice(-40).replace(/\s+/g, " ");
           output.write(
-            `\r  ${pc.yellow(spin)} ${pc.dim("think")} ${pc.dim(tail)}` +
-              " ".repeat(Math.max(0, 45 - tail.length)),
+            `\r  ${pc.yellow(spin)} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}` +
+              " ".repeat(20),
           );
         }
         break;

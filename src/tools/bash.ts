@@ -38,10 +38,20 @@ export function classifyCommand(
   if (mode === "danger-full-access") return "allow";
   if (mode === "read-only") return "ask";
   const trimmed = command.trim();
-  if (SENSITIVE.test(trimmed) || SHELL_COMPOSITION.test(trimmed)) return "ask";
+  if (SENSITIVE.test(trimmed)) return "ask";
+
+  // Split on shell composition operators and check if ALL parts are read-only
+  const parts = trimmed
+    .split(/&&|\|\||;|\|/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    if (parts.some((p) => SENSITIVE.test(p))) return "ask";
+    if (parts.every((p) => READ_ONLY.test(p))) return "allow";
+    return "ask";
+  }
+
   if (READ_ONLY.test(trimmed)) return "allow";
-  // Unknown commands in workspace-write: allow, but the process is still confined
-  // to the workspace by cwd and the user can see it in the TUI.
   return "allow";
 }
 
@@ -78,7 +88,12 @@ export function buildBashTool(cfg: Config): ToolDef {
       const shell = isWin ? "cmd.exe" : (process.env.SHELL ?? "/bin/bash");
 
       return new Promise((resolve) => {
-        const args = isWin ? ["/d", "/s", "/c", a.command] : ["-c", a.command];
+        // cmd.exe doesn't support `;` as command separator — translate to `&&`
+        let cmd = a.command;
+        if (isWin) {
+          cmd = cmd.replace(/;\s*/g, " && ");
+        }
+        const args = isWin ? ["/d", "/s", "/c", cmd] : ["-c", a.command];
         const child = spawn(shell, args, {
           cwd,
           timeout,
