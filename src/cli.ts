@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import pc from 'picocolors';
-import { createInterface, type Interface as RLInterface } from 'node:readline';
+import { createInterface, emitKeypressEvents, type Interface as RLInterface } from 'node:readline';
 import { stdin as input, stdout as output } from 'node:process';
 import type { ApprovalDecision, CallId, Config, Provider, StreamEvent } from './core/types.js';
 import { loadConfig, requireApiKey, PROVIDERS, switchProvider } from './core/config.js';
@@ -10,6 +10,7 @@ import { AgentLoop } from './core/loop.js';
 import { ContextManager } from './core/compression.js';
 import { decideInterrupt } from './core/interrupt.js';
 import { buildTools } from './tools/index.js';
+import { renderMarkdown } from './tools/markdown.js';
 
 type Mode = 'interactive' | 'json' | 'print';
 
@@ -200,10 +201,15 @@ class Renderer {
       case 'text_delta':
         if (this.reasoningBuf && this.cfg.foldReasoning) output.write('\r' + ' '.repeat(60) + '\r');
         this.reasoningBuf = ''; this.reasoningExpanded = false;
-        if (!this.textBuf) output.write(pc.green('✦ ')); // colored response prefix
+        if (!this.textBuf) output.write(pc.green('✦ '));
         this.textBuf += e.delta;
-        output.write(e.delta);
-        this.lineOpen = true;
+        // Accumulate, render per-line with markdown so streaming stays responsive.
+        if (this.textBuf.includes('\n')) {
+          const idx = this.textBuf.lastIndexOf('\n');
+          const complete = this.textBuf.slice(0, idx);
+          this.textBuf = this.textBuf.slice(idx + 1);
+          output.write(renderMarkdown(complete) + '\n');
+        }
         break;
       case 'tool_start': {
         this.closeLine();
@@ -230,8 +236,13 @@ class Renderer {
         output.write(pc.yellow(`  ⚡ ${pc.bold(e.reason)}\n`));
         break;      case 'turn_end':
         this.closeLine();
-        if (this.textBuf) output.write('\n');
-        this.textBuf = ''; this.reasoningBuf = ''; this.reasoningExpanded = false;
+        // Flush any remaining buffered text as markdown
+        if (this.textBuf) {
+          output.write(renderMarkdown(this.textBuf) + '\n');
+          this.textBuf = '';
+        }
+        // Keep reasoningBuf so Ctrl+R can still show the last reasoning.
+        this.reasoningExpanded = false;
         output.write(pc.dim('─'.repeat(Math.min(60, TERM_COLS() - 2))) + '\n');
         this.refresh();
         break;
@@ -390,6 +401,8 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
   const rl = createInterface({ input, output, prompt: pc.cyan('❯ ') });
   state.rl = rl;
+  // Ensure keypress events fire for Ctrl+R etc.
+  emitKeypressEvents(input, rl);
   rl.prompt();
 
   const onSigint = () => handleSigint(rl);
