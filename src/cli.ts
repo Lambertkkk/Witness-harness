@@ -149,23 +149,22 @@ class Renderer {
         if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
         } else {
-          // Hermes-style animated thinking indicator
+          // Just accumulate — show a brief indicator only at turn boundaries
           if (!this.reasoningStarted) {
             this.reasoningStarted = true;
-            output.write('\n');
+            // No output yet — just start accumulating
           }
-          const chars = ['◜', '◠', '◝', '◞', '◟', '◟'];
-          const ch = chars[Math.floor(Date.now() / 250) % chars.length];
-          output.write(`\r  ${pc.magenta(ch)} ${pc.dim(`thinking… ${this.reasoningBuf.length} 字`)}`);
         }
         break;
 
       case 'text_delta':
-        // Clear thinking indicator
-        if (this.reasoningStarted) {
-          output.write('\r' + ' '.repeat(50) + '\r');
+        // Before first text: show thinking summary if any
+        if (this.reasoningStarted && !this.responseStarted) {
+          if (this.reasoningBuf.length > 20) {
+            const preview = this.reasoningBuf.slice(0, 60).replace(/\s+/g, ' ');
+            output.write(pc.dim(`  ◜ ${preview}…`) + '\n');
+          }
           this.reasoningStarted = false;
-          this.reasoningBuf = '';
         }
         if (!this.responseStarted) {
           this.responseStarted = true;
@@ -176,31 +175,28 @@ class Renderer {
           const idx = this.textBuf.lastIndexOf('\n');
           const complete = this.textBuf.slice(0, idx);
           this.textBuf = this.textBuf.slice(idx + 1);
-          // Track code block state across render calls
           for (const line of complete.split('\n')) {
-            if (line.trimStart().startsWith('```')) {
-              this.inCodeBlock = !this.inCodeBlock;
-            }
             output.write(renderMarkdown(line) + '\n');
           }
         }
         break;
 
       case 'tool_start': {
-        this.toolCount++;
         this.toolStarts.set(e.callId as string, Date.now());
-        // pi-open-tui style: ● ToolName(args)
-        output.write(pc.cyan('  ● ') + pc.bold(e.name) + pc.dim('(' + truncate(e.args, 60) + ')') + '\n');
+        // Single compact line: ● name (short args)
+        const args = truncate(e.args, 50);
+        output.write(pc.dim('  ') + pc.cyan('●') + ' ' + pc.bold(e.name) + pc.dim(` ${args}`));
         break;
       }
 
       case 'tool_end': {
         const ms = Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
-        // pi-open-tui style: └ result
-        const mark = e.ok ? pc.green('└') : pc.red('└');
-        const summary = e.summary.slice(0, 70);
-        output.write(`    ${mark} ${pc.dim(summary)} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)}\n`);
+        // Append result to the same line (no new line)
+        const mark = e.ok ? pc.green(' ✓') : pc.red(' ✗');
+        const time = pc.dim(` ${(ms / 1000).toFixed(1)}s`);
+        const summary = truncate(e.summary, 60);
+        output.write(`${mark}${time} ${pc.dim(summary)}\n`);
         break;
       }
 
@@ -213,15 +209,10 @@ class Renderer {
         break;
 
       case 'turn_end': {
-        // Clear thinking indicator if still showing
-        if (this.reasoningStarted) {
-          output.write('\r' + ' '.repeat(50) + '\r');
-          this.reasoningStarted = false;
-          this.reasoningBuf = '';
-        }
         if (this.textBuf) { output.write(renderMarkdown(this.textBuf) + '\n'); this.textBuf = ''; }
         this.responseStarted = false;
-        this.inCodeBlock = false;
+        this.reasoningStarted = false;
+        this.reasoningBuf = '';
         output.write('\n');
         this.statusLine();
         output.write('\n');
