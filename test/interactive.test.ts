@@ -197,7 +197,8 @@ describe('Interactive UX (ADR 0006)', () => {
       LONGCAT_API_KEY: 'ak-mock', LONGCAT_BASE_URL: BASE,
       DEEPSEEK_API_KEY: '', DEEPSEEK_BASE_URL: BASE,
     });
-    expect(r.stdout).toContain('longcat/LongCat-2.5');
+    expect(r.stdout).toContain('longcat');
+    expect(r.stdout).toContain('LongCat-2.5');
   });
 
   it('approval "a" remembers the command for the rest of the session', async () => {

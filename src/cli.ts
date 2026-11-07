@@ -52,10 +52,10 @@ function humanDuration(ms: number): string {
 }
 
 function colorForPct(p: number): (s: string) => string {
-  if (p >= 95) return pc.red;
-  if (p >= 80) return (s) => pc.yellow(pc.bold(s));   // orange-ish
-  if (p >= 50) return pc.yellow;
-  return pc.green;
+  if (p >= 95) return pc.bgRed;
+  if (p >= 80) return pc.bgYellow;
+  if (p >= 50) return pc.bgCyan;
+  return pc.bgGreen;
 }
 
 class StatusBar {
@@ -82,22 +82,26 @@ class StatusBar {
     const filled = Math.round(pct / 5);
     const bar = '█'.repeat(filled) + '░'.repeat(20 - filled);
     const paint = colorForPct(pct);
-    const progress = paint(`[${bar}] ${pct}%`);
-
-    const model = `${cfg.provider}/${cfg.model}`;
-    const think = cfg.thinking ? pc.dim('thinking') : pc.dim('fast');
-    const busy = this.busy ? pc.cyan('◐ 运行中') : pc.dim('○ 空闲');
+    const progress = paint(pc.bold(` ${pct}% `)) + pc.dim(' ') + paint(bar.slice(0, 20 - filled)) + pc.green(bar.slice(20 - filled));
+    const model = pc.bold(pc.bgMagenta(pc.white(` ${cfg.provider} `)) + pc.bold(pc.cyan(` ${cfg.model} `)));
+    const think = cfg.thinking ? pc.magenta('⚡') + pc.dim('think') : pc.dim('fast');
+    const busy = this.busy ? pc.yellow('◐') + pc.dim('busy') : pc.dim('○');
+    const pmode = cfg.permissionMode === 'read-only' ? pc.red(cfg.permissionMode) : cfg.permissionMode === 'danger-full-access' ? pc.bgRed(pc.white(cfg.permissionMode)) : pc.yellow(cfg.permissionMode);
 
     const full = [
-      pc.bold(pc.cyan(model)),
-      `${used}/${total}`,
+      model,
+      pc.bold(pc.cyan(used)) + pc.dim('/') + pc.dim(total),
       progress,
-      elapsed,
-      pc.dim(cfg.permissionMode),
+      pc.green(elapsed),
+      pmode,
       think,
       busy,
-    ].join(pc.dim(' │ '));
-    const compact = [pc.bold(pc.cyan(model)), progress, pc.dim(cfg.permissionMode)].join(pc.dim(' │ '));
+    ].join(pc.dim('  │  '));
+    const compact = [
+      model,
+      paint(bar.slice(0, filled) + bar.slice(20 - filled)),
+      pc.dim(cfg.permissionMode),
+    ].join(pc.dim('  │  '));
     const line = narrow ? compact : full;
 
     // Clear the previous status line then write the new one.
@@ -177,7 +181,7 @@ class Renderer {
       case 'agent_start':
         this.status?.setBusy(true);
         this.status?.clear();
-        output.write(pc.dim(`· 会话 ${e.sessionId.slice(0, 8)} · ${this.cfg.provider}/${this.cfg.model} · ${this.cfg.permissionMode}\n`));
+        output.write(pc.dim(`  ⏎ 会话 ${pc.cyan(e.sessionId.slice(0, 8))} · ${pc.yellow(this.cfg.provider)}/${pc.yellow(this.cfg.model)} · ${pc.dim(this.cfg.permissionMode)}\n`));
         this.refresh();
         break;
       case 'turn_start':
@@ -189,12 +193,13 @@ class Renderer {
         if (!this.cfg.foldReasoning || this.reasoningExpanded) {
           output.write(pc.dim(e.delta)); this.lineOpen = true;
         } else if (this.reasoningBuf.length % 40 < e.delta.length) {
-          output.write(pc.dim(`\r${ICON.think} 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开   `));
+          output.write(pc.magenta(`▸`) + pc.dim(` 思考中 (${this.reasoningBuf.length} 字) · Ctrl+R 展开   `));
         }
         break;
       case 'text_delta':
         if (this.reasoningBuf && this.cfg.foldReasoning) output.write('\r' + ' '.repeat(60) + '\r');
         this.reasoningBuf = ''; this.reasoningExpanded = false;
+        if (!this.textBuf) output.write(pc.green('✦ ')); // colored response prefix
         this.textBuf += e.delta;
         output.write(e.delta);
         this.lineOpen = true;
@@ -203,14 +208,15 @@ class Renderer {
         this.closeLine();
         this.toolStarts.set(e.callId as string, Date.now());
         this.status?.setBusy(true);
-        output.write(pc.cyan(`${ICON.bar} ${ICON.arrow} ${e.name} `) + pc.dim(truncate(e.args, 90)) + '\n');
+        output.write(`  ${pc.cyan('▸')} ${pc.bold(pc.cyan(e.name))} ${pc.dim(truncate(e.args, 90))}\n`);
         break;
       }
       case 'tool_end': {
         const ms = Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
-        const mark = e.ok ? pc.green(ICON.ok) : pc.red(ICON.fail);
-        output.write(pc.dim(`  ${mark} ${e.name} (${(ms / 1000).toFixed(1)}s)  `) + pc.dim(e.summary.slice(0, 80)) + '\n');
+        const color = e.ok ? pc.green : pc.red;
+        const mark = e.ok ? '✓' : '✗';
+        output.write(`  ${color(mark)} ${pc.bold(color(e.name))} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)} ${pc.dim(e.summary.slice(0, 80))}\n`);
         this.refresh();
         break;
       }
@@ -220,12 +226,12 @@ class Renderer {
         break;
       case 'approval_request':
         this.closeLine();
-        output.write(pc.yellow(`${ICON.warn} 需要确认：${e.reason}\n`));
-        break;
-      case 'turn_end':
+        output.write(pc.yellow(`  ⚡ ${pc.bold(e.reason)}\n`));
+        break;      case 'turn_end':
         this.closeLine();
         if (this.textBuf) output.write('\n');
         this.textBuf = ''; this.reasoningBuf = ''; this.reasoningExpanded = false;
+        output.write(pc.dim('─'.repeat(Math.min(60, TERM_COLS() - 2))) + '\n');
         this.refresh();
         break;
       case 'agent_end':
@@ -302,16 +308,16 @@ async function runOnce(cfg: Config, session: Session, prompt: string, mode: Mode
 function printBanner(cfg: Config, session: Session): void {
   const tools = buildTools(cfg).length;
   const w = Math.min(TERM_COLS() - 4, 78);
-  const top = `╭${'─'.repeat(w - 2)}╮`;
-  const bot = `╰${'─'.repeat(w - 2)}╯`;
-  const row = (s: string) => `│ ${s}${' '.repeat(Math.max(0, w - 4 - displayWidth(s)))} │`;
-  output.write(pc.cyan(top) + '\n');
-  output.write(pc.cyan(row(pc.bold(' llm-harness') + pc.dim('  ·  我自己的 agent harness'))) + '\n');
-  output.write(pc.cyan(row(pc.dim(`模型 ${cfg.provider}/${cfg.model}  ·  ${tools} 工具  ·  ${cfg.permissionMode}`))) + '\n');
-  output.write(pc.cyan(row(pc.dim(`工作区 ${truncate(cfg.cwd, w - 14)}`))) + '\n');
-  output.write(pc.cyan(row(pc.dim(`会话 ${session.id.slice(0, 8)}  ·  /model 切模型  ·  /help 看命令`))) + '\n');
-  output.write(pc.cyan(bot) + '\n');
-  output.write(pc.dim('  /think 切换思考 · Ctrl+R 展开思维链 · Ctrl+C 中断(两次退出) · Ctrl+D 退出\n\n'));
+  const top = pc.cyan(`╭${'─'.repeat(w - 2)}╮`);
+  const bot = pc.cyan(`╰${'─'.repeat(w - 2)}╯`);
+  const row = (s: string) => pc.cyan(`│ `) + s + ' '.repeat(Math.max(0, w - 4 - displayWidth(s))) + pc.cyan(` │`);
+  output.write(top + '\n');
+  output.write(row(pc.bold(pc.bgMagenta(pc.white('  ✦ llm-harness '))) + pc.bold(' ') + pc.dim('我自己的 agent harness')) + '\n');
+  output.write(row(pc.bold(pc.cyan(`模型  `)) + pc.bgMagenta(pc.white(` ${cfg.provider} `)) + pc.cyan(` ${cfg.model}`) + pc.dim(`  ·  ${tools} 工具  ·  `) + pc.yellow(cfg.permissionMode)) + '\n');
+  output.write(row(pc.bold(pc.green(`工作区 `)) + pc.dim(truncate(cfg.cwd, w - 14))) + '\n');
+  output.write(row(pc.bold(pc.blue(`会话  `)) + pc.cyan(session.id.slice(0, 8)) + pc.dim(`  ·  `) + pc.yellow('/model') + pc.dim(' 切模型  ·  ') + pc.yellow('/help') + pc.dim(' 看命令')) + '\n');
+  output.write(bot + '\n');
+  output.write(pc.dim('  ') + pc.yellow('/think') + pc.dim(' 切换思考  ·  ') + pc.yellow('Ctrl+R') + pc.dim(' 展开思维链  ·  ') + pc.yellow('Ctrl+C') + pc.dim(' 中断(两次退出)  ·  ') + pc.yellow('Ctrl+D') + pc.dim(' 退出\n\n'));
 }
 
 /** Terminal display width: CJK/wide chars count as 2 columns, ANSI ignored. */
