@@ -1,24 +1,46 @@
-import { realpathSync, existsSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve, relative, isAbsolute, join, dirname } from 'node:path';
-import { tmpdir } from 'node:os';
-import type { Config, ToolContext, ToolResult } from '../core/types.js';
+import {
+  realpathSync,
+  existsSync,
+  statSync,
+  mkdirSync,
+  writeFileSync,
+} from "node:fs";
+import { resolve, relative, isAbsolute, join, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import type { Config, ToolContext, ToolResult } from "../core/types.js";
 
 /** Canonicalize + confine a path to the workspace. Throws on escape. */
-export function confinePath(p: string, cfg: Config, opts: { mustExist?: boolean } = {}): string {
+export function confinePath(
+  p: string,
+  cfg: Config,
+  opts: { mustExist?: boolean } = {},
+): string {
   const abs = isAbsolute(p) ? resolve(p) : resolve(cfg.cwd, p);
   let canonical = abs;
   if (existsSync(abs)) {
-    try { canonical = realpathSync(abs); } catch { /* keep abs */ }
+    try {
+      canonical = realpathSync(abs);
+    } catch {
+      /* keep abs */
+    }
   }
   const rel = relative(cfg.workspaceRoot, canonical);
-  if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
-    if (opts.mustExist && !existsSync(canonical)) throw new Error(`文件不存在：${p}`);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    if (opts.mustExist && !existsSync(canonical))
+      throw new Error(`文件不存在：${p}`);
     return canonical;
   }
-  throw new Error(`[sandbox: 路径越界，拒绝访问 ${p}；工作区为 ${cfg.workspaceRoot}]`);
+  throw new Error(
+    `[sandbox: 路径越界，拒绝访问 ${p}；工作区为 ${cfg.workspaceRoot}]`,
+  );
 }
 
-export function makeToolContext(cfg: Config, signal: AbortSignal, askApproval: (r: string) => Promise<boolean>, onUpdate?: (t: string) => void): ToolContext {
+export function makeToolContext(
+  cfg: Config,
+  signal: AbortSignal,
+  askApproval: (r: string) => Promise<boolean>,
+  onUpdate?: (t: string) => void,
+): ToolContext {
   return {
     cwd: cfg.cwd,
     workspaceRoot: cfg.workspaceRoot,
@@ -35,9 +57,15 @@ export function makeToolContext(cfg: Config, signal: AbortSignal, askApproval: (
  *  - Successful large result -> spill to a file, return its PATH + short preview.
  *  - Failed large result -> head+tail excerpt only, NO path.
  */
-export function finalizeResult(text: string, cfg: Config, isError: boolean, label: string): ToolResult {
+export function finalizeResult(
+  text: string,
+  cfg: Config,
+  isError: boolean,
+  label: string,
+): ToolResult {
   const max = cfg.toolResultMaxChars;
-  if (text.length <= max) return { content: text, isError: isError || undefined };
+  if (text.length <= max)
+    return { content: text, isError: isError || undefined };
 
   if (isError) {
     const head = text.slice(0, Math.floor(max * 0.6));
@@ -48,10 +76,13 @@ export function finalizeResult(text: string, cfg: Config, isError: boolean, labe
     };
   }
 
-  const dir = join(tmpdir(), 'witness-harness-spill');
+  const dir = join(tmpdir(), "witness-harness-spill");
   mkdirSync(dir, { recursive: true });
-  const file = join(dir, `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
-  writeFileSync(file, text, 'utf8');
+  const file = join(
+    dir,
+    `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
+  );
+  writeFileSync(file, text, "utf8");
   const preview = text.slice(0, 500);
   return {
     content: `结果过大（${text.length} 字符），已落盘到：${file}\n可用 read_file 配合 offset/limit 分段读取。\n\n--- 前 500 字符预览 ---\n${preview}`,
@@ -60,10 +91,18 @@ export function finalizeResult(text: string, cfg: Config, isError: boolean, labe
 }
 
 /** Truncate a directory listing / search result set. */
-export function capResults<T>(items: T[], cfg: Config, what: string): { items: T[]; truncated: boolean; total: number } {
+export function capResults<T>(
+  items: T[],
+  cfg: Config,
+  what: string,
+): { items: T[]; truncated: boolean; total: number } {
   const total = items.length;
   if (total <= cfg.searchMaxResults) return { items, truncated: false, total };
-  return { items: items.slice(0, cfg.searchMaxResults), truncated: true, total };
+  return {
+    items: items.slice(0, cfg.searchMaxResults),
+    truncated: true,
+    total,
+  };
 }
 
 export function ensureParentDir(file: string): void {
@@ -74,8 +113,8 @@ export function ensureParentDir(file: string): void {
 export function describeStat(p: string): string {
   try {
     const s = statSync(p);
-    return s.isDirectory() ? '目录' : `文件 ${s.size} 字节`;
+    return s.isDirectory() ? "目录" : `文件 ${s.size} 字节`;
   } catch {
-    return '不存在';
+    return "不存在";
   }
 }

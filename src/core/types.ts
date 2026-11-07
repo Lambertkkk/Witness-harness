@@ -5,10 +5,10 @@
 
 // ---------- Branded ids ----------
 
-export type SessionId = string & { readonly __brand: 'SessionId' };
-export type Seq = number & { readonly __brand: 'Seq' };
-export type CallId = string & { readonly __brand: 'CallId' };
-export type TurnId = string & { readonly __brand: 'TurnId' };
+export type SessionId = string & { readonly __brand: "SessionId" };
+export type Seq = number & { readonly __brand: "Seq" };
+export type CallId = string & { readonly __brand: "CallId" };
+export type TurnId = string & { readonly __brand: "TurnId" };
 
 export const asSeq = (n: number): Seq => n as Seq;
 export const asSessionId = (s: string): SessionId => s as SessionId;
@@ -17,8 +17,8 @@ export const asTurnId = (s: string): TurnId => s as TurnId;
 
 // ---------- Model-facing blocks ----------
 
-export type TextBlock = { type: 'text'; text: string };
-export type ImageBlock = { type: 'image'; data: string; mimeType: string };
+export type TextBlock = { type: "text"; text: string };
+export type ImageBlock = { type: "image"; data: string; mimeType: string };
 export type ContentBlock = TextBlock | ImageBlock;
 
 export type ToolCall = {
@@ -30,53 +30,147 @@ export type ToolCall = {
 
 /** A message in derived model-facing history. */
 export type Message =
-  | { role: 'system'; content: string }
-  | { role: 'user'; content: string | ContentBlock[] }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ContentBlock[] }
   | {
-      role: 'assistant';
+      role: "assistant";
       content: string | null;
       /** DeepSeek thinking mode: MUST be passed back verbatim on every later
        * request that carries `tools`, or the API returns 400. */
       reasoning_content?: string;
       tool_calls?: ToolCall[];
     }
-  | { role: 'tool'; tool_call_id: CallId; content: string };
+  | { role: "tool"; tool_call_id: CallId; content: string };
 
 // ---------- Event log (append-only, one JSON object per JSONL line) ----------
 
-export type PermissionMode = 'read-only' | 'workspace-write' | 'danger-full-access';
+export type PermissionMode =
+  "read-only" | "workspace-write" | "danger-full-access";
 
 export type Event =
-  | { seq: Seq; type: 'thread/meta'; sessionId: SessionId; cwd: string; createdAt: string; provider: Provider; model: string; contextWindow: number }
-  | { seq: Seq; type: 'turn/start'; turnId: TurnId; trigger: 'user' | 'resume' | 'steer' }
-  | { seq: Seq; type: 'item/user'; turnId: TurnId; content: string | ContentBlock[] }
-  | { seq: Seq; type: 'item/assistant'; turnId: TurnId; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[]; truncated?: boolean }
-  | { seq: Seq; type: 'item/toolCall'; turnId: TurnId; callId: CallId; name: string; args: string; started: boolean }
-  | { seq: Seq; type: 'item/toolResult'; turnId: TurnId; callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown> }
-  | { seq: Seq; type: 'turn/end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget'; error?: string }
+  | {
+      seq: Seq;
+      type: "thread/meta";
+      sessionId: SessionId;
+      cwd: string;
+      createdAt: string;
+      provider: Provider;
+      model: string;
+      contextWindow: number;
+    }
+  | {
+      seq: Seq;
+      type: "turn/start";
+      turnId: TurnId;
+      trigger: "user" | "resume" | "steer";
+    }
+  | {
+      seq: Seq;
+      type: "item/user";
+      turnId: TurnId;
+      content: string | ContentBlock[];
+    }
+  | {
+      seq: Seq;
+      type: "item/assistant";
+      turnId: TurnId;
+      content: string | null;
+      reasoning_content?: string;
+      tool_calls?: ToolCall[];
+      truncated?: boolean;
+    }
+  | {
+      seq: Seq;
+      type: "item/toolCall";
+      turnId: TurnId;
+      callId: CallId;
+      name: string;
+      args: string;
+      started: boolean;
+    }
+  | {
+      seq: Seq;
+      type: "item/toolResult";
+      turnId: TurnId;
+      callId: CallId;
+      ok: boolean;
+      content: string;
+      meta?: Record<string, unknown>;
+    }
+  | {
+      seq: Seq;
+      type: "turn/end";
+      turnId: TurnId;
+      reason: "completed" | "aborted" | "error" | "budget";
+      error?: string;
+    }
   /** Log-only: config + tools, deliberately NOT the prompt (KV-cache stability). */
-  | { seq: Seq; type: 'request/header'; provider: Provider; model: string; tools: string[]; permissionMode: PermissionMode }
+  | {
+      seq: Seq;
+      type: "request/header";
+      provider: Provider;
+      model: string;
+      tools: string[];
+      permissionMode: PermissionMode;
+    }
   /** Masks a region of history WITHOUT deleting it. Used by compaction. */
-  | { seq: Seq; type: 'surface/replace'; startSeq: Seq; endSeq: Seq; by: 'compaction' | 'prune'; summary: string }
-  | { seq: Seq; type: 'approval/request'; callId: CallId; name: string; reason: string }
-  | { seq: Seq; type: 'approval/decision'; callId: CallId; decision: ApprovalDecision }
-  | { seq: Seq; type: 'inbox/splice'; target: 'next-step' | 'next-turn'; content: string };
+  | {
+      seq: Seq;
+      type: "surface/replace";
+      startSeq: Seq;
+      endSeq: Seq;
+      by: "compaction" | "prune";
+      summary: string;
+    }
+  | {
+      seq: Seq;
+      type: "approval/request";
+      callId: CallId;
+      name: string;
+      reason: string;
+    }
+  | {
+      seq: Seq;
+      type: "approval/decision";
+      callId: CallId;
+      decision: ApprovalDecision;
+    }
+  | {
+      seq: Seq;
+      type: "inbox/splice";
+      target: "next-step" | "next-turn";
+      content: string;
+    };
 
 // ---------- Stream events emitted by runTurn() ----------
 
 export type StreamEvent =
-  | { type: 'agent_start'; sessionId: SessionId }
-  | { type: 'turn_start'; turnId: TurnId }
-  | { type: 'text_delta'; delta: string }
-  | { type: 'reasoning_delta'; delta: string }
+  | { type: "agent_start"; sessionId: SessionId }
+  | { type: "turn_start"; turnId: TurnId }
+  | { type: "text_delta"; delta: string }
+  | { type: "reasoning_delta"; delta: string }
   /** Output hit the provider's max_tokens: content is truncated. ADR 0005. */
-  | { type: 'truncated'; finishReason: string }
-  | { type: 'tool_start'; callId: CallId; name: string; args: string }
-  | { type: 'tool_end'; callId: CallId; name: string; ok: boolean; summary: string }
-  | { type: 'approval_request'; callId: CallId; name: string; reason: string }
-  | { type: 'turn_end'; turnId: TurnId; reason: 'completed' | 'aborted' | 'error' | 'budget' }
-  | { type: 'agent_end'; sessionId: SessionId; reason: 'completed' | 'aborted' | 'error' | 'budget' }
-  | { type: 'error'; message: string };
+  | { type: "truncated"; finishReason: string }
+  | { type: "tool_start"; callId: CallId; name: string; args: string }
+  | {
+      type: "tool_end";
+      callId: CallId;
+      name: string;
+      ok: boolean;
+      summary: string;
+    }
+  | { type: "approval_request"; callId: CallId; name: string; reason: string }
+  | {
+      type: "turn_end";
+      turnId: TurnId;
+      reason: "completed" | "aborted" | "error" | "budget";
+    }
+  | {
+      type: "agent_end";
+      sessionId: SessionId;
+      reason: "completed" | "aborted" | "error" | "budget";
+    }
+  | { type: "error"; message: string };
 
 // ---------- Tool definition ----------
 
@@ -111,13 +205,16 @@ export type ToolDef = {
   /** Whether this tool may run concurrently with others. */
   parallel: boolean;
   /** 'read' | 'write' | 'execute' | 'network' | 'state' */
-  category: 'read' | 'write' | 'execute' | 'network' | 'state';
-  execute: (args: unknown, ctx: ToolContext) => Promise<ToolResult> | ToolResult;
+  category: "read" | "write" | "execute" | "network" | "state";
+  execute: (
+    args: unknown,
+    ctx: ToolContext,
+  ) => Promise<ToolResult> | ToolResult;
 };
 
 // ---------- Config ----------
 
-export type Provider = 'deepseek' | 'longcat';
+export type Provider = "deepseek" | "longcat";
 
 export type Config = {
   /** Which provider to use. See ADR 0004. */
@@ -135,7 +232,7 @@ export type Config = {
   cwd: string;
   /** Enable DeepSeek thinking mode. */
   thinking: boolean;
-  reasoningEffort: 'low' | 'high' | 'max';
+  reasoningEffort: "low" | "high" | "max";
   /** Fraction of contextWindow that triggers pruning. */
   compactThreshold: number;
   /** Max chars of a tool result kept inline before spilling to disk. */
@@ -161,4 +258,5 @@ export type Config = {
   foldReasoning: boolean;
 };
 
-export type ApprovalDecision = 'accept' | 'accept_session' | 'decline' | 'cancel';
+export type ApprovalDecision =
+  "accept" | "accept_session" | "decline" | "cancel";

@@ -10,9 +10,7 @@
 export const DOUBLE_TAP_MS = 2000;
 
 export type InterruptDecision =
-  | { action: 'abort' }
-  | { action: 'exit' }
-  | { action: 'hint' };
+  { action: "abort" } | { action: "exit" } | { action: "hint" };
 
 export function decideInterrupt(opts: {
   running: boolean;
@@ -24,10 +22,10 @@ export function decideInterrupt(opts: {
   const window = opts.doubleTapMs ?? DOUBLE_TAP_MS;
 
   if (opts.running) {
-    return { decision: { action: 'abort' }, lastInterruptAt: opts.now };
+    return { decision: { action: "abort" }, lastInterruptAt: opts.now };
   }
   if (gap < window) {
-    return { decision: { action: 'exit' }, lastInterruptAt: opts.now };
+    return { decision: { action: "exit" }, lastInterruptAt: opts.now };
   }
-  return { decision: { action: 'hint' }, lastInterruptAt: opts.now };
+  return { decision: { action: "hint" }, lastInterruptAt: opts.now };
 }

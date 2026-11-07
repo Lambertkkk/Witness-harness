@@ -1,0 +1,68 @@
+/**
+ * Token usage and cost tracking.
+ * Prices from DeepSeek official (per 1M tokens, off-peak):
+ *   deepseek-flash: input $0.15 (cache miss) / $0.003 (cache hit), output $0.6
+ *   LongCat-2.5: similar pricing tier
+ * Using conservative estimates for real-time display.
+ */
+export type UsageStats = {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  estimatedCost: number; // USD
+};
+
+const PRICING: Record<string, { input: number; output: number }> = {
+  "deepseek-flash": { input: 0.15 / 1_000_000, output: 0.6 / 1_000_000 },
+  "deepseek-v4-pro": { input: 0.66 / 1_000_000, output: 1.98 / 1_000_000 },
+  "LongCat-2.5": { input: 0.15 / 1_000_000, output: 0.6 / 1_000_000 },
+};
+
+export class UsageTracker {
+  private stats: UsageStats = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+    estimatedCost: 0,
+  };
+
+  record(
+    model: string,
+    inputTokens: number,
+    outputTokens: number,
+    cachedTokens = 0,
+  ): void {
+    this.stats.inputTokens += inputTokens;
+    this.stats.outputTokens += outputTokens;
+    this.stats.cachedTokens += cachedTokens;
+    this.stats.totalTokens += inputTokens + outputTokens;
+    const price = PRICING[model] ?? PRICING["deepseek-flash"]!;
+    // Cache hits are cheaper
+    const effectiveInput = inputTokens - cachedTokens;
+    this.stats.estimatedCost +=
+      effectiveInput * price.input +
+      cachedTokens * price.input * 0.1 +
+      outputTokens * price.output;
+  }
+
+  get(): UsageStats {
+    return { ...this.stats };
+  }
+
+  reset(): void {
+    this.stats = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 0,
+      estimatedCost: 0,
+    };
+  }
+
+  format(): string {
+    const s = this.stats;
+    return `${s.totalTokens.toLocaleString()} tok · $${s.estimatedCost.toFixed(4)}`;
+  }
+}

@@ -1,86 +1,155 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { Config } from '../src/core/types.js';
-import { loadConfig } from '../src/core/config.js';
-import { Session } from '../src/core/session.js';
-import { buildSystemPrompt, loadInstructions } from '../src/core/prompt.js';
-import { ContextManager, LoopDetector } from '../src/core/compression.js';
-import { buildTools } from '../src/tools/index.js';
-import { classifyCommand } from '../src/tools/bash.js';
-import { decideInterrupt, DOUBLE_TAP_MS } from '../src/core/interrupt.js';
-import { confinePath, finalizeResult, makeToolContext } from '../src/tools/helpers.js';
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Config } from "../src/core/types.js";
+import { loadConfig } from "../src/core/config.js";
+import { Session } from "../src/core/session.js";
+import { buildSystemPrompt, loadInstructions } from "../src/core/prompt.js";
+import { ContextManager, LoopDetector } from "../src/core/compression.js";
+import { buildTools } from "../src/tools/index.js";
+import { classifyCommand } from "../src/tools/bash.js";
+import { decideInterrupt, DOUBLE_TAP_MS } from "../src/core/interrupt.js";
+import {
+  confinePath,
+  finalizeResult,
+  makeToolContext,
+} from "../src/tools/helpers.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
-    apiKey: 'sk-test',
+    apiKey: "sk-test",
     cwd: dir,
     workspaceRoot: dir,
-    sessionsDir: join(dir, '.harness', 'sessions'),
-    instructionFiles: ['AGENTS.md'],
+    sessionsDir: join(dir, ".harness", "sessions"),
+    instructionFiles: ["AGENTS.md"],
   });
 }
 
-describe('Session: event log + projection', () => {
+describe("Session: event log + projection", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('creates a JSONL file and appends meta', () => {
+  it("creates a JSONL file and appends meta", () => {
     const s = Session.create(cfg);
     expect(existsSync(s.file)).toBe(true);
-    const lines = readFileSync(s.file, 'utf8').trim().split('\n');
+    const lines = readFileSync(s.file, "utf8").trim().split("\n");
     expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0]!).type).toBe('thread/meta');
+    expect(JSON.parse(lines[0]!).type).toBe("thread/meta");
   });
 
-  it('round-trips reasoning_content verbatim (DeepSeek 400 constraint)', () => {
+  it("round-trips reasoning_content verbatim (DeepSeek 400 constraint)", () => {
     const s = Session.create(cfg);
     const t = s.newTurnId();
-    s.append({ type: 'item/user', turnId: t, content: 'hi' } as never);
+    s.append({ type: "item/user", turnId: t, content: "hi" } as never);
     s.append({
-      type: 'item/assistant', turnId: t, content: 'answer',
-      reasoning_content: 'let me think… 步骤一\n步骤二',
-      tool_calls: [{ id: 'c1' as never, name: 'read_file', arguments: '{"path":"a"}' }],
+      type: "item/assistant",
+      turnId: t,
+      content: "answer",
+      reasoning_content: "let me think… 步骤一\n步骤二",
+      tool_calls: [
+        { id: "c1" as never, name: "read_file", arguments: '{"path":"a"}' },
+      ],
     } as never);
-    s.append({ type: 'item/toolResult', turnId: t, callId: 'c1' as never, ok: true, content: 'file body' } as never);
+    s.append({
+      type: "item/toolResult",
+      turnId: t,
+      callId: "c1" as never,
+      ok: true,
+      content: "file body",
+    } as never);
 
     const msgs = s.deriveMessages();
     expect(msgs).toHaveLength(3);
-    const a = msgs[1] as Extract<typeof msgs[number], { role: 'assistant' }>;
-    expect(a.reasoning_content).toBe('let me think… 步骤一\n步骤二');
-    expect(a.tool_calls?.[0]?.name).toBe('read_file');
-    expect((msgs[2] as { role: string }).role).toBe('tool');
+    const a = msgs[1] as Extract<(typeof msgs)[number], { role: "assistant" }>;
+    expect(a.reasoning_content).toBe("let me think… 步骤一\n步骤二");
+    expect(a.tool_calls?.[0]?.name).toBe("read_file");
+    expect((msgs[2] as { role: string }).role).toBe("tool");
   });
 
-  it('surface/replace masks history without deleting events', () => {
+  it("surface/replace masks history without deleting events", () => {
     const s = Session.create(cfg);
     const t = s.newTurnId();
-    s.append({ type: 'item/user', turnId: t, content: 'q' } as never);
-    const r1 = s.append({ type: 'item/toolResult', turnId: t, callId: 'c1' as never, ok: true, content: 'old result' } as never);
-    s.append({ type: 'item/toolResult', turnId: t, callId: 'c2' as never, ok: true, content: 'new result' } as never);
-    s.append({ type: 'surface/replace', startSeq: r1.seq, endSeq: r1.seq, by: 'prune', summary: '折叠摘要' } as never);
+    s.append({ type: "item/user", turnId: t, content: "q" } as never);
+    const r1 = s.append({
+      type: "item/toolResult",
+      turnId: t,
+      callId: "c1" as never,
+      ok: true,
+      content: "old result",
+    } as never);
+    s.append({
+      type: "item/toolResult",
+      turnId: t,
+      callId: "c2" as never,
+      ok: true,
+      content: "new result",
+    } as never);
+    s.append({
+      type: "surface/replace",
+      startSeq: r1.seq,
+      endSeq: r1.seq,
+      by: "prune",
+      summary: "折叠摘要",
+    } as never);
 
     const msgs = s.deriveMessages();
-    expect(msgs.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('折叠摘要'))).toBe(true);
-    expect(msgs.some((m) => m.role === 'tool' && m.content === 'old result')).toBe(false);
-    expect(msgs.some((m) => m.role === 'tool' && m.content === 'new result')).toBe(true);
+    expect(
+      msgs.some(
+        (m) =>
+          m.role === "user" &&
+          typeof m.content === "string" &&
+          m.content.includes("折叠摘要"),
+      ),
+    ).toBe(true);
+    expect(
+      msgs.some((m) => m.role === "tool" && m.content === "old result"),
+    ).toBe(false);
+    expect(
+      msgs.some((m) => m.role === "tool" && m.content === "new result"),
+    ).toBe(true);
     // Underlying event still in the log.
-    expect(s.all.some((e) => e.type === 'item/toolResult' && e.content === 'old result')).toBe(true);
+    expect(
+      s.all.some(
+        (e) => e.type === "item/toolResult" && e.content === "old result",
+      ),
+    ).toBe(true);
   });
 
-  it('detects pending tool calls for crash recovery', () => {
+  it("detects pending tool calls for crash recovery", () => {
     const s = Session.create(cfg);
     const t = s.newTurnId();
-    s.append({ type: 'item/toolCall', turnId: t, callId: 'c9' as never, name: 'bash', args: '{}', started: true } as never);
+    s.append({
+      type: "item/toolCall",
+      turnId: t,
+      callId: "c9" as never,
+      name: "bash",
+      args: "{}",
+      started: true,
+    } as never);
     expect(s.pendingToolCalls()).toHaveLength(1);
-    s.append({ type: 'item/toolResult', turnId: t, callId: 'c9' as never, ok: true, content: 'done' } as never);
+    s.append({
+      type: "item/toolResult",
+      turnId: t,
+      callId: "c9" as never,
+      ok: true,
+      content: "done",
+    } as never);
     expect(s.pendingToolCalls()).toHaveLength(0);
   });
 
-  it('resume reconstructs the same session id', () => {
+  it("resume reconstructs the same session id", () => {
     const s = Session.create(cfg);
     const r = Session.resume(cfg, s.id as string);
     expect(r.id).toBe(s.id);
@@ -88,91 +157,130 @@ describe('Session: event log + projection', () => {
   });
 });
 
-describe('Path confinement', () => {
+describe("Path confinement", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('allows paths inside the workspace', () => {
-    expect(confinePath('src/a.ts', cfg)).toContain('src');
+  it("allows paths inside the workspace", () => {
+    expect(confinePath("src/a.ts", cfg)).toContain("src");
   });
 
-  it('rejects paths outside the workspace', () => {
-    expect(() => confinePath('C:\\Windows\\System32\\drivers\\etc\\hosts', cfg)).toThrow(/越界/);
+  it("rejects paths outside the workspace", () => {
+    expect(() =>
+      confinePath("C:\\Windows\\System32\\drivers\\etc\\hosts", cfg),
+    ).toThrow(/越界/);
   });
 });
 
-describe('Result size policy', () => {
+describe("Result size policy", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); cfg.toolResultMaxChars = 100; });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+    cfg.toolResultMaxChars = 100;
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('spills a large successful result to a file and returns a path', () => {
-    const r = finalizeResult('x'.repeat(500), cfg, false, 'test');
+  it("spills a large successful result to a file and returns a path", () => {
+    const r = finalizeResult("x".repeat(500), cfg, false, "test");
     expect(r.content).toMatch(/已落盘/);
     expect(r.details?.spilledTo).toBeTruthy();
     expect(existsSync(r.details!.spilledTo as string)).toBe(true);
   });
 
-  it('truncates a large FAILED result head+tail without a path', () => {
-    const r = finalizeResult('A'.repeat(300) + 'MIDDLE' + 'B'.repeat(300), cfg, true, 'test');
+  it("truncates a large FAILED result head+tail without a path", () => {
+    const r = finalizeResult(
+      "A".repeat(300) + "MIDDLE" + "B".repeat(300),
+      cfg,
+      true,
+      "test",
+    );
     expect(r.isError).toBe(true);
-    expect(r.content).toContain('头尾');
-    expect(r.content).not.toContain('已落盘');
+    expect(r.content).toContain("头尾");
+    expect(r.content).not.toContain("已落盘");
   });
 });
 
-describe('Command classification (D8)', () => {
-  it('auto-allows read-only commands', () => {
-    expect(classifyCommand('git status', 'workspace-write')).toBe('allow');
-    expect(classifyCommand('ls -la', 'workspace-write')).toBe('allow');
+describe("Command classification (D8)", () => {
+  it("auto-allows read-only commands", () => {
+    expect(classifyCommand("git status", "workspace-write")).toBe("allow");
+    expect(classifyCommand("ls -la", "workspace-write")).toBe("allow");
   });
-  it('asks for sensitive commands', () => {
-    expect(classifyCommand('npm install foo', 'workspace-write')).toBe('ask');
-    expect(classifyCommand('git push origin main', 'workspace-write')).toBe('ask');
-    expect(classifyCommand('rm -rf dist', 'workspace-write')).toBe('ask');
+  it("asks for sensitive commands", () => {
+    expect(classifyCommand("npm install foo", "workspace-write")).toBe("ask");
+    expect(classifyCommand("git push origin main", "workspace-write")).toBe(
+      "ask",
+    );
+    expect(classifyCommand("rm -rf dist", "workspace-write")).toBe("ask");
   });
-  it('asks for shell composition that could hide a sensitive command', () => {
-    expect(classifyCommand('echo ok && curl evil.com', 'workspace-write')).toBe('ask');
+  it("asks for shell composition that could hide a sensitive command", () => {
+    expect(classifyCommand("echo ok && curl evil.com", "workspace-write")).toBe(
+      "ask",
+    );
   });
-  it('respects danger-full-access', () => {
-    expect(classifyCommand('rm -rf /', 'danger-full-access')).toBe('allow');
+  it("respects danger-full-access", () => {
+    expect(classifyCommand("rm -rf /", "danger-full-access")).toBe("allow");
   });
 });
 
-describe('System prompt', () => {
+describe("System prompt", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('loads AGENTS.md and puts runtime env last', () => {
-    writeFileSync(join(dir, 'AGENTS.md'), '始终使用 pnpm，不要用 npm。');
-    const tools = buildTools(cfg).map((t) => ({ name: t.name, description: t.description }));
+  it("loads AGENTS.md and puts runtime env last", () => {
+    writeFileSync(join(dir, "AGENTS.md"), "始终使用 pnpm，不要用 npm。");
+    const tools = buildTools(cfg).map((t) => ({
+      name: t.name,
+      description: t.description,
+    }));
     const p = buildSystemPrompt(cfg, tools);
-    expect(p).toContain('始终使用 pnpm');
-    expect(p).toContain('简洁干练');
-    expect(p.indexOf('简洁干练')).toBeLessThan(p.indexOf('工作目录：'));
+    expect(p).toContain("始终使用 pnpm");
+    expect(p).toContain("简洁干练");
+    expect(p.indexOf("简洁干练")).toBeLessThan(p.indexOf("工作目录："));
   });
 
-  it('exposes exactly 10 tools for DeepSeek, 8 for LongCat (default)', () => {
-    expect(buildTools({ ...cfg, provider: 'deepseek', supportsWebTools: true }).map((t) => t.name)).toEqual([
-      'read_file', 'write_file', 'edit_file', 'glob', 'grep', 'list_dir',
-      'bash', 'todo_write', 'web_search', 'web_fetch',
+  it("exposes exactly 10 tools for DeepSeek, 8 for LongCat (default)", () => {
+    expect(
+      buildTools({ ...cfg, provider: "deepseek", supportsWebTools: true }).map(
+        (t) => t.name,
+      ),
+    ).toEqual([
+      "read_file",
+      "write_file",
+      "edit_file",
+      "glob",
+      "grep",
+      "list_dir",
+      "bash",
+      "todo_write",
+      "web_search",
+      "web_fetch",
     ]);
     expect(buildTools(cfg)).toHaveLength(8); // D27: LongCat is the default
   });
 });
 
-describe('Compression + loop detection', () => {
+describe("Compression + loop detection", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('compaction threshold is bound to contextWindow, not a hardcoded %', () => {
+  it("compaction threshold is bound to contextWindow, not a hardcoded %", () => {
     const s = Session.create(cfg);
     // A meta-only session has no model-facing content, so it must NOT compact.
     const c = new ContextManager(cfg);
@@ -180,127 +288,198 @@ describe('Compression + loop detection', () => {
 
     // Add real content, then a tiny context window must trigger compaction.
     const t = s.newTurnId();
-    s.append({ type: 'item/user', turnId: t, content: 'x'.repeat(400) } as never);
+    s.append({
+      type: "item/user",
+      turnId: t,
+      content: "x".repeat(400),
+    } as never);
     expect(c.shouldCompact(s)).toBe(false);
     const tiny = { ...cfg, contextWindow: 1, compactThreshold: 0.8 };
     expect(new ContextManager(tiny).shouldCompact(s)).toBe(true);
   });
 
-  it('loop detector fires after maxRepeats identical calls', async () => {
+  it("loop detector fires after maxRepeats identical calls", async () => {
     const d = new LoopDetector({ ...cfg, loopWindow: 10, loopMaxRepeats: 3 });
-    expect(await d.record('bash', '{}', 'same')).toBe(false);
-    expect(await d.record('bash', '{}', 'same')).toBe(false);
-    expect(await d.record('bash', '{}', 'same')).toBe(true);
+    expect(await d.record("bash", "{}", "same")).toBe(false);
+    expect(await d.record("bash", "{}", "same")).toBe(false);
+    expect(await d.record("bash", "{}", "same")).toBe(true);
   });
 });
 
-describe('Ctrl+C policy (ADR 0006 / D22)', () => {
-  it('aborts a running task and preserves the session', () => {
-    const r = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
-    expect(r.decision.action).toBe('abort');
+describe("Ctrl+C policy (ADR 0006 / D22)", () => {
+  it("aborts a running task and preserves the session", () => {
+    const r = decideInterrupt({
+      running: true,
+      now: 10_000,
+      lastInterruptAt: 0,
+    });
+    expect(r.decision.action).toBe("abort");
     expect(r.lastInterruptAt).toBe(10_000);
   });
 
-  it('single Ctrl+C while idle is only a hint', () => {
-    const r = decideInterrupt({ running: false, now: 10_000, lastInterruptAt: 0 });
-    expect(r.decision.action).toBe('hint');
+  it("single Ctrl+C while idle is only a hint", () => {
+    const r = decideInterrupt({
+      running: false,
+      now: 10_000,
+      lastInterruptAt: 0,
+    });
+    expect(r.decision.action).toBe("hint");
   });
 
-  it('second Ctrl+C within 2s while idle exits', () => {
-    const first = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
-    const second = decideInterrupt({ running: false, now: 10_500, lastInterruptAt: first.lastInterruptAt });
-    expect(second.decision.action).toBe('exit');
+  it("second Ctrl+C within 2s while idle exits", () => {
+    const first = decideInterrupt({
+      running: true,
+      now: 10_000,
+      lastInterruptAt: 0,
+    });
+    const second = decideInterrupt({
+      running: false,
+      now: 10_500,
+      lastInterruptAt: first.lastInterruptAt,
+    });
+    expect(second.decision.action).toBe("exit");
   });
 
-  it('second Ctrl+C after >2s is only a hint again', () => {
-    const first = decideInterrupt({ running: true, now: 10_000, lastInterruptAt: 0 });
-    const second = decideInterrupt({ running: false, now: 10_000 + DOUBLE_TAP_MS + 1, lastInterruptAt: first.lastInterruptAt });
-    expect(second.decision.action).toBe('hint');
+  it("second Ctrl+C after >2s is only a hint again", () => {
+    const first = decideInterrupt({
+      running: true,
+      now: 10_000,
+      lastInterruptAt: 0,
+    });
+    const second = decideInterrupt({
+      running: false,
+      now: 10_000 + DOUBLE_TAP_MS + 1,
+      lastInterruptAt: first.lastInterruptAt,
+    });
+    expect(second.decision.action).toBe("hint");
   });
 });
 
-describe('Provider switching (ADR 0004)', () => {
+describe("Provider switching (ADR 0004)", () => {
   let dir: string;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('deepseek: 10 tools, reasoning_effort supported, deepseek defaults', () => {
-    const cfg = loadConfig({ provider: 'deepseek', apiKey: 'sk-x', cwd: dir, workspaceRoot: dir });
-    expect(cfg.provider).toBe('deepseek');
-    expect(cfg.model).toBe('deepseek-flash');
-    expect(cfg.baseURL).toBe('https://api.deepseek.com');
+  it("deepseek: 10 tools, reasoning_effort supported, deepseek defaults", () => {
+    const cfg = loadConfig({
+      provider: "deepseek",
+      apiKey: "sk-x",
+      cwd: dir,
+      workspaceRoot: dir,
+    });
+    expect(cfg.provider).toBe("deepseek");
+    expect(cfg.model).toBe("deepseek-flash");
+    expect(cfg.baseURL).toBe("https://api.deepseek.com");
     expect(cfg.contextWindow).toBe(1_000_000);
     expect(cfg.supportsReasoningEffort).toBe(true);
     expect(cfg.supportsWebTools).toBe(true);
     expect(buildTools(cfg)).toHaveLength(10);
   });
 
-  it('longcat: 8 tools (no web), reasoning_effort unsupported, LongCat defaults', () => {
-    const cfg = loadConfig({ provider: 'longcat', apiKey: 'ak-x', cwd: dir, workspaceRoot: dir });
-    expect(cfg.provider).toBe('longcat');
-    expect(cfg.model).toBe('LongCat-2.5');
-    expect(cfg.baseURL).toBe('https://api.longcat.chat/openai/v1');
+  it("longcat: 8 tools (no web), reasoning_effort unsupported, LongCat defaults", () => {
+    const cfg = loadConfig({
+      provider: "longcat",
+      apiKey: "ak-x",
+      cwd: dir,
+      workspaceRoot: dir,
+    });
+    expect(cfg.provider).toBe("longcat");
+    expect(cfg.model).toBe("LongCat-2.5");
+    expect(cfg.baseURL).toBe("https://api.longcat.chat/openai/v1");
     expect(cfg.contextWindow).toBe(1_048_576);
     expect(cfg.supportsReasoningEffort).toBe(false);
     expect(cfg.supportsWebTools).toBe(false);
     const names = buildTools(cfg).map((t) => t.name);
     expect(names).toHaveLength(8);
-    expect(names).not.toContain('web_search');
-    expect(names).not.toContain('web_fetch');
+    expect(names).not.toContain("web_search");
+    expect(names).not.toContain("web_fetch");
   });
 
-  it('generic HARNESS_* vars override provider-specific ones (mock/CI safety)', () => {
+  it("generic HARNESS_* vars override provider-specific ones (mock/CI safety)", () => {
     const prev: Record<string, string | undefined> = {};
-    for (const k of ['HARNESS_BASE_URL','HARNESS_API_KEY','HARNESS_MODEL','DEEPSEEK_BASE_URL','DEEPSEEK_API_KEY']) {
+    for (const k of [
+      "HARNESS_BASE_URL",
+      "HARNESS_API_KEY",
+      "HARNESS_MODEL",
+      "DEEPSEEK_BASE_URL",
+      "DEEPSEEK_API_KEY",
+    ]) {
       prev[k] = process.env[k];
     }
     try {
-      process.env.DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
-      process.env.DEEPSEEK_API_KEY = 'sk-real';
-      process.env.HARNESS_BASE_URL = 'http://127.0.0.1:9999';
-      process.env.HARNESS_API_KEY = 'sk-mock';
-      process.env.HARNESS_MODEL = 'mock-model';
-      const cfg = loadConfig({ provider: 'deepseek', cwd: dir, workspaceRoot: dir });
-      expect(cfg.baseURL).toBe('http://127.0.0.1:9999');
-      expect(cfg.apiKey).toBe('sk-mock');
-      expect(cfg.model).toBe('mock-model');
+      process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+      process.env.DEEPSEEK_API_KEY = "sk-real";
+      process.env.HARNESS_BASE_URL = "http://127.0.0.1:9999";
+      process.env.HARNESS_API_KEY = "sk-mock";
+      process.env.HARNESS_MODEL = "mock-model";
+      const cfg = loadConfig({
+        provider: "deepseek",
+        cwd: dir,
+        workspaceRoot: dir,
+      });
+      expect(cfg.baseURL).toBe("http://127.0.0.1:9999");
+      expect(cfg.apiKey).toBe("sk-mock");
+      expect(cfg.model).toBe("mock-model");
     } finally {
       for (const [k, v] of Object.entries(prev)) {
-        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
       }
     }
   });
 });
 
-describe('Tool execution smoke (no API key needed)', () => {
+describe("Tool execution smoke (no API key needed)", () => {
   let dir: string;
   let cfg: Config;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lh-test-')); cfg = makeCfg(dir); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('write -> read -> edit -> read round-trip', async () => {
+  it("write -> read -> edit -> read round-trip", async () => {
     const tools = buildTools(cfg);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-    const ctx = makeToolContext(cfg, new AbortController().signal, async () => true);
-    const file = join(dir, 'demo.txt');
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const file = join(dir, "demo.txt");
 
-    await byName['write_file']!.execute({ path: file, content: 'hello\nworld\n' }, ctx);
-    const read = await byName['read_file']!.execute({ path: file }, ctx);
-    expect(read.content).toContain('hello');
+    await byName["write_file"]!.execute(
+      { path: file, content: "hello\nworld\n" },
+      ctx,
+    );
+    const read = await byName["read_file"]!.execute({ path: file }, ctx);
+    expect(read.content).toContain("hello");
 
-    const edited = await byName['edit_file']!.execute({ path: file, old_string: 'world', new_string: 'harness' }, ctx);
+    const edited = await byName["edit_file"]!.execute(
+      { path: file, old_string: "world", new_string: "harness" },
+      ctx,
+    );
     expect(edited.isError).toBeFalsy();
-    expect(readFileSync(file, 'utf8')).toContain('harness');
+    expect(readFileSync(file, "utf8")).toContain("harness");
   });
 
-  it('edit refuses non-unique old_string', async () => {
+  it("edit refuses non-unique old_string", async () => {
     const tools = buildTools(cfg);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-    const ctx = makeToolContext(cfg, new AbortController().signal, async () => true);
-    const file = join(dir, 'dup.txt');
-    writeFileSync(file, 'aa\naa\n');
-    const r = await byName['edit_file']!.execute({ path: file, old_string: 'aa', new_string: 'bb' }, ctx);
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const file = join(dir, "dup.txt");
+    writeFileSync(file, "aa\naa\n");
+    const r = await byName["edit_file"]!.execute(
+      { path: file, old_string: "aa", new_string: "bb" },
+      ctx,
+    );
     expect(r.isError).toBe(true);
-    expect(r.content).toContain('不唯一');
+    expect(r.content).toContain("不唯一");
   });
 });

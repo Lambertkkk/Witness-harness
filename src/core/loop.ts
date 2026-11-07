@@ -1,13 +1,21 @@
 import type {
-  Config, Event, StreamEvent, Message, ToolDef, ToolResult, CallId, ApprovalDecision,
-} from './types.js';
-import { asCallId } from './types.js';
-import type { Session } from './session.js';
-import { DeepSeekAdapter } from '../llm/deepseek.js';
-import { buildSystemPrompt } from './prompt.js';
-import { ContextManager, LoopDetector } from './compression.js';
-import { buildTools, toolSummary } from '../tools/index.js';
-import { makeToolContext, finalizeResult } from '../tools/helpers.js';
+  Config,
+  Event,
+  StreamEvent,
+  Message,
+  ToolDef,
+  ToolResult,
+  CallId,
+  ApprovalDecision,
+} from "./types.js";
+import { asCallId } from "./types.js";
+import type { Session } from "./session.js";
+import { DeepSeekAdapter } from "../llm/deepseek.js";
+import { buildSystemPrompt } from "./prompt.js";
+import { ContextManager, LoopDetector } from "./compression.js";
+import { UsageTracker } from "./usage.js";
+import { buildTools, toolSummary } from "../tools/index.js";
+import { makeToolContext, finalizeResult } from "../tools/helpers.js";
 
 export type RunInput = {
   /** User prompt for this run. */
@@ -15,7 +23,11 @@ export type RunInput = {
   /** Abort the whole run. */
   signal: AbortSignal;
   /** One-shot approval answerer. */
-  askApproval: (callId: CallId, name: string, reason: string) => Promise<ApprovalDecision>;
+  askApproval: (
+    callId: CallId,
+    name: string,
+    reason: string,
+  ) => Promise<ApprovalDecision>;
   /** Queued user input while running (steering = next-step, follow-up = next-turn). */
   steering?: () => string | undefined;
   followUp?: () => string | undefined;
@@ -25,7 +37,7 @@ export type RunInput = {
 };
 
 export type RunResult = {
-  reason: 'completed' | 'aborted' | 'error' | 'budget';
+  reason: "completed" | "aborted" | "error" | "budget";
   error?: string;
 };
 
@@ -36,13 +48,16 @@ export class AgentLoop {
   private systemPrompt: string;
   private context: ContextManager;
   private loopDetector: LoopDetector;
+  readonly usage = new UsageTracker();
 
   constructor(
     private cfg: Config,
     private session: Session,
   ) {
     this.adapter = new DeepSeekAdapter(cfg);
-    this.tools = buildTools(cfg, { onTodos: (t) => this.currentInput?.onTodos?.(t) });
+    this.tools = buildTools(cfg, {
+      onTodos: (t) => this.currentInput?.onTodos?.(t),
+    });
     this.systemPrompt = buildSystemPrompt(cfg, this.tools);
     this.context = new ContextManager(cfg);
     this.loopDetector = new LoopDetector(cfg);
@@ -56,86 +71,120 @@ export class AgentLoop {
 
   /** Build the model-facing messages: system + projected log. */
   private messages(): Message[] {
-    return [{ role: 'system', content: this.systemPrompt }, ...this.session.deriveMessages()];
+    return [
+      { role: "system", content: this.systemPrompt },
+      ...this.session.deriveMessages(),
+    ];
   }
 
-  private logHeader(permissionMode: Config['permissionMode']): void {
+  private logHeader(permissionMode: Config["permissionMode"]): void {
     this.session.append({
-      type: 'request/header',
+      type: "request/header",
       provider: this.cfg.provider,
       model: this.cfg.model,
       tools: this.tools.map((t) => t.name),
       permissionMode,
-    } as Omit<Event, 'seq'> as Event);
+    } as Omit<Event, "seq"> as Event);
   }
 
   async run(input: RunInput): Promise<RunResult> {
     this.currentInput = input;
     const { signal } = input;
-    this.emit({ type: 'agent_start', sessionId: this.session.id });
+    this.emit({ type: "agent_start", sessionId: this.session.id });
     this.logHeader(this.cfg.permissionMode);
 
     // Recover unfinished tool calls from a previous crash.
     this.recoverPendingCalls();
 
     let prompt: string | undefined = input.prompt;
-    let finalReason: RunResult['reason'] = 'completed';
+    let finalReason: RunResult["reason"] = "completed";
 
     try {
       while (prompt !== undefined) {
-        if (signal.aborted) { finalReason = 'aborted'; break; }
+        if (signal.aborted) {
+          finalReason = "aborted";
+          break;
+        }
 
         const turnId = this.session.newTurnId();
-        this.session.append({ type: 'turn/start', turnId, trigger: prompt === input.prompt ? 'user' : 'steer' } as Omit<Event, 'seq'> as Event);
-        this.session.append({ type: 'item/user', turnId, content: prompt } as Omit<Event, 'seq'> as Event);
-        this.emit({ type: 'turn_start', turnId });
+        this.session.append({
+          type: "turn/start",
+          turnId,
+          trigger: prompt === input.prompt ? "user" : "steer",
+        } as Omit<Event, "seq"> as Event);
+        this.session.append({
+          type: "item/user",
+          turnId,
+          content: prompt,
+        } as Omit<Event, "seq"> as Event);
+        this.emit({ type: "turn_start", turnId });
 
         const turn = await this.runTurn(turnId, signal);
         finalReason = turn;
 
-        this.session.append({ type: 'turn/end', turnId, reason: finalReason } as Omit<Event, 'seq'> as Event);
-        this.emit({ type: 'turn_end', turnId, reason: finalReason });
+        this.session.append({
+          type: "turn/end",
+          turnId,
+          reason: finalReason,
+        } as Omit<Event, "seq"> as Event);
+        this.emit({ type: "turn_end", turnId, reason: finalReason });
 
-        if (finalReason !== 'completed') break;
+        if (finalReason !== "completed") break;
 
         // Steering (next-step) wins over follow-up (next-turn).
         const steered = input.steering?.();
         prompt = steered ?? input.followUp?.();
-        if (prompt) this.session.append({ type: 'inbox/splice', target: steered ? 'next-step' : 'next-turn', content: prompt } as Omit<Event, 'seq'> as Event);
+        if (prompt)
+          this.session.append({
+            type: "inbox/splice",
+            target: steered ? "next-step" : "next-turn",
+            content: prompt,
+          } as Omit<Event, "seq"> as Event);
       }
     } catch (e) {
-      finalReason = 'error';
-      this.emit({ type: 'error', message: (e as Error).message });
-      this.emit({ type: 'agent_end', sessionId: this.session.id, reason: 'error' });
-      return { reason: 'error', error: (e as Error).message };
+      finalReason = "error";
+      this.emit({ type: "error", message: (e as Error).message });
+      this.emit({
+        type: "agent_end",
+        sessionId: this.session.id,
+        reason: "error",
+      });
+      return { reason: "error", error: (e as Error).message };
     }
 
-    this.emit({ type: 'agent_end', sessionId: this.session.id, reason: finalReason });
+    this.emit({
+      type: "agent_end",
+      sessionId: this.session.id,
+      reason: finalReason,
+    });
     return { reason: finalReason };
   }
 
   private recoverPendingCalls(): void {
     for (const p of this.session.pendingToolCalls()) {
       this.session.append({
-        type: 'item/toolResult',
+        type: "item/toolResult",
         turnId: this.session.newTurnId(),
         callId: p.callId,
         ok: false,
         content:
-          'Error: 该工具调用在上次进程退出前未完成，结果未知（TOOL_OUTCOME_UNKNOWN）。' +
-          '如需继续，请重新执行该工具；只读操作可安全重试。',
-        meta: { code: 'TOOL_OUTCOME_UNKNOWN' },
-      } as Omit<Event, 'seq'> as Event);
+          "Error: 该工具调用在上次进程退出前未完成，结果未知（TOOL_OUTCOME_UNKNOWN）。" +
+          "如需继续，请重新执行该工具；只读操作可安全重试。",
+        meta: { code: "TOOL_OUTCOME_UNKNOWN" },
+      } as Omit<Event, "seq"> as Event);
     }
   }
 
   /** One turn: request -> stream -> tool batch -> repeat until no tool calls. */
-  private async runTurn(turnId: ReturnType<Session['newTurnId']>, signal: AbortSignal): Promise<RunResult['reason']> {
+  private async runTurn(
+    turnId: ReturnType<Session["newTurnId"]>,
+    signal: AbortSignal,
+  ): Promise<RunResult["reason"]> {
     let step = 0;
     const MAX_STEPS = 100; // hard ceiling; no built-in turn budget per ADR
 
     while (step++ < MAX_STEPS) {
-      if (signal.aborted) return 'aborted';
+      if (signal.aborted) return "aborted";
 
       // Zero-LLM-cost compaction before each model request.
       if (this.context.shouldCompact(this.session)) {
@@ -144,32 +193,35 @@ export class AgentLoop {
 
       const stream = this.adapter.stream(this.messages(), this.tools, signal);
       let done: Awaited<ReturnType<typeof stream.next>> | undefined;
-      let content = '';
+      let content = "";
       let reasoning: string | undefined;
       let toolCalls: { id: string; name: string; arguments: string }[] = [];
 
       let truncated = false;
       while (true) {
         const next = await stream.next();
-        if (next.done) { done = next; break; }
+        if (next.done) {
+          done = next;
+          break;
+        }
         const chunk = next.value;
         switch (chunk.type) {
-          case 'text':
+          case "text":
             content += chunk.delta;
-            this.emit({ type: 'text_delta', delta: chunk.delta });
+            this.emit({ type: "text_delta", delta: chunk.delta });
             break;
-          case 'reasoning':
-            reasoning = (reasoning ?? '') + chunk.delta;
-            this.emit({ type: 'reasoning_delta', delta: chunk.delta });
+          case "reasoning":
+            reasoning = (reasoning ?? "") + chunk.delta;
+            this.emit({ type: "reasoning_delta", delta: chunk.delta });
             break;
-          case 'tool_calls':
+          case "tool_calls":
             toolCalls = chunk.calls;
             break;
-          case 'truncated':
+          case "truncated":
             truncated = true;
-            this.emit({ type: 'truncated', finishReason: chunk.finishReason });
+            this.emit({ type: "truncated", finishReason: chunk.finishReason });
             break;
-          case 'done':
+          case "done":
             break;
         }
       }
@@ -178,6 +230,15 @@ export class AgentLoop {
         content = result.content ?? content;
         reasoning = result.reasoningContent ?? reasoning;
         toolCalls = result.toolCalls.length ? result.toolCalls : toolCalls;
+        // Record token usage
+        if (result.usage) {
+          this.usage.record(
+            this.cfg.model,
+            result.usage.prompt_tokens ?? 0,
+            result.usage.completion_tokens ?? 0,
+            result.usage.prompt_tokens_details?.cached_tokens ?? 0,
+          );
+        }
       }
 
       // Persist the assistant message. reasoning_content MUST be stored verbatim.
@@ -188,81 +249,138 @@ export class AgentLoop {
       const internalCalls = toolCalls.map((c) => ({
         id: asCallId(c.id || `call_${Math.random().toString(36).slice(2)}`),
         name: c.name,
-        arguments: c.arguments || '{}',
+        arguments: c.arguments || "{}",
       }));
       this.session.append({
-        type: 'item/assistant',
+        type: "item/assistant",
         turnId,
         content: content || null,
         ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
         ...(internalCalls?.length ? { tool_calls: internalCalls } : {}),
         ...(truncated ? { truncated: true } : {}),
-      } as Omit<Event, 'seq'> as Event);
+      } as Omit<Event, "seq"> as Event);
 
-      if (!toolCalls.length) return signal.aborted ? 'aborted' : 'completed';
+      if (!toolCalls.length) return signal.aborted ? "aborted" : "completed";
 
       // Log started (two-phase: crash recovery depends on it).
       for (const c of toolCalls) {
         this.session.append({
-          type: 'item/toolCall', turnId,
-          callId: asCallId(c.id), name: c.name, args: c.arguments, started: true,
-        } as Omit<Event, 'seq'> as Event);
+          type: "item/toolCall",
+          turnId,
+          callId: asCallId(c.id),
+          name: c.name,
+          args: c.arguments,
+          started: true,
+        } as Omit<Event, "seq"> as Event);
       }
 
       const batch = await this.executeBatch(toolCalls, turnId, signal);
       for (const r of batch) {
         this.session.append({
-          type: 'item/toolResult', turnId,
-          callId: r.callId, ok: r.ok, content: r.content,
+          type: "item/toolResult",
+          turnId,
+          callId: r.callId,
+          ok: r.ok,
+          content: r.content,
           ...(r.meta ? { meta: r.meta } : {}),
-        } as Omit<Event, 'seq'> as Event);
+        } as Omit<Event, "seq"> as Event);
       }
 
-      if (signal.aborted) return 'aborted';
+      if (signal.aborted) return "aborted";
       if (batch.some((r) => r.loopDetected)) {
-        this.session.append({ type: 'turn/end', turnId, reason: 'budget' } as Omit<Event, 'seq'> as Event);
-        return 'budget';
+        return "budget"; // run() will write turn/end
       }
       // else: loop continues -> next model request with tool results in history
     }
-    return 'budget';
+    return "budget";
   }
 
   private async executeBatch(
     calls: { id: string; name: string; arguments: string }[],
-    turnId: ReturnType<Session['newTurnId']>,
+    turnId: ReturnType<Session["newTurnId"]>,
     signal: AbortSignal,
-  ): Promise<{ callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown>; loopDetected?: boolean }[]> {
+  ): Promise<
+    {
+      callId: CallId;
+      ok: boolean;
+      content: string;
+      meta?: Record<string, unknown>;
+      loopDetected?: boolean;
+    }[]
+  > {
     const registry = new Map(this.tools.map((t) => [t.name, t]));
-    const out: { callId: CallId; ok: boolean; content: string; meta?: Record<string, unknown>; loopDetected?: boolean }[] = [];
+    const out: {
+      callId: CallId;
+      ok: boolean;
+      content: string;
+      meta?: Record<string, unknown>;
+      loopDetected?: boolean;
+    }[] = [];
 
     // Serialize non-parallel tools; run parallel ones concurrently up to the cap.
-    const parallelBatch = calls.filter((c) => registry.get(c.name)?.parallel !== false);
-    const serialCalls = calls.filter((c) => registry.get(c.name)?.parallel === false);
+    const parallelBatch = calls.filter(
+      (c) => registry.get(c.name)?.parallel !== false,
+    );
+    const serialCalls = calls.filter(
+      (c) => registry.get(c.name)?.parallel === false,
+    );
 
-    const runOne = async (c: { id: string; name: string; arguments: string }): Promise<typeof out[number]> => {
+    const runOne = async (c: {
+      id: string;
+      name: string;
+      arguments: string;
+    }): Promise<(typeof out)[number]> => {
       const callId = asCallId(c.id);
       const tool = registry.get(c.name);
       if (!tool) {
-        return { callId, ok: false, content: `Error: 未知工具 ${c.name}。可用工具：${[...registry.keys()].join(', ')}` };
+        return {
+          callId,
+          ok: false,
+          content: `Error: 未知工具 ${c.name}。可用工具：${[...registry.keys()].join(", ")}`,
+        };
       }
       let args: unknown;
-      try { args = JSON.parse(c.arguments || '{}'); }
-      catch { return { callId, ok: false, content: `Error: 工具参数不是合法 JSON：${c.arguments.slice(0, 200)}` }; }
+      try {
+        args = JSON.parse(c.arguments || "{}");
+      } catch {
+        return {
+          callId,
+          ok: false,
+          content: `Error: 工具参数不是合法 JSON：${c.arguments.slice(0, 200)}`,
+        };
+      }
 
-      this.emit({ type: 'tool_start', callId, name: c.name, args: c.arguments });
+      this.emit({
+        type: "tool_start",
+        callId,
+        name: c.name,
+        args: c.arguments,
+      });
 
       const askApproval = async (reason: string): Promise<boolean> => {
-        this.emit({ type: 'approval_request', callId, name: c.name, reason });
-        this.session.append({ type: 'approval/request', callId, name: c.name, reason } as Omit<Event, 'seq'> as Event);
+        this.emit({ type: "approval_request", callId, name: c.name, reason });
+        this.session.append({
+          type: "approval/request",
+          callId,
+          name: c.name,
+          reason,
+        } as Omit<Event, "seq"> as Event);
         const d = await this.currentInput!.askApproval(callId, c.name, reason);
         // 'accept_session' is a CLI-level convenience (D21); downstream the
         // authorization is identical to a one-shot accept.
         this.session.append({
-          type: 'approval/decision', callId,
-          decision: d === 'accept_session' ? 'accept_session' : d === 'accept' ? 'accept' : d === 'cancel' ? 'cancel' : 'decline',
-        } as Omit<Event, 'seq'> as Event);
-        return d === 'accept' || d === 'accept_session';
+          type: "approval/decision",
+          callId,
+          decision:
+            d === "accept_session"
+              ? "accept_session"
+              : d === "accept"
+                ? "accept"
+                : d === "cancel"
+                  ? "cancel"
+                  : "decline",
+        } as Omit<Event, "seq"> as Event);
+        return d === "accept" || d === "accept_session";
       };
 
       const ctx = makeToolContext(this.cfg, signal, askApproval);
@@ -270,30 +388,61 @@ export class AgentLoop {
       try {
         res = await Promise.race([
           Promise.resolve(tool.execute(args, ctx)),
-          new Promise<ToolResult>((_, rej) => setTimeout(() => rej(new Error(`工具 ${c.name} 超时（${this.cfg.toolTimeoutMs}ms）`)), this.cfg.toolTimeoutMs)),
+          new Promise<ToolResult>((_, rej) =>
+            setTimeout(
+              () =>
+                rej(
+                  new Error(
+                    `工具 ${c.name} 超时（${this.cfg.toolTimeoutMs}ms）`,
+                  ),
+                ),
+              this.cfg.toolTimeoutMs,
+            ),
+          ),
         ]);
       } catch (e) {
         res = { content: `Error: ${(e as Error).message}`, isError: true };
       }
 
       // Size policy on any tool result (spill / failure truncation).
-      const finalized = finalizeResult(res.content, this.cfg, !!res.isError, c.name);
+      const finalized = finalizeResult(
+        res.content,
+        this.cfg,
+        !!res.isError,
+        c.name,
+      );
       const content = finalized.content;
       const ok = !res.isError && !finalized.isError;
       const meta = { ...(res.details ?? {}), ...(finalized.details ?? {}) };
 
-      const loopDetected = await this.loopDetector.record(c.name, c.arguments, content);
-      this.emit({ type: 'tool_end', callId, name: c.name, ok, summary: toolSummary(c.name, { content, isError: !ok }, this.cfg) });
+      const loopDetected = await this.loopDetector.record(
+        c.name,
+        c.arguments,
+        content,
+      );
+      this.emit({
+        type: "tool_end",
+        callId,
+        name: c.name,
+        ok,
+        summary: toolSummary(c.name, { content, isError: !ok }, this.cfg),
+      });
 
       return {
-        callId, ok, content,
+        callId,
+        ok,
+        content,
         ...(Object.keys(meta).length ? { meta } : {}),
         loopDetected,
       };
     };
 
     // Parallel tools (chunked by maxParallelToolCalls), then serial ones in order.
-    for (let i = 0; i < parallelBatch.length; i += this.cfg.maxParallelToolCalls) {
+    for (
+      let i = 0;
+      i < parallelBatch.length;
+      i += this.cfg.maxParallelToolCalls
+    ) {
       const chunk = parallelBatch.slice(i, i + this.cfg.maxParallelToolCalls);
       const rs = await Promise.all(chunk.map(runOne));
       // Preserve assistant source order.
@@ -306,6 +455,8 @@ export class AgentLoop {
 
     // Restore assistant source order across the whole batch.
     const byId = new Map(out.map((r) => [r.callId as string, r]));
-    return calls.map((c) => byId.get(c.id)).filter((r): r is typeof out[number] => !!r);
+    return calls
+      .map((c) => byId.get(c.id))
+      .filter((r): r is (typeof out)[number] => !!r);
   }
 }

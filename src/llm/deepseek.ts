@@ -1,20 +1,28 @@
-import OpenAI from 'openai';
-import type { Config, Message, ToolDef } from '../core/types.js';
-import { requireApiKey } from '../core/config.js';
+import OpenAI from "openai";
+import type { Config, Message, ToolDef } from "../core/types.js";
+import { requireApiKey } from "../core/config.js";
 
 export type LLMChunk =
-  | { type: 'text'; delta: string }
-  | { type: 'reasoning'; delta: string }
-  | { type: 'tool_calls'; calls: { id: string; name: string; arguments: string }[] }
+  | { type: "text"; delta: string }
+  | { type: "reasoning"; delta: string }
+  | {
+      type: "tool_calls";
+      calls: { id: string; name: string; arguments: string }[];
+    }
   /** finish_reason was 'length' (or 'incomplete'): output was truncated. */
-  | { type: 'truncated'; finishReason: string }
-  | { type: 'done'; finishReason: string | null };
+  | { type: "truncated"; finishReason: string }
+  | { type: "done"; finishReason: string | null };
 
 export type LLMDone = {
   content: string | null;
   reasoningContent: string | undefined;
   toolCalls: { id: string; name: string; arguments: string }[];
   finishReason: string | null;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+  };
 };
 
 /**
@@ -35,13 +43,16 @@ export class DeepSeekAdapter {
     this.client = new OpenAI({ apiKey: cfg.apiKey, baseURL: cfg.baseURL });
   }
 
-  private toWireTools(tools: ToolDef[]): OpenAI.Chat.ChatCompletionFunctionTool[] {
+  private toWireTools(
+    tools: ToolDef[],
+  ): OpenAI.Chat.ChatCompletionFunctionTool[] {
     return tools.map((t) => ({
-      type: 'function' as const,
+      type: "function" as const,
       function: {
         name: t.name,
         description: t.description,
-        parameters: t.parameters as OpenAI.Chat.ChatCompletionFunctionTool['function']['parameters'],
+        parameters:
+          t.parameters as OpenAI.Chat.ChatCompletionFunctionTool["function"]["parameters"],
       },
     }));
   }
@@ -50,7 +61,7 @@ export class DeepSeekAdapter {
     // Walk backwards to the assistant message that declared this call.
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m?.role === 'assistant' && m.tool_calls) {
+      if (m?.role === "assistant" && m.tool_calls) {
         const hit = m.tool_calls.find((c) => (c.id as string) === callId);
         if (hit) return hit.name;
       }
@@ -58,30 +69,47 @@ export class DeepSeekAdapter {
     return undefined;
   }
 
-  private toWireMessages(messages: Message[]): OpenAI.Chat.ChatCompletionMessageParam[] {
+  private toWireMessages(
+    messages: Message[],
+  ): OpenAI.Chat.ChatCompletionMessageParam[] {
     return messages.map((m) => {
       switch (m.role) {
-        case 'system':
-          return { role: 'system', content: m.content } as OpenAI.Chat.ChatCompletionSystemMessageParam;
-        case 'user':
-          return { role: 'user', content: m.content as string | OpenAI.Chat.ChatCompletionContentPart[] } as OpenAI.Chat.ChatCompletionUserMessageParam;
-        case 'tool': {
+        case "system":
+          return {
+            role: "system",
+            content: m.content,
+          } as OpenAI.Chat.ChatCompletionSystemMessageParam;
+        case "user":
+          return {
+            role: "user",
+            content: m.content as
+              string | OpenAI.Chat.ChatCompletionContentPart[],
+          } as OpenAI.Chat.ChatCompletionUserMessageParam;
+        case "tool": {
           // LongCat requires the originating tool name on tool-result messages
           // (or it errors: "Cannot resolve tool name for tool_call_id").
           // DeepSeek ignores this extra field. Resolved from the preceding
           // assistant message's tool_calls.
           const name = this.toolNameFor(messages, m.tool_call_id as string);
-          const base: Record<string, unknown> = { role: 'tool', tool_call_id: m.tool_call_id as string, content: m.content };
-          if (name) base['name'] = name;
+          const base: Record<string, unknown> = {
+            role: "tool",
+            tool_call_id: m.tool_call_id as string,
+            content: m.content,
+          };
+          if (name) base["name"] = name;
           return base as unknown as OpenAI.Chat.ChatCompletionToolMessageParam;
         }
-        case 'assistant': {
-          const base: Record<string, unknown> = { role: 'assistant', content: m.content ?? null };
-          if (m.reasoning_content !== undefined) base['reasoning_content'] = m.reasoning_content;
+        case "assistant": {
+          const base: Record<string, unknown> = {
+            role: "assistant",
+            content: m.content ?? null,
+          };
+          if (m.reasoning_content !== undefined)
+            base["reasoning_content"] = m.reasoning_content;
           if (m.tool_calls?.length) {
-            base['tool_calls'] = m.tool_calls.map((c) => ({
+            base["tool_calls"] = m.tool_calls.map((c) => ({
               id: c.id as string,
-              type: 'function',
+              type: "function",
               function: { name: c.name, arguments: c.arguments },
             }));
           }
@@ -96,6 +124,36 @@ export class DeepSeekAdapter {
     tools: ToolDef[],
     signal: AbortSignal,
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
+    const maxRetries = 3;
+    let lastErr: Error | undefined;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return yield* this.streamOnce(messages, tools, signal);
+      } catch (err: any) {
+        lastErr = err;
+        const isRetryable =
+          err?.status === 429 ||
+          err?.status === 500 ||
+          err?.status === 502 ||
+          err?.status === 503 ||
+          err?.status === 529 ||
+          err?.code === "ECONNRESET" ||
+          err?.code === "ETIMEDOUT" ||
+          err?.message?.includes("overloaded") ||
+          err?.message?.includes("rate limit");
+        if (!isRetryable || attempt === maxRetries) throw err;
+        const delay = Math.min(1000 * Math.pow(2, attempt), 8000);
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+    throw lastErr ?? new Error("stream failed after retries");
+  }
+
+  private async *streamOnce(
+    messages: Message[],
+    tools: ToolDef[],
+    signal: AbortSignal,
+  ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const body: Record<string, unknown> = {
       model: this.cfg.model,
       messages: this.toWireMessages(messages),
@@ -106,22 +164,33 @@ export class DeepSeekAdapter {
     // not needed here). Both DeepSeek and LongCat-2.5 use this shape.
     // Verified: DeepSeek https://api-docs.deepseek.com/api/create-chat-completion
     //           LongCat  https://longcat.chat/platform/docs/zh/api/chat
-    body['thinking'] = this.cfg.thinking ? { type: 'enabled' } : { type: 'disabled' };
+    body["thinking"] = this.cfg.thinking
+      ? { type: "enabled" }
+      : { type: "disabled" };
     // DeepSeek honors reasoning_effort; LongCat explicitly IGNORES it (official
     // FAQ +实测：传 none 仍思考). Sending it would only mislead the logs.
     if (this.cfg.supportsReasoningEffort) {
-      body['reasoning_effort'] = this.cfg.thinking ? this.cfg.reasoningEffort : 'none';
+      body["reasoning_effort"] = this.cfg.thinking
+        ? this.cfg.reasoningEffort
+        : "none";
     }
 
-    let content = '';
-    let reasoning = '';
-    const callAcc = new Map<number, { id: string; name: string; arguments: string }>();
+    let content = "";
+    let reasoning = "";
+    const callAcc = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
     let finishReason: string | null = null;
+    let usage: LLMDone["usage"];
     const thinkingEnabled = this.cfg.thinking;
 
-    const stream = await (this.client.chat.completions.create as unknown as (
-      b: Record<string, unknown>, o: { signal: AbortSignal },
-    ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>)(body, { signal });
+    const stream = await (
+      this.client.chat.completions.create as unknown as (
+        b: Record<string, unknown>,
+        o: { signal: AbortSignal },
+      ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
+    )(body, { signal });
 
     for await (const chunk of stream) {
       if (signal.aborted) break;
@@ -129,20 +198,32 @@ export class DeepSeekAdapter {
       if (!choice) continue;
       const d = choice.delta as unknown as Record<string, unknown>;
 
-      if (typeof d['content'] === 'string' && d['content']) {
-        content += d['content'];
-        yield { type: 'text', delta: d['content'] };
+      if (typeof d["content"] === "string" && d["content"]) {
+        content += d["content"];
+        yield { type: "text", delta: d["content"] };
       }
-      if (thinkingEnabled && typeof d['reasoning_content'] === 'string' && d['reasoning_content']) {
-        reasoning += d['reasoning_content'];
-        yield { type: 'reasoning', delta: d['reasoning_content'] };
+      if (
+        thinkingEnabled &&
+        typeof d["reasoning_content"] === "string" &&
+        d["reasoning_content"]
+      ) {
+        reasoning += d["reasoning_content"];
+        yield { type: "reasoning", delta: d["reasoning_content"] };
       }
-      const tcs = d['tool_calls'] as
-        | { index: number; id?: string; function?: { name?: string; arguments?: string } }[]
+      const tcs = d["tool_calls"] as
+        | {
+            index: number;
+            id?: string;
+            function?: { name?: string; arguments?: string };
+          }[]
         | undefined;
       if (tcs) {
         for (const tc of tcs) {
-          const cur = callAcc.get(tc.index) ?? { id: '', name: '', arguments: '' };
+          const cur = callAcc.get(tc.index) ?? {
+            id: "",
+            name: "",
+            arguments: "",
+          };
           if (tc.id) cur.id = tc.id;
           if (tc.function?.name) cur.name += tc.function.name;
           if (tc.function?.arguments) cur.arguments += tc.function.arguments;
@@ -150,26 +231,37 @@ export class DeepSeekAdapter {
         }
       }
       if (choice.finish_reason) finishReason = choice.finish_reason;
+      // Capture usage from the final chunk
+      const raw = chunk as any;
+      if (raw.usage) usage = raw.usage;
     }
 
     const calls = [...callAcc.entries()]
       .sort(([a], [b]) => a - b)
-      .map(([, v]) => ({ id: v.id || `call_${Math.random().toString(36).slice(2)}`, name: v.name, arguments: v.arguments || '{}' }));
+      .map(([, v]) => ({
+        id: v.id || `call_${Math.random().toString(36).slice(2)}`,
+        name: v.name,
+        arguments: v.arguments || "{}",
+      }));
 
-    if (calls.length) yield { type: 'tool_calls', calls };
+    if (calls.length) yield { type: "tool_calls", calls };
     // ADR 0005: surface truncation explicitly instead of silently swallowing it.
     // 'length' = Chat Completions hit max_tokens; 'incomplete'/'content_filter'
     // are the equivalent non-clean stops on other endpoints.
-    if (finishReason && ['length', 'incomplete', 'content_filter'].includes(finishReason)) {
-      yield { type: 'truncated', finishReason };
+    if (
+      finishReason &&
+      ["length", "incomplete", "content_filter"].includes(finishReason)
+    ) {
+      yield { type: "truncated", finishReason };
     }
-    yield { type: 'done', finishReason };
+    yield { type: "done", finishReason };
 
     return {
       content: content || null,
       reasoningContent: thinkingEnabled && reasoning ? reasoning : undefined,
       toolCalls: calls,
       finishReason,
+      usage,
     };
   }
 }

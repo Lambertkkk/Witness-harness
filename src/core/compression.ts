@@ -1,6 +1,6 @@
-import type { Config, Event, Seq } from './types.js';
-import { asSeq } from './types.js';
-import type { Session } from './session.js';
+import type { Config, Event, Seq } from "./types.js";
+import { asSeq } from "./types.js";
+import type { Session } from "./session.js";
 
 /**
  * Two-layer, zero-LLM-cost context management (ADR 0002 / D10).
@@ -15,13 +15,21 @@ import type { Session } from './session.js';
 export class ContextManager {
   constructor(private cfg: Config) {}
 
-  /** Rough token estimate: ~4 chars/token for mixed CN/EN + code. */
+  /** Estimate tokens with CJK/English/code weighting.
+   *  English: ~4 chars/token; CJK: ~1.5 chars/token; code: ~3.5 chars/token. */
   estimateTokens(session: Session): number {
-    return Math.ceil(session.estimateChars() / 4);
+    const chars = session.estimateChars();
+    // Heuristic: mix of English text, Chinese, and code
+    // In practice, a session is ~40% English, ~30% code, ~30% CJK
+    // Weighted average: ~2.5 chars/token is a reasonable middle ground
+    return Math.ceil(chars / 2.5);
   }
 
   shouldCompact(session: Session): boolean {
-    return this.estimateTokens(session) > this.cfg.contextWindow * this.cfg.compactThreshold;
+    return (
+      this.estimateTokens(session) >
+      this.cfg.contextWindow * this.cfg.compactThreshold
+    );
   }
 
   /**
@@ -31,11 +39,17 @@ export class ContextManager {
   compact(session: Session): Event[] {
     const events = session.all;
     // Candidate seqs: tool results that are not already masked.
-    const masks = events.filter((e) => e.type === 'surface/replace') as Extract<Event, { type: 'surface/replace' }>[];
-    const isMasked = (s: number) => masks.some((m) => s >= (m.startSeq as number) && s <= (m.endSeq as number));
+    const masks = events.filter((e) => e.type === "surface/replace") as Extract<
+      Event,
+      { type: "surface/replace" }
+    >[];
+    const isMasked = (s: number) =>
+      masks.some(
+        (m) => s >= (m.startSeq as number) && s <= (m.endSeq as number),
+      );
 
     const resultSeqs = events
-      .filter((e) => e.type === 'item/toolResult' && !isMasked(e.seq as number))
+      .filter((e) => e.type === "item/toolResult" && !isMasked(e.seq as number))
       .map((e) => e.seq as number)
       .sort((a, b) => a - b);
 
@@ -56,13 +70,15 @@ export class ContextManager {
       `如需其中某条的完整内容，请重新执行对应工具或读取落盘文件。\n` +
       `（项目约定见 system prompt 的「项目约定」段落，始终有效。）`;
 
-    return [session.append({
-      type: 'surface/replace',
-      startSeq,
-      endSeq,
-      by: 'prune',
-      summary,
-    } as Omit<Event, 'seq'> as Event)];
+    return [
+      session.append({
+        type: "surface/replace",
+        startSeq,
+        endSeq,
+        by: "prune",
+        summary,
+      } as Omit<Event, "seq"> as Event),
+    ];
   }
 }
 
@@ -75,8 +91,10 @@ export class LoopDetector {
   constructor(private cfg: Config) {}
 
   async record(name: string, args: string, result: string): Promise<boolean> {
-    const { createHash } = await import('node:crypto');
-    const sig = createHash('sha256').update(`${name}\0${args}\0${result.slice(0, 2000)}`).digest('hex');
+    const { createHash } = await import("node:crypto");
+    const sig = createHash("sha256")
+      .update(`${name}\0${args}\0${result.slice(0, 2000)}`)
+      .digest("hex");
     this.window.push(sig);
     if (this.window.length > this.cfg.loopWindow) this.window.shift();
     const count = this.window.filter((s) => s === sig).length;
