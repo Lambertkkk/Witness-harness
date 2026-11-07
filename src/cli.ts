@@ -182,7 +182,9 @@ class Renderer {
       case 'agent_start':
         this.status?.setBusy(true);
         this.status?.clear();
-        output.write(pc.dim(`  ⏎ 会话 ${pc.cyan(e.sessionId.slice(0, 8))} · ${pc.yellow(this.cfg.provider)}/${pc.yellow(this.cfg.model)} · ${pc.dim(this.cfg.permissionMode)}\n`));
+        // Visual separator + session context — system info, fully dimmed
+        output.write(pc.dim('\n' + '─'.repeat(Math.min(50, TERM_COLS() - 2))) + '\n');
+        output.write(pc.dim(`  ⏎ ${pc.cyan(e.sessionId.slice(0, 8))} · ${pc.yellow(this.cfg.provider)}/${pc.yellow(this.cfg.model)} · ${this.cfg.permissionMode}`) + '\n');
         this.refresh();
         break;
       case 'turn_start':
@@ -201,7 +203,7 @@ class Renderer {
       case 'text_delta':
         if (this.reasoningBuf && this.cfg.foldReasoning) output.write('\r' + ' '.repeat(60) + '\r');
         this.reasoningBuf = ''; this.reasoningExpanded = false;
-        if (!this.textBuf) output.write(pc.green('✦ '));
+        if (!this.textBuf) output.write('\n' + pc.green('✦ ') + pc.bold(''));
         this.textBuf += e.delta;
         // Accumulate, render per-line with markdown so streaming stays responsive.
         if (this.textBuf.includes('\n')) {
@@ -215,15 +217,16 @@ class Renderer {
         this.closeLine();
         this.toolStarts.set(e.callId as string, Date.now());
         this.status?.setBusy(true);
-        output.write(`  ${pc.cyan('▸')} ${pc.bold(pc.cyan(e.name))} ${pc.dim(truncate(e.args, 90))}\n`);
-        break; // no refresh() here — reduce status bar redraws
+        // Tool calls: left border + dimmed args — visually distinct from text
+        output.write(pc.dim('  │ ') + pc.cyan('▸') + ' ' + pc.bold(pc.cyan(e.name)) + pc.dim(' ') + pc.dim(truncate(e.args, 80)) + '\n');
+        break;
       }
       case 'tool_end': {
         const ms = Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
         const color = e.ok ? pc.green : pc.red;
         const mark = e.ok ? '✓' : '✗';
-        output.write(`  ${color(mark)} ${pc.bold(color(e.name))} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)} ${pc.dim(e.summary.slice(0, 80))}\n`);
+        output.write(pc.dim('  │ ') + color(mark) + ' ' + pc.dim(`(${(ms / 1000).toFixed(1)}s)`) + ' ' + pc.dim(e.summary.slice(0, 70)) + '\n');
         this.refresh();
         break;
       }
@@ -236,14 +239,13 @@ class Renderer {
         output.write(pc.yellow(`  ⚡ ${pc.bold(e.reason)}\n`));
         break;      case 'turn_end':
         this.closeLine();
-        // Flush any remaining buffered text as markdown
         if (this.textBuf) {
           output.write(renderMarkdown(this.textBuf) + '\n');
           this.textBuf = '';
         }
-        // Keep reasoningBuf so Ctrl+R can still show the last reasoning.
         this.reasoningExpanded = false;
-        output.write(pc.dim('─'.repeat(Math.min(60, TERM_COLS() - 2))) + '\n');
+        // Clean visual break between turns
+        output.write(pc.dim('') + '\n');
         this.refresh();
         break;
       case 'agent_end':
