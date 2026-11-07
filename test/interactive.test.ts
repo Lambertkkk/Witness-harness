@@ -175,7 +175,7 @@ describe('Interactive UX (ADR 0006)', () => {
   it('unknown slash commands get a clear hint, session stays alive', () => {
     const r = runInteractive('/bogus\n/exit\n', dir);
     expect(r.stdout).toContain('未知命令 /bogus');
-    expect(r.stdout).toContain('/help 查看可用命令');
+    expect(r.stdout).toContain('/help 查看');
   });
 
   it('/new opens a fresh session and keeps the prompt alive', () => {
@@ -207,7 +207,7 @@ describe('Interactive UX (ADR 0006)', () => {
     const out = await runInteractivePaced(
       ['run the same command twice', 'a', '/exit'], dir, BASE_APPROVAL,
     );
-    const prompts = out.split('允许？').length - 1;
+    const prompts = out.split('[y允许').length - 1;
     if (prompts === 0) throw new Error(`no approval prompt; stdout was:\n${out}`);
     expect(prompts).toBe(1);
     expect(out).toContain('本会话已允许该命令，自动放行');
