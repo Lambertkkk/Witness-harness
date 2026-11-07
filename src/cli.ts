@@ -27,6 +27,8 @@ import { UsageTracker } from "./core/usage.js";
 import { decideInterrupt } from "./core/interrupt.js";
 import { buildTools } from "./tools/index.js";
 import { renderMarkdown } from "./tools/markdown.js";
+import { SkillRegistry } from "./core/skills.js";
+import { McpClient } from "./core/mcp.js";
 
 type Mode = "interactive" | "json" | "print";
 
@@ -107,6 +109,9 @@ class InteractiveState {
   rl: RLInterface | null = null;
   cfg: Config | null = null;
   session: Session | null = null;
+  skills: SkillRegistry | null = null;
+  mcp: McpClient | null = null;
+  activeSkills: Set<string> = new Set();
   signature(name: string, reason: string): string {
     return `${name}\0${reason}`;
   }
@@ -411,7 +416,15 @@ async function runOnce(
     state.cfg = cfg;
     state.session = session;
   }
-  const loop = new AgentLoop(cfg, session);
+  // Gather MCP tools and active skill prompt sections
+  const mcpTools = state.mcp?.getTools() ?? [];
+  const skillSections = state.skills?.formatForPrompt([...state.activeSkills])
+    ? [
+        `## 已激活的 Skill\n${state.skills.formatForPrompt([...state.activeSkills])}`,
+      ]
+    : [];
+
+  const loop = new AgentLoop(cfg, session, mcpTools, skillSections);
   if (renderer) renderer.usageTracker = loop.usage;
   try {
     await loop.run({
@@ -513,12 +526,16 @@ function printHelp(): void {
     ["/model", "查看/切换模型（/model longcat | deepseek）"],
     ["/think [on|off]", "切换 thinking 模式"],
     ["/status", "显示当前状态"],
+    ["/skill [name]", "查看/激活 skill"],
+    ["/mcp", "查看 MCP server 状态"],
     ["/new", "新会话"],
+    ["/cleanup", "清理旧会话"],
     ["/help", "显示帮助"],
     ["/exit", "退出"],
     ["Ctrl+R", "展开/收起思维链"],
     ["Ctrl+C", "中断；连按两次退出"],
     ["Ctrl+D", "退出"],
+    ["\\ + Enter", "多行输入"],
   ];
   output.write(pc.bold("\n  命令\n"));
   for (const [k, v] of rows)
@@ -542,6 +559,25 @@ function printModelList(cfg: Config): void {
 async function interactive(cfg: Config, session: Session): Promise<void> {
   state.cfg = cfg;
   state.session = session;
+
+  // Initialize skills and MCP
+  state.skills = new SkillRegistry(cfg.workspaceRoot);
+  const skills = state.skills.load();
+  if (skills.length) {
+    output.write(pc.dim(`  已加载 ${skills.length} 个 skill（/skill 查看）\n`));
+  }
+
+  state.mcp = new McpClient(cfg);
+  const mcpStatuses = await state.mcp.connectAll();
+  const connected = mcpStatuses.filter((s) => s.connected).length;
+  if (connected) {
+    output.write(
+      pc.dim(
+        `  已连接 ${connected}/${mcpStatuses.length} 个 MCP server（/mcp 查看）\n`,
+      ),
+    );
+  }
+
   printBanner(cfg, session);
 
   const rl = createInterface({ input, output, prompt: pc.cyan("❯ ") });
@@ -598,6 +634,91 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (text === "/cleanup") {
       const deleted = Session.cleanup(cfg, 30);
       output.write(pc.dim(`  已清理 ${deleted} 个 30 天前的旧会话\n`));
+      rl.prompt();
+      return;
+    }
+
+    // === Skills ===
+    if (text === "/skill" || text.startsWith("/skill ")) {
+      const arg = text.slice(6).trim();
+      if (!arg) {
+        const skills = state.skills?.list() ?? [];
+        if (!skills.length) {
+          output.write(
+            pc.dim(
+              "  没有已安装的 skill。在 .harness/skills/ 或 ~/.witness-harness/skills/ 放 .md 文件即可。\n",
+            ),
+          );
+        } else {
+          output.write(pc.bold("\n  Skills\n"));
+          for (const s of skills) {
+            const active = state.activeSkills.has(s.name)
+              ? pc.green(" [已激活]")
+              : "";
+            output.write(
+              `  ${pc.cyan(s.name.padEnd(20))} ${pc.dim(s.description.slice(0, 50))}${active} ${pc.dim(`(${s.source})`)}\n`,
+            );
+          }
+          output.write(
+            pc.dim("\n  /skill <name> 激活 · /skill <name> off 停用\n\n"),
+          );
+        }
+        rl.prompt();
+        return;
+      }
+      const [name, action] = arg.split(/\s+/);
+      if (action === "off") {
+        state.activeSkills.delete(name!);
+        output.write(pc.dim(`  skill "${name}" 已停用\n`));
+      } else {
+        const skill = state.skills?.get(name!);
+        if (!skill) {
+          output.write(
+            pc.yellow(`  未找到 skill "${name}"（/skill 查看列表）\n`),
+          );
+        } else {
+          state.activeSkills.add(name!);
+          output.write(
+            pc.green(
+              `  skill "${name}" 已激活${skill.description ? ` — ${skill.description}` : ""}\n`,
+            ),
+          );
+        }
+      }
+      rl.prompt();
+      return;
+    }
+
+    // === MCP ===
+    if (text === "/mcp") {
+      const statuses = state.mcp?.getStatus() ?? [];
+      if (!statuses.length) {
+        output.write(
+          pc.dim("  没有配置 MCP server。在 .harness/mcp.json 里配置。\n"),
+        );
+        output.write(
+          pc.dim(
+            '  格式: {"servers": [{"name": "fs", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}]}\n',
+          ),
+        );
+      } else {
+        output.write(pc.bold("\n  MCP Servers\n"));
+        for (const s of statuses) {
+          const icon = s.connected ? pc.green("●") : pc.red("○");
+          output.write(
+            `  ${icon} ${pc.cyan(s.name.padEnd(20))} ${s.toolCount} 工具${s.error ? pc.red(` — ${s.error}`) : ""}\n`,
+          );
+        }
+        const mcpTools = state.mcp?.getTools() ?? [];
+        if (mcpTools.length) {
+          output.write(pc.dim(`\n  MCP 工具（${mcpTools.length} 个）:\n`));
+          for (const t of mcpTools)
+            output.write(
+              pc.dim(`    ${t.name} — ${t.description?.slice(0, 50)}\n`),
+            );
+        }
+        output.write("");
+      }
       rl.prompt();
       return;
     }

@@ -53,12 +53,21 @@ export class AgentLoop {
   constructor(
     private cfg: Config,
     private session: Session,
+    extraTools: ToolDef[] = [],
+    extraPromptSections: string[] = [],
   ) {
     this.adapter = new DeepSeekAdapter(cfg);
-    this.tools = buildTools(cfg, {
-      onTodos: (t) => this.currentInput?.onTodos?.(t),
-    });
-    this.systemPrompt = buildSystemPrompt(cfg, this.tools);
+    this.tools = [
+      ...buildTools(cfg, {
+        onTodos: (t) => this.currentInput?.onTodos?.(t),
+      }),
+      ...extraTools,
+    ];
+    this.systemPrompt =
+      buildSystemPrompt(cfg, this.tools) +
+      (extraPromptSections.length
+        ? "\n\n" + extraPromptSections.join("\n\n")
+        : "");
     this.context = new ContextManager(cfg);
     this.loopDetector = new LoopDetector(cfg);
   }
