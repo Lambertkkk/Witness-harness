@@ -111,7 +111,9 @@ export class McpClient {
 
     // Handle spawn errors (e.g. command not found)
     await new Promise<void>((resolve, reject) => {
-      child.on("error", (err) => reject(new Error(`Cannot spawn ${cmd}: ${err.message}`)));
+      child.on("error", (err) =>
+        reject(new Error(`Cannot spawn ${cmd}: ${err.message}`)),
+      );
       child.on("spawn", () => resolve());
     });
 

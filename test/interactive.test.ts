@@ -237,9 +237,9 @@ describe("Interactive UX (ADR 0006)", () => {
       "/think\n/think off\n/think\n/think maybe\n/exit\n",
       dir,
     );
-    expect(r.stdout).toContain("thinking 当前：开启");
+    expect(r.stdout).toContain("thinking：开启");
     expect(r.stdout).toContain("thinking 已关闭");
-    expect(r.stdout).toContain("thinking 当前：关闭");
+    expect(r.stdout).toContain("thinking：关闭");
     expect(r.stdout).toContain("用法：/think");
   });
 
@@ -288,7 +288,7 @@ describe("Interactive UX (ADR 0006)", () => {
     if (prompts === 0)
       throw new Error(`no approval prompt; stdout was:\n${out}`);
     expect(prompts).toBe(1);
-    expect(out).toContain("本会话已允许该命令，自动放行");
+    expect(out).toContain("本会话已允许，自动放行");
     expect(out).toContain("done");
   }, 25_000);
 });

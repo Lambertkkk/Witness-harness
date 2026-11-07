@@ -23,8 +23,8 @@ import {
 import { Session } from "./core/session.js";
 import { AgentLoop } from "./core/loop.js";
 import { ContextManager } from "./core/compression.js";
-import { UsageTracker } from "./core/usage.js";
 import { decideInterrupt } from "./core/interrupt.js";
+import { UsageTracker } from "./core/usage.js";
 import { buildTools } from "./tools/index.js";
 import { renderMarkdown } from "./tools/markdown.js";
 import { SkillRegistry } from "./core/skills.js";
@@ -34,27 +34,6 @@ type Mode = "interactive" | "json" | "print";
 
 const TERM_COLS = (): number =>
   (output as unknown as { columns?: number }).columns ?? 100;
-
-// ---------- Headless sinks (unchanged) ----------
-
-function jsonSink(): (e: StreamEvent) => void {
-  return (e) => output.write(JSON.stringify(e) + "\n");
-}
-
-function printSink(): (e: StreamEvent) => void {
-  let open = false;
-  return (e) => {
-    if (e.type === "text_delta") {
-      output.write(e.delta);
-      open = true;
-    } else if (open && (e.type === "turn_end" || e.type === "agent_end")) {
-      output.write("\n");
-      open = false;
-    } else if (e.type === "error") output.write(`Error: ${e.message}\n`);
-    else if (e.type === "truncated")
-      process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}）\n`);
-  };
-}
 
 // ---------- Helpers ----------
 
@@ -99,7 +78,28 @@ function displayWidth(s: string): number {
   return w;
 }
 
-// ---------- Session-scoped state ----------
+// ---------- Headless sinks ----------
+
+function jsonSink(): (e: StreamEvent) => void {
+  return (e) => output.write(JSON.stringify(e) + "\n");
+}
+
+function printSink(): (e: StreamEvent) => void {
+  let open = false;
+  return (e) => {
+    if (e.type === "text_delta") {
+      output.write(e.delta);
+      open = true;
+    } else if (open && (e.type === "turn_end" || e.type === "agent_end")) {
+      output.write("\n");
+      open = false;
+    } else if (e.type === "error") output.write(`Error: ${e.message}\n`);
+    else if (e.type === "truncated")
+      process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}）\n`);
+  };
+}
+
+// ---------- Session state ----------
 
 class InteractiveState {
   readonly sessionApprovals = new Set<string>();
@@ -118,25 +118,23 @@ class InteractiveState {
 }
 const state = new InteractiveState();
 
-// ---------- Renderer: clean line-based, NO \\r overwrite, NO mid-stream status bar ----------
+// ---------- Renderer: clean structured output ----------
 
 class Renderer {
   private reasoningBuf = "";
   private reasoningStarted = false;
   private responseStarted = false;
   private textBuf = "";
-  private inCodeBlock = false;
-  private codeBlockBuf: string[] = [];
   private toolStarts = new Map<string, number>();
-  private toolCount = 0;
   private turnStart = 0;
+  private stepNum = 0;
   usageTracker: UsageTracker | undefined;
 
   constructor(private cfg: Config) {
     state.renderer = this;
   }
 
-  /** Ctrl+R: show full reasoning content in a clean box. */
+  /** Ctrl+R: expand full reasoning. */
   toggleReasoning(): void {
     if (!this.reasoningBuf) {
       output.write(pc.dim("[本轮还没有思维链]\n"));
@@ -152,7 +150,6 @@ class Renderer {
         ) +
         pc.dim("╮\n"),
     );
-    // Wrap text at box width
     const text = this.reasoningBuf;
     for (let i = 0; i < text.length; i += w - 4) {
       const chunk = text.slice(i, i + w - 4);
@@ -166,7 +163,7 @@ class Renderer {
     output.write(pc.dim("╰" + "─".repeat(w) + "╯\n"));
   }
 
-  /** Print a one-line status summary — only at turn boundaries. */
+  /** Clean status line at turn boundaries. */
   private statusLine(): void {
     const win = this.cfg.contextWindow;
     const tokens = state.session
@@ -174,28 +171,16 @@ class Renderer {
       : 0;
     const pct = Math.min(100, Math.round((tokens / win) * 100));
     const elapsed = humanDuration(Date.now() - this.turnStart);
+    const usage = this.usageTracker?.format() ?? "";
     const bar = pct < 50 ? pc.green : pct < 80 ? pc.yellow : pc.red;
     const filled = Math.round(pct / 5);
     const barStr = bar("█".repeat(filled)) + pc.dim("░".repeat(20 - filled));
-    const usage = this.usageTracker ? this.usageTracker.format() : "";
     output.write(
-      pc.dim("  ") +
-        pc.bold(pc.yellow(` ${this.cfg.provider} `)) +
-        pc.cyan(this.cfg.model) +
-        pc.dim(" │ ") +
-        (pct < 80
-          ? pc.bold(pc.cyan(humanTokens(tokens)))
-          : pc.bold(pc.red(humanTokens(tokens)))) +
-        pc.dim(`/${humanTokens(win)}`) +
-        pc.dim(" │ ") +
-        barStr +
-        pc.dim(` ${pct}%`) +
-        pc.dim(" │ ") +
-        pc.green(elapsed) +
-        (usage ? pc.dim(" │ ") + pc.dim(usage) : "") +
-        pc.dim(" │ ") +
-        (this.cfg.thinking ? pc.yellow("⚡") : pc.dim("fast")) +
-        "\n",
+      pc.dim("  ── ") +
+        pc.dim(
+          `${this.cfg.provider}/${this.cfg.model}  │  ${humanTokens(tokens)}/${humanTokens(win)}  │  ${barStr} ${pct}%  │  ${elapsed}${usage ? "  │  " + usage : ""}`,
+        ) +
+        pc.dim(" ──\n"),
     );
   }
 
@@ -203,17 +188,13 @@ class Renderer {
     switch (e.type) {
       case "agent_start":
         this.turnStart = Date.now();
-        this.toolCount = 0;
-        output.write(
-          pc.dim("  ── ") +
-            pc.bold(pc.cyan(`${this.cfg.provider}/${this.cfg.model}`)) +
-            pc.dim(" ──\n"),
-        );
+        this.stepNum = 0;
+        output.write("\n");
         break;
 
       case "turn_start":
         this.turnStart = Date.now();
-        this.toolCount = 0;
+        this.stepNum = 0;
         break;
 
       case "reasoning_delta":
@@ -221,36 +202,29 @@ class Renderer {
         if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
         } else {
-          // Clean single-line indicator (no raw text tail)
           if (!this.reasoningStarted) {
             this.reasoningStarted = true;
-            output.write("\n");
           }
           const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
           const spin =
             spinChars[Math.floor(Date.now() / 120) % spinChars.length];
           output.write(
             `\r  ${pc.yellow(spin)} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}` +
-              " ".repeat(20),
+              " ".repeat(15),
           );
         }
         break;
 
       case "text_delta":
-        // Show thinking summary before response
+        // Clear thinking indicator, show summary
         if (this.reasoningStarted && !this.responseStarted) {
-          const chars = this.reasoningBuf.length;
-          const firstLine =
-            this.reasoningBuf.split("\n")[0]?.slice(0, 60) ?? "";
           output.write(
-            `\r  ${pc.green("✓")} ${pc.dim(`thought (${chars} 字)`)} ${pc.dim(firstLine + (chars > 60 ? "…" : ""))}\n`,
+            `\r  ${pc.yellow("◈")} ${pc.dim(`思考 ${this.reasoningBuf.length} 字`)}\n\n`,
           );
           this.reasoningStarted = false;
-          this.reasoningBuf = "";
         }
         if (!this.responseStarted) {
           this.responseStarted = true;
-          output.write("\n");
         }
         this.textBuf += e.delta;
         if (this.textBuf.includes("\n")) {
@@ -264,15 +238,11 @@ class Renderer {
         break;
 
       case "tool_start": {
+        this.stepNum++;
         this.toolStarts.set(e.callId as string, Date.now());
-        // Single compact line: ● name (short args)
-        const args = truncate(e.args, 50);
+        // Clean numbered step: "  1. tool_name(args)"
         output.write(
-          pc.dim("  ") +
-            pc.cyan("●") +
-            " " +
-            pc.bold(e.name) +
-            pc.dim(` ${args}`),
+          `\n${pc.dim(`  ${this.stepNum}.`)} ${pc.bold(e.name)} ${pc.dim(truncate(e.args, 60))}\n`,
         );
         break;
       }
@@ -281,11 +251,10 @@ class Renderer {
         const ms =
           Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
-        // Append result to the same line (no new line)
-        const mark = e.ok ? pc.green(" ✓") : pc.red(" ✗");
-        const time = pc.dim(` ${(ms / 1000).toFixed(1)}s`);
-        const summary = truncate(e.summary, 60);
-        output.write(`${mark}${time} ${pc.dim(summary)}\n`);
+        const mark = e.ok ? pc.green("✓") : pc.red("✗");
+        output.write(
+          `     ${mark} ${pc.dim(truncate(e.summary, 70))} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)}\n`,
+        );
         break;
       }
 
@@ -302,27 +271,13 @@ class Renderer {
         break;
 
       case "turn_end": {
-        // Clear any thinking indicator still on screen
-        if (this.reasoningStarted) {
-          output.write("\r" + " ".repeat(70) + "\r");
-          const chars = this.reasoningBuf.length;
-          if (chars > 0) {
-            const firstLine =
-              this.reasoningBuf.split("\n")[0]?.slice(0, 60) ?? "";
-            output.write(
-              pc.dim(
-                `  ${pc.green("✓")} thought (${chars} 字) ${firstLine}${chars > 60 ? "…" : ""}\n`,
-              ),
-            );
-          }
-          this.reasoningStarted = false;
-          this.reasoningBuf = "";
-        }
         if (this.textBuf) {
           output.write(renderMarkdown(this.textBuf) + "\n");
           this.textBuf = "";
         }
         this.responseStarted = false;
+        this.reasoningStarted = false;
+        this.reasoningBuf = "";
         output.write("\n");
         this.statusLine();
         output.write("\n");
@@ -346,7 +301,7 @@ class Renderer {
 
   onTodos(todos: { content: string; status: string }[]): void {
     const done = todos.filter((t) => t.status === "completed").length;
-    output.write(pc.dim(`  ☑ 任务清单 ${done}/${todos.length}`) + "\n");
+    output.write(pc.dim(`  ☑ 任务 ${done}/${todos.length}`) + "\n");
   }
 }
 
@@ -361,7 +316,7 @@ async function askInteractive(
   if (!rl) return "decline";
   const sig = state.signature(name, reason);
   if (state.sessionApprovals.has(sig)) {
-    output.write(pc.dim("  · 本会话已允许该命令，自动放行\n"));
+    output.write(pc.dim("  · 本会话已允许，自动放行\n"));
     return "accept_session";
   }
   const answer = await new Promise<string>((resolve) => {
@@ -373,19 +328,16 @@ async function askInteractive(
         pc.cyan("a") +
         pc.dim("本会话允许 / ") +
         pc.red("n") +
-        pc.dim("拒绝 / ") +
-        pc.dim("c") +
-        pc.dim("取消] "),
+        pc.dim("拒绝] "),
       resolve,
     );
   });
   const a = answer.trim().toLowerCase();
   if (a === "y" || a === "yes") return "accept";
-  if (a === "a" || a === "always" || a === "session") {
+  if (a === "a" || a === "always") {
     state.sessionApprovals.add(sig);
     return "accept_session";
   }
-  if (a === "c" || a === "cancel") return "cancel";
   return "decline";
 }
 
@@ -414,7 +366,7 @@ async function runOnce(
     state.cfg = cfg;
     state.session = session;
   }
-  // Gather MCP tools and active skill prompt sections
+
   const mcpTools = state.mcp?.getTools() ?? [];
   const skillSections = state.skills?.formatForPrompt([...state.activeSkills])
     ? [
@@ -441,7 +393,7 @@ async function runOnce(
 
 function printBanner(cfg: Config, session: Session): void {
   const tools = buildTools(cfg).length;
-  const w = Math.min(TERM_COLS() - 4, 78);
+  const w = Math.min(TERM_COLS() - 4, 76);
   const top = pc.cyan(`╭${"─".repeat(w - 2)}╮`);
   const bot = pc.cyan(`╰${"─".repeat(w - 2)}╯`);
   const row = (s: string) =>
@@ -458,8 +410,8 @@ function printBanner(cfg: Config, session: Session): void {
   );
   output.write(
     row(
-      pc.bold(pc.cyan(" 模型  ")) +
-        pc.yellow(` ${cfg.provider} `) +
+      pc.bold(pc.cyan(" 模型 ")) +
+        pc.yellow(cfg.provider) +
         pc.cyan(` ${cfg.model}`) +
         pc.dim(` · ${tools} 工具 · `) +
         pc.yellow(cfg.permissionMode),
@@ -471,7 +423,7 @@ function printBanner(cfg: Config, session: Session): void {
   );
   output.write(
     row(
-      pc.bold(pc.blue(" 会话  ")) +
+      pc.bold(pc.blue(" 会话 ")) +
         pc.cyan(session.id.slice(0, 8)) +
         pc.dim(" · ") +
         pc.yellow("/model") +
@@ -494,7 +446,7 @@ function printBanner(cfg: Config, session: Session): void {
   );
 }
 
-// ---------- Ctrl+C policy ----------
+// ---------- Ctrl+C ----------
 
 function handleSigint(rl: RLInterface): void {
   const { decision, lastInterruptAt } = decideInterrupt({
@@ -505,7 +457,7 @@ function handleSigint(rl: RLInterface): void {
   state.lastInterruptAt = lastInterruptAt;
   if (decision.action === "abort") {
     state.running?.abort();
-    output.write(pc.yellow("\n^C 已中断当前运行（2 秒内再按一次退出）\n"));
+    output.write(pc.yellow("\n^C 已中断（2 秒内再按一次退出）\n"));
     return;
   }
   if (decision.action === "exit") {
@@ -517,22 +469,21 @@ function handleSigint(rl: RLInterface): void {
   rl.prompt();
 }
 
-// ---------- Help / commands ----------
+// ---------- Help ----------
 
 function printHelp(): void {
   const rows: [string, string][] = [
-    ["/model", "查看/切换模型（/model longcat | deepseek）"],
-    ["/think [on|off]", "切换 thinking 模式"],
-    ["/status", "显示当前状态"],
+    ["/model", "查看/切换模型"],
+    ["/think [on|off]", "切换 thinking"],
+    ["/status", "当前状态"],
     ["/skill [name]", "查看/激活 skill"],
-    ["/mcp", "查看 MCP server 状态"],
+    ["/mcp", "MCP server 状态"],
     ["/new", "新会话"],
     ["/cleanup", "清理旧会话"],
     ["/help", "显示帮助"],
     ["/exit", "退出"],
-    ["Ctrl+R", "展开/收起思维链"],
-    ["Ctrl+C", "中断；连按两次退出"],
-    ["Ctrl+D", "退出"],
+    ["Ctrl+R", "展开思维链"],
+    ["Ctrl+C", "中断（两次退出）"],
     ["\\ + Enter", "多行输入"],
   ];
   output.write(pc.bold("\n  命令\n"));
@@ -552,29 +503,26 @@ function printModelList(cfg: Config): void {
   output.write(pc.dim("  /model longcat | /model deepseek\n\n"));
 }
 
-// ---------- Interactive loop ----------
+// ---------- Interactive ----------
 
 async function interactive(cfg: Config, session: Session): Promise<void> {
   state.cfg = cfg;
   state.session = session;
 
-  // Initialize skills and MCP
   state.skills = new SkillRegistry(cfg.workspaceRoot);
   const skills = state.skills.load();
-  if (skills.length) {
+  if (skills.length)
     output.write(pc.dim(`  已加载 ${skills.length} 个 skill（/skill 查看）\n`));
-  }
 
   state.mcp = new McpClient(cfg);
   const mcpStatuses = await state.mcp.connectAll();
   const connected = mcpStatuses.filter((s) => s.connected).length;
-  if (connected) {
+  if (connected)
     output.write(
       pc.dim(
         `  已连接 ${connected}/${mcpStatuses.length} 个 MCP server（/mcp 查看）\n`,
       ),
     );
-  }
 
   printBanner(cfg, session);
 
@@ -593,7 +541,6 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
   let multilineBuf = "";
 
   rl.on("line", async (line) => {
-    // Multi-line input: line ending with \ continues
     if (line.endsWith("\\") && !line.trimStart().startsWith("/")) {
       multilineBuf += line.slice(0, -1) + "\n";
       rl.setPrompt(pc.cyan("… "));
@@ -603,6 +550,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     const text = (multilineBuf + line).trim();
     multilineBuf = "";
     rl.setPrompt(pc.cyan("❯ "));
+
     if (!text) {
       rl.prompt();
       return;
@@ -629,9 +577,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       rl.prompt();
       return;
     }
+    if (text === "/new") {
+      const fresh = Session.create(cfg);
+      state.session = fresh;
+      session = fresh;
+      output.write(pc.dim(`  新会话 ${fresh.id.slice(0, 8)}\n`));
+      rl.prompt();
+      return;
+    }
     if (text === "/cleanup") {
       const deleted = Session.cleanup(cfg, 30);
-      output.write(pc.dim(`  已清理 ${deleted} 个 30 天前的旧会话\n`));
+      output.write(pc.dim(`  已清理 ${deleted} 个旧会话\n`));
       rl.prompt();
       return;
     }
@@ -642,19 +598,15 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       if (!arg) {
         const skills = state.skills?.list() ?? [];
         if (!skills.length) {
-          output.write(
-            pc.dim(
-              "  没有已安装的 skill。在 .harness/skills/ 或 ~/.witness-harness/skills/ 放 .md 文件即可。\n",
-            ),
-          );
+          output.write(pc.dim("  没有 skill。放 .md 到 .harness/skills/\n"));
         } else {
           output.write(pc.bold("\n  Skills\n"));
           for (const s of skills) {
             const active = state.activeSkills.has(s.name)
-              ? pc.green(" [已激活]")
+              ? pc.green(" [激活]")
               : "";
             output.write(
-              `  ${pc.cyan(s.name.padEnd(20))} ${pc.dim(s.description.slice(0, 50))}${active} ${pc.dim(`(${s.source})`)}\n`,
+              `  ${pc.cyan(s.name.padEnd(20))} ${pc.dim(s.description.slice(0, 50))}${active}\n`,
             );
           }
           output.write(
@@ -671,9 +623,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       } else {
         const skill = state.skills?.get(name!);
         if (!skill) {
-          output.write(
-            pc.yellow(`  未找到 skill "${name}"（/skill 查看列表）\n`),
-          );
+          output.write(pc.yellow(`  未找到 skill "${name}"\n`));
         } else {
           state.activeSkills.add(name!);
           output.write(
@@ -691,14 +641,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (text === "/mcp") {
       const statuses = state.mcp?.getStatus() ?? [];
       if (!statuses.length) {
-        output.write(
-          pc.dim("  没有配置 MCP server。在 .harness/mcp.json 里配置。\n"),
-        );
-        output.write(
-          pc.dim(
-            '  格式: {"servers": [{"name": "fs", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}]}\n',
-          ),
-        );
+        output.write(pc.dim("  没有 MCP server。配置 .harness/mcp.json\n"));
       } else {
         output.write(pc.bold("\n  MCP Servers\n"));
         for (const s of statuses) {
@@ -707,27 +650,12 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
             `  ${icon} ${pc.cyan(s.name.padEnd(20))} ${s.toolCount} 工具${s.error ? pc.red(` — ${s.error}`) : ""}\n`,
           );
         }
-        const mcpTools = state.mcp?.getTools() ?? [];
-        if (mcpTools.length) {
-          output.write(pc.dim(`\n  MCP 工具（${mcpTools.length} 个）:\n`));
-          for (const t of mcpTools)
-            output.write(
-              pc.dim(`    ${t.name} — ${t.description?.slice(0, 50)}\n`),
-            );
-        }
         output.write("");
       }
       rl.prompt();
       return;
     }
-    if (text === "/new") {
-      const fresh = Session.create(cfg);
-      state.session = fresh;
-      session = fresh;
-      output.write(pc.dim(`  新会话 ${fresh.id.slice(0, 8)}\n`));
-      rl.prompt();
-      return;
-    }
+
     if (text === "/model" || text.startsWith("/model ")) {
       const arg = text.slice(6).trim().toLowerCase();
       if (!arg) {
@@ -736,9 +664,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         return;
       }
       if (arg !== "longcat" && arg !== "deepseek") {
-        output.write(
-          pc.yellow(`  未知 provider「${arg}」，可用：longcat / deepseek\n`),
-        );
+        output.write(pc.yellow(`  未知 provider「${arg}」\n`));
         rl.prompt();
         return;
       }
@@ -750,47 +676,44 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       }
       const switched = switchProvider(cfg, next);
       if (!switched.apiKey) {
-        output.write(
-          pc.red(
-            `  缺少 ${PROVIDERS[next].keyEnv}，无法切到 ${next}。请在 .env 填入。\n`,
-          ),
-        );
+        output.write(pc.red(`  缺少 ${PROVIDERS[next].keyEnv}，无法切换\n`));
         rl.prompt();
         return;
       }
       Object.assign(cfg, switched);
       output.write(
         pc.green(
-          `  已切换到 ${cfg.provider}/${cfg.model}（${buildTools(cfg).length} 工具），当前会话保留\n`,
+          `  已切换到 ${cfg.provider}/${cfg.model}（${buildTools(cfg).length} 工具）\n`,
         ),
       );
       rl.prompt();
       return;
     }
+
     if (text === "/think" || text.startsWith("/think ")) {
       const arg = text.slice(6).trim().toLowerCase();
       if (arg === "on" || arg === "off") {
         cfg.thinking = arg === "on";
         output.write(
-          pc.dim(
-            `  thinking 已${cfg.thinking ? "开启" : "关闭"}（下一轮生效）\n`,
-          ),
+          pc.dim(`  thinking 已${cfg.thinking ? "开启" : "关闭"}\n`),
         );
       } else if (arg === "") {
         output.write(
           pc.dim(
-            `  thinking 当前：${cfg.thinking ? "开启" : "关闭"}（/think on|off）\n`,
+            `  thinking：${cfg.thinking ? "开启" : "关闭"}（/think on|off）\n`,
           ),
         );
       } else output.write(pc.yellow("  用法：/think [on|off]\n"));
       rl.prompt();
       return;
     }
+
     if (text.startsWith("/")) {
       output.write(pc.yellow(`  未知命令 ${text}（/help 查看）\n`));
       rl.prompt();
       return;
     }
+
     rl.pause();
     try {
       await runOnce(cfg, session, text, "interactive");
