@@ -90,7 +90,7 @@ beforeAll(async () => {
 
 afterAll(() => { mock?.kill(); approvalMock?.kill(); });
 
-function runInteractive(script: string, cwd: string, base = BASE): { stdout: string; status: number | null } {
+function runInteractive(script: string, cwd: string, base = BASE, envOverrides: Record<string, string> = {}): { stdout: string; status: number | null } {
   const r = spawnSync(process.execPath, [tsxCli, cli], {
     cwd,
     input: script,
@@ -107,6 +107,7 @@ function runInteractive(script: string, cwd: string, base = BASE): { stdout: str
       NO_COLOR: '1', FORCE_COLOR: '0',
       DEEPSEEK_API_KEY: '', LONGCAT_API_KEY: '',
       DEEPSEEK_BASE_URL: base, LONGCAT_BASE_URL: base,
+      ...envOverrides,
     },
   });
   return { stdout: r.stdout ?? '', status: r.status };
@@ -158,8 +159,9 @@ describe('Interactive UX (ADR 0006)', () => {
     const r = runInteractive('/exit\n', dir);
     expect(r.stdout).toContain('/think');
     expect(r.stdout).toContain('Ctrl+R');
-    expect(r.stdout).toContain('连按两次退出');
+    expect(r.stdout).toContain('两次退出');
     expect(r.stdout).toContain('Ctrl+D 退出');
+    expect(r.stdout).toContain('/model');
   });
 
   it('/think prints status, toggles on/off, rejects bad args', () => {
@@ -173,12 +175,29 @@ describe('Interactive UX (ADR 0006)', () => {
   it('unknown slash commands get a clear hint, session stays alive', () => {
     const r = runInteractive('/bogus\n/exit\n', dir);
     expect(r.stdout).toContain('未知命令 /bogus');
-    expect(r.stdout).toContain('/think /new /exit');
+    expect(r.stdout).toContain('/help 查看可用命令');
   });
 
   it('/new opens a fresh session and keeps the prompt alive', () => {
     const r = runInteractive('/new\n/exit\n', dir);
     expect(r.stdout).toContain('新会话');
+  });
+
+  it('/model lists providers and switches to deepseek (current default is longcat)', () => {
+    const out = runInteractive('/model\n/exit\n', dir).stdout;
+    expect(out).toContain('longcat');
+    expect(out).toContain('deepseek');
+    expect(out).toContain('当前');
+  });
+
+  it('default provider is LongCat (D27)', () => {
+    // Clear the test's deepseek overrides: loadConfig must fall back to longcat.
+    const r = runInteractive('/exit\n', dir, BASE, {
+      HARNESS_PROVIDER: '', HARNESS_MODEL: '', HARNESS_API_KEY: '',
+      LONGCAT_API_KEY: 'ak-mock', LONGCAT_BASE_URL: BASE,
+      DEEPSEEK_API_KEY: '', DEEPSEEK_BASE_URL: BASE,
+    });
+    expect(r.stdout).toContain('longcat/LongCat-2.5');
   });
 
   it('approval "a" remembers the command for the rest of the session', async () => {

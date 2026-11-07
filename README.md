@@ -1,6 +1,6 @@
 # llm-harness
 
-我自己的 agent harness，从 0 手写。TypeScript + Node 22，**DeepSeek 与 LongCat-2.5 双 provider 可切换**，先只做一个 CLI。
+我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
 > **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md)。
 
@@ -10,17 +10,17 @@
 
 ```bash
 # 1. 参照 .env.example 填好 .env
-#    HARNESS_PROVIDER=deepseek          # 默认
-#    DEEPSEEK_API_KEY=sk-...
+#    HARNESS_PROVIDER=longcat          # 默认龙猫
 #    LONGCAT_API_KEY=ak_...
+#    DEEPSEEK_API_KEY=sk-...
 
-# 2. DeepSeek（默认）
-pnpm dev                                    # 交互 TUI
+# 2. 龙猫（默认）
+pnpm dev                                    # 交互 TUI（状态栏）
 pnpm dev "给这个项目加一个 --version 输出"   # 一次性任务
 
-# 3. LongCat-2.5（自动去掉联网工具、忽略 reasoning_effort）
-pnpm dev --provider longcat "重构这个函数"
-# 或 HARNESS_PROVIDER=longcat pnpm dev "..."
+# 3. DeepSeek
+pnpm dev --provider deepseek "重构这个函数"
+# 或 HARNESS_PROVIDER=deepseek pnpm dev "..."
 
 # 4. headless（JSONL 事件流，可管道 / eval 回放）
 pnpm dev --print "hi"
@@ -33,13 +33,12 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 
 > 从**任意项目目录**运行都可以：`.env` 从 harness 安装根读取，会话日志写到当前项目的 `.harness/sessions/`。
 >
-> 交互模式：`/think on|off` 切换思考、`a` 让某条敏感命令本会话不再问、Ctrl+R 展开思维链、
-> Ctrl+C 中断当前运行（连按两次退出）、`/new` 新会话、`/exit` 退出。
+> 交互模式（TUI 状态栏型）：`/model 切换模型` · `/think on|off 切换思考` · `a` 让某条敏感命令本会话不再问 · `Ctrl+R 展开思维链` · `Ctrl+C 中断（连按两次退出）` · `/new 新会话` · `/help 看全部命令` · `/status 查看状态`
 
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（33 个测试，不需要 API key）
+pnpm test          # vitest（45 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -64,6 +63,7 @@ pnpm test          # vitest（33 个测试，不需要 API key）
 | 项目约定 | 启动读 `AGENTS.md` / `HARNESS.md`，压缩后重注入 |
 | 死循环 | SHA-256 滑窗 10/5（抄 crush） |
 | `max_tokens` | **不发送**，走 provider 默认（[ADR 0005](docs/design/0005-max-tokens.md)）；截断时明确提示 |
+| TUI | [ADR 0007](docs/design/0007-tui-statusbar.md)：Hermes 状态栏型 — 横幅 + 持久状态栏（模型/token/进度条/时长/权限/thinking） + 工具带耗时 + `/model` 切换 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 
 ## 目录
@@ -85,7 +85,7 @@ test/
   integration.test.ts 7 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
 docs/
-  design/0001..0006   已确认决策与验证记录
+  design/0001..0007   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -94,7 +94,7 @@ docs/
 ## 当前状态
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
-- ✅ `pnpm test` **43/43**、`pnpm run check`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **45/45**、`pnpm run check`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`

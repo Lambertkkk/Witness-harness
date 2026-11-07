@@ -140,6 +140,7 @@ afterAll(async () => {
 
 function cfgFor(dir: string): Config {
   return loadConfig({
+    provider: 'deepseek', // these E2E tests assert DeepSeek-specific wire fields
     apiKey: 'sk-mock',
     baseURL: `http://127.0.0.1:${port}`,
     cwd: dir,

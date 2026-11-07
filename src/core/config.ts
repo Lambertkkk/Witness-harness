@@ -52,7 +52,9 @@ function parseMode(v: string | undefined, fallback: PermissionMode): PermissionM
 }
 
 function parseProvider(v: string | undefined): Provider {
-  return v === 'longcat' ? 'longcat' : 'deepseek';
+  // D27: LongCat is the default. `deepseek` is opt-in via HARNESS_PROVIDER /
+  // --provider / /model. This overrides ADR 0001's D1.
+  return v === 'deepseek' ? 'deepseek' : 'longcat';
 }
 
 function num(v: string | undefined, fallback: number): number {
@@ -140,6 +142,28 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     instructionFiles: overrides.instructionFiles ?? ['AGENTS.md', 'HARNESS.md'],
     instructionMaxBytes: num(overrides.instructionMaxBytes?.toString() ?? process.env.HARNESS_INSTRUCTIONS_MAX, 65_536),
     foldReasoning: overrides.foldReasoning ?? (process.env.HARNESS_FOLD_REASONING ?? 'on') !== 'off',
+  };
+}
+
+/**
+ * Re-derive all provider-dependent fields on a live Config (D26 / `/model`).
+ * Returns a NEW config object; the session/history is deliberately untouched.
+ */
+export function switchProvider(cfg: Config, next: Provider): Config {
+  const preset = PROVIDERS[next];
+  const key = envAny(preset.keyEnv, 'HARNESS_API_KEY') ?? '';
+  return {
+    ...cfg,
+    provider: next,
+    baseURL: preset.defaultBaseURL,
+    model: preset.defaultModel,
+    contextWindow: preset.contextWindow,
+    supportsReasoningEffort: preset.supportsReasoningEffort,
+    supportsWebTools: preset.supportsWebTools,
+    // Never carry the other provider's key over — that would silently send a
+    // DeepSeek key to LongCat (or vice versa). Missing key is reported by
+    // requireApiKey at the CLI boundary.
+    apiKey: key,
   };
 }
 

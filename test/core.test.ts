@@ -157,11 +157,12 @@ describe('System prompt', () => {
     expect(p.indexOf('简洁干练')).toBeLessThan(p.indexOf('工作目录：'));
   });
 
-  it('exposes exactly 10 tools', () => {
-    expect(buildTools(cfg).map((t) => t.name)).toEqual([
+  it('exposes exactly 10 tools for DeepSeek, 8 for LongCat (default)', () => {
+    expect(buildTools({ ...cfg, provider: 'deepseek', supportsWebTools: true }).map((t) => t.name)).toEqual([
       'read_file', 'write_file', 'edit_file', 'glob', 'grep', 'list_dir',
       'bash', 'todo_write', 'web_search', 'web_fetch',
     ]);
+    expect(buildTools(cfg)).toHaveLength(8); // D27: LongCat is the default
   });
 });
 
