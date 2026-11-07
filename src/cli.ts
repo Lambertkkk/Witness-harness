@@ -104,11 +104,15 @@ class Renderer {
   /** Ctrl+R: show full reasoning content in a clean box. */
   toggleReasoning(): void {
     if (!this.reasoningBuf) { output.write(pc.dim('[本轮还没有思维链]\n')); return; }
-    output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ 思维链') + pc.dim(' ' + '─'.repeat(Math.min(44, TERM_COLS() - 16))) + '\n');
-    for (const line of this.reasoningBuf.split('\n')) {
-      output.write(pc.dim('│ ' + line) + '\n');
+    const w = Math.min(TERM_COLS() - 4, 72);
+    output.write('\n' + pc.dim('╭─ ') + pc.magenta('◈ thinking') + pc.dim(` ${this.reasoningBuf.length} 字 ` + '─'.repeat(Math.max(0, w - 20))) + pc.dim('╮\n'));
+    // Wrap text at box width
+    const text = this.reasoningBuf;
+    for (let i = 0; i < text.length; i += w - 4) {
+      const chunk = text.slice(i, i + w - 4);
+      output.write(pc.dim('│ ') + pc.dim(chunk) + ' '.repeat(Math.max(0, w - 4 - displayWidth(chunk))) + pc.dim(' │\n'));
     }
-    output.write(pc.dim('╰' + '─'.repeat(Math.min(50, TERM_COLS() - 12))) + '\n');
+    output.write(pc.dim('╰' + '─'.repeat(w) + '╯\n'));
   }
 
   /** Print a one-line status summary — only at turn boundaries. */
@@ -149,22 +153,27 @@ class Renderer {
         if (!this.cfg.foldReasoning) {
           output.write(pc.dim(e.delta));
         } else {
-          // Just accumulate — show a brief indicator only at turn boundaries
+          // pi-open-tui style thinking peek: rolling preview of latest thought
           if (!this.reasoningStarted) {
             this.reasoningStarted = true;
-            // No output yet — just start accumulating
+            output.write('\n');
           }
+          // Show last ~40 chars as a rolling preview with spinner
+          const spinChars = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+          const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
+          const tail = this.reasoningBuf.slice(-40).replace(/\s+/g, ' ');
+          output.write(`\r  ${pc.magenta(spin)} ${pc.dim('think')} ${pc.dim(tail)}` + ' '.repeat(Math.max(0, 45 - tail.length)));
         }
         break;
 
       case 'text_delta':
-        // Before first text: show thinking summary if any
+        // Show thinking summary before response
         if (this.reasoningStarted && !this.responseStarted) {
-          if (this.reasoningBuf.length > 20) {
-            const preview = this.reasoningBuf.slice(0, 60).replace(/\s+/g, ' ');
-            output.write(pc.dim(`  ◜ ${preview}…`) + '\n');
-          }
+          const chars = this.reasoningBuf.length;
+          const firstLine = this.reasoningBuf.split('\n')[0]?.slice(0, 60) ?? '';
+          output.write(`\r  ${pc.green('✓')} ${pc.dim(`thought (${chars} 字)`)} ${pc.dim(firstLine + (chars > 60 ? '…' : ''))}\n`);
           this.reasoningStarted = false;
+          this.reasoningBuf = '';
         }
         if (!this.responseStarted) {
           this.responseStarted = true;
@@ -209,10 +218,19 @@ class Renderer {
         break;
 
       case 'turn_end': {
+        // Clear any thinking indicator still on screen
+        if (this.reasoningStarted) {
+          output.write('\r' + ' '.repeat(70) + '\r');
+          const chars = this.reasoningBuf.length;
+          if (chars > 0) {
+            const firstLine = this.reasoningBuf.split('\n')[0]?.slice(0, 60) ?? '';
+            output.write(pc.dim(`  ${pc.green('✓')} thought (${chars} 字) ${firstLine}${chars > 60 ? '…' : ''}\n`));
+          }
+          this.reasoningStarted = false;
+          this.reasoningBuf = '';
+        }
         if (this.textBuf) { output.write(renderMarkdown(this.textBuf) + '\n'); this.textBuf = ''; }
         this.responseStarted = false;
-        this.reasoningStarted = false;
-        this.reasoningBuf = '';
         output.write('\n');
         this.statusLine();
         output.write('\n');
