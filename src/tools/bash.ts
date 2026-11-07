@@ -106,7 +106,12 @@ export function buildBashTool(cfg: Config): ToolDef {
 
         const timer = setTimeout(() => {
           killed = true;
-          child.kill("SIGTERM");
+          if (process.platform === "win32" && child.pid) {
+            // Kill entire process tree on Windows (cmd.exe spawns children)
+            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+          } else {
+            child.kill("SIGTERM");
+          }
         }, timeout);
 
         child.on("error", (err) => {

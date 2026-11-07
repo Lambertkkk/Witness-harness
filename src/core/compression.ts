@@ -33,12 +33,13 @@ export class ContextManager {
   }
 
   /**
-   * Prune the oldest tool-result events until we're under budget.
-   * Returns the mask event(s) appended, or [] if nothing to do.
+   * Prune old tool-result regions until we're under budget.
+   * CRITICAL: must not orphan tool_calls. Each masked toolResult is paired
+   * with the assistant message that issued it. We mask [assistantSeq, toolResultSeq]
+   * as a unit, never just the result alone.
    */
   compact(session: Session): Event[] {
     const events = session.all;
-    // Candidate seqs: tool results that are not already masked.
     const masks = events.filter((e) => e.type === "surface/replace") as Extract<
       Event,
       { type: "surface/replace" }
@@ -60,25 +61,46 @@ export class ContextManager {
     const toMask = resultSeqs.slice(0, Math.max(1, keepFrom));
     if (!toMask.length) return [];
 
-    const startSeq = asSeq(toMask[0]!);
-    const endSeq = asSeq(toMask[toMask.length - 1]!);
-    const maskedCount = toMask.length;
+    // For each tool result to mask, find its issuing assistant message
+    // so we mask [assistant, toolResult] together — never orphaning tool_calls.
+    const ranges: { start: number; end: number }[] = [];
+    for (const resultSeq of toMask) {
+      const resultEvent = events.find((e) => e.seq === resultSeq) as Extract<
+        Event,
+        { type: "item/toolResult" }
+      >;
+      const assistantEvent = events.find(
+        (e) =>
+          e.type === "item/assistant" &&
+          (e as any).tool_calls?.some((c: any) => c.id === resultEvent.callId),
+      );
+      const start = assistantEvent ? (assistantEvent.seq as number) : resultSeq;
+      ranges.push({ start, end: resultSeq });
+    }
 
-    const summary =
-      `[上下文裁剪] 已折叠 ${maskedCount} 条较早的工具结果以释放上下文空间。` +
-      `原始事件仍保留在会话日志中，可用 read_file 读取 .harness/sessions 下的 JSONL 审计。` +
-      `如需其中某条的完整内容，请重新执行对应工具或读取落盘文件。\n` +
-      `（项目约定见 system prompt 的「项目约定」段落，始终有效。）`;
+    // Merge overlapping/adjacent ranges
+    const merged = ranges.reduce(
+      (acc, range) => {
+        const last = acc[acc.length - 1];
+        if (last && range.start <= last.end + 1) {
+          last.end = Math.max(last.end, range.end);
+        } else {
+          acc.push({ ...range });
+        }
+        return acc;
+      },
+      [] as { start: number; end: number }[],
+    );
 
-    return [
+    return merged.map((range) =>
       session.append({
         type: "surface/replace",
-        startSeq,
-        endSeq,
+        startSeq: asSeq(range.start),
+        endSeq: asSeq(range.end),
         by: "prune",
-        summary,
+        summary: `[上下文裁剪] 已折叠较早的工具调用与结果以释放上下文空间。原始事件仍保留在会话日志中，可用 read_file 读取 .harness/sessions 下的 JSONL 审计。如需其中某条的完整内容，请重新执行对应工具或读取落盘文件。\n（项目约定见 system prompt 的「项目约定」段落，始终有效。）`,
       } as Omit<Event, "seq"> as Event),
-    ];
+    );
   }
 }
 

@@ -23,10 +23,8 @@ import { fileURLToPath } from "node:url";
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const cli = resolve(root, "src", "cli.ts");
 const tsxCli = resolve(root, "node_modules", "tsx", "dist", "cli.mjs");
-const PORT = 18767;
-const PORT_APPROVAL = 18768;
-const BASE = `http://127.0.0.1:${PORT}`;
-const BASE_APPROVAL = `http://127.0.0.1:${PORT_APPROVAL}`;
+let BASE = "";
+let BASE_APPROVAL = "";
 
 let mock: ChildProcess | undefined;
 let approvalMock: ChildProcess | undefined;
@@ -39,7 +37,7 @@ http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
   res.write(c({content:'ok'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
-}).listen(${PORT},'127.0.0.1',()=>console.log('MOCK_READY'));
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
 `;
 
 /** Approval server: asks for the SAME sensitive bash command twice in a row.
@@ -65,25 +63,28 @@ http.createServer((req,res)=>{
     }
     res.write(c({content:'done'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
   });
-}).listen(${PORT_APPROVAL},'127.0.0.1',()=>console.log('MOCK_READY'));
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
 `;
 
 async function startServer(
   source: string,
   name: string,
-): Promise<ChildProcess> {
+): Promise<{ proc: ChildProcess; port: number }> {
   const file = join(tmpdir(), `lh-mock-${name}-${process.pid}.cjs`);
   writeFileSync(file, source, "utf8");
   const p = spawn(process.execPath, [file], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  let port = 0;
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error(`${name} readiness timeout`)),
       8000,
     );
     p.stdout!.on("data", (d: Buffer) => {
-      if (d.toString().includes("MOCK_READY")) {
+      const m = d.toString().match(/MOCK_READY:(\d+)/);
+      if (m) {
+        port = parseInt(m[1]!);
         clearTimeout(timer);
         resolve();
       }
@@ -93,7 +94,7 @@ async function startServer(
       reject(e);
     });
   });
-  return p;
+  return { proc: p, port };
 }
 
 async function waitPort(base: string): Promise<void> {
@@ -109,8 +110,12 @@ async function waitPort(base: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  mock = await startServer(mockSource, "ux");
-  approvalMock = await startServer(approvalSource, "approval");
+  const m = await startServer(mockSource, "ux");
+  mock = m.proc;
+  BASE = `http://127.0.0.1:${m.port}`;
+  const a = await startServer(approvalSource, "approval");
+  approvalMock = a.proc;
+  BASE_APPROVAL = `http://127.0.0.1:${a.port}`;
   await waitPort(BASE);
   await waitPort(BASE_APPROVAL);
 });

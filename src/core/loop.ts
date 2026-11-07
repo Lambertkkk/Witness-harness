@@ -386,20 +386,26 @@ export class AgentLoop {
       const ctx = makeToolContext(this.cfg, signal, askApproval);
       let res: ToolResult;
       try {
-        res = await Promise.race([
-          Promise.resolve(tool.execute(args, ctx)),
-          new Promise<ToolResult>((_, rej) =>
-            setTimeout(
-              () =>
-                rej(
-                  new Error(
-                    `工具 ${c.name} 超时（${this.cfg.toolTimeoutMs}ms）`,
-                  ),
-                ),
-              this.cfg.toolTimeoutMs,
-            ),
-          ),
-        ]);
+        // Fix: clearTimeout after race + unref to avoid holding event loop
+        let timer: NodeJS.Timeout | undefined;
+        const timeoutPromise = new Promise<ToolResult>((_, rej) => {
+          timer = setTimeout(
+            () =>
+              rej(
+                new Error(`工具 ${c.name} 超时（${this.cfg.toolTimeoutMs}ms）`),
+              ),
+            this.cfg.toolTimeoutMs,
+          );
+          timer.unref();
+        });
+        try {
+          res = await Promise.race([
+            Promise.resolve(tool.execute(args, ctx)),
+            timeoutPromise,
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       } catch (e) {
         res = { content: `Error: ${(e as Error).message}`, isError: true };
       }

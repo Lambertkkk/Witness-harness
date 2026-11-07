@@ -6,7 +6,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { resolve, relative, isAbsolute, join, dirname } from "node:path";
-import { tmpdir } from "node:os";
+
 import type { Config, ToolContext, ToolResult } from "../core/types.js";
 
 /** Canonicalize + confine a path to the workspace. Throws on escape. */
@@ -76,7 +76,10 @@ export function finalizeResult(
     };
   }
 
-  const dir = join(tmpdir(), "witness-harness-spill");
+  // Spill INSIDE the workspace so read_file can actually read it back.
+  // Previously spilled to tmpdir() which confinePath() blocks — the model
+  // could never read the spilled file.
+  const dir = join(cfg.workspaceRoot, ".harness", "spill");
   mkdirSync(dir, { recursive: true });
   const file = join(
     dir,

@@ -26,8 +26,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const cli = resolve(root, "src", "cli.ts");
 const tsxCli = resolve(root, "node_modules", "tsx", "dist", "cli.mjs");
-const PORT = 18766;
-const BASE = `http://127.0.0.1:${PORT}`;
+let BASE = ""; // set after mock server starts
 
 let mock: ChildProcess | undefined;
 
@@ -38,7 +37,7 @@ http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
   res.write(c({content:'CLI-OK'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
-}).listen(${PORT},'127.0.0.1',()=>console.log('MOCK_READY'));
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
 `;
 
 async function waitForServer(): Promise<void> {
@@ -67,7 +66,10 @@ beforeAll(async () => {
       8000,
     );
     mock!.stdout!.on("data", (d: Buffer) => {
-      if (d.toString().includes("MOCK_READY")) {
+      const s = d.toString();
+      const m = s.match(/MOCK_READY:(\d+)/);
+      if (m) {
+        BASE = `http://127.0.0.1:${m[1]}`;
         clearTimeout(timer);
         resolve();
       }
