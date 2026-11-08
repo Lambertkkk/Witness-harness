@@ -617,7 +617,7 @@ describe("Provider switching (ADR 0004)", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("deepseek: 10 tools, reasoning_effort supported, deepseek defaults", () => {
+  it("deepseek: 11 tools, reasoning_effort supported, deepseek defaults", () => {
     const cfg = loadConfig({
       provider: "deepseek",
       apiKey: "sk-x",
@@ -633,7 +633,7 @@ describe("Provider switching (ADR 0004)", () => {
     expect(buildTools(cfg)).toHaveLength(11);
   });
 
-  it("longcat: 8 tools (no web), reasoning_effort unsupported, LongCat defaults", () => {
+  it("longcat: 9 tools (no web), reasoning_effort unsupported, LongCat defaults", () => {
     const cfg = loadConfig({
       provider: "longcat",
       apiKey: "ak-x",

@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md)。
 
 ## 快速开始
 
@@ -46,7 +46,7 @@ pnpm test          # vitest（45 个测试，不需要 API key）
 | 项 | DeepSeek | LongCat-2.5 |
 |---|---|---|
 | 模型 | `deepseek-flash`（V4.1-Flash-1017，1M 上下文） | `LongCat-2.5`（1,048,576） |
-| 工具 | **10** 个（含官方 Search/Fetch） | **8** 个（无联网端点，实测 404） |
+| 工具 | **11** 个（含官方 Search/Fetch） | **9** 个（无联网端点，实测 404） |
 | `reasoning_effort` | ✅ low / high / max | ❌ 官方不生效，故不发送 |
 | `thinking` / `reasoning_content` | ✅ 顶层字段、原样存日志并回传 | ✅ 完全同构 |
 | 联网 | ✅ `/v1/tools/search` + `/v1/tools/fetch` | ❌ 不注册 |
@@ -55,8 +55,8 @@ pnpm test          # vitest（45 个测试，不需要 API key）
 
 | 项 | 值 |
 |---|---|
-| 工具 | read/write/edit/bash/glob/grep/list_dir/todo_write（+ DeepSeek 的 web_search/web_fetch） |
-| 权限 | `workspace-write` 三态 allow/ask/deny；敏感 bash 才问；静默 ≠ 批准 |
+| 工具 | read/write/edit/bash/**run_script(PTC)**/glob/grep/list_dir/todo_write（+ DeepSeek 的 web_search/web_fetch） |
+| 权限 | `workspace-write` 三态 allow/ask/deny；敏感 bash / 危险脚本才问；静默 ≠ 批准 |
 | 输出 | 交互 TUI（思维链折叠）+ `--json` headless + `--print` 纯文本 |
 | 会话 | append-only JSONL 事件日志 + 投影；`--resume` / 崩溃恢复 / eval 回放 |
 | 压缩 | 动态阈值 + 结果落盘 + 老结果头尾裁剪（暂不做 LLM 摘要） |
@@ -67,7 +67,9 @@ pnpm test          # vitest（45 个测试，不需要 API key）
 | MCP | `.harness/mcp.json` 配置 server；`/mcp` 查看状态；工具自动注册 |
 | 多行输入 | `\` 续行 |
 | TUI | [ADR 0007](docs/design/0007-tui-statusbar.md)：Hermes 状态栏型 — 横幅 + 持久状态栏（模型/token/进度条/时长/权限/thinking） + 工具带耗时 + `/model` 切换 |
+| PTC | [ADR 0008](docs/design/0008-ptc.md)：`run_script` 直接跑 JS/Py 小脚本，批量编码省 80% 往返；危险特征继承 bash 审批 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
+| 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
 
 ## 目录
 
@@ -84,11 +86,12 @@ src/
   tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        22 个单元测试（含 provider 切换、能力表、工具数）
-  integration.test.ts 7 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
+  core.test.ts        43 个单元测试（含 provider 切换、能力表、工具数、路径锁）
+  integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
+  interactive.test.ts 7 个交互 TUI 端到端
 docs/
-  design/0001..0007   已确认决策与验证记录
+  design/0001..0009   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -97,19 +100,28 @@ docs/
 ## 当前状态
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
-- ✅ `pnpm test` **45/45**、`pnpm run check`、`pnpm run build` 全部通过
-- ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测
+- ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
+- ✅ `pnpm test` **64/64**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
   - LongCat `--print` 2.9s；带 `read_file` 工具调用 **5.5s** → `hello-from-harness`
   - 真实 thinking 流式、`reasoning_content` 回传、tool 消息带 `name`（LongCat 要求）全部验证
-- ✅ 源码约 1900 行（目标 ≤2000 行）
+- ✅ 源码约 4100 行（超越初期 ≤2000 行目标，主要来自 MCP / Skills / 压缩 / 插话 / PTC 等后续特性）
 
 ### 真实调用暴露并修掉的 4 个缺陷
 1. **tool_calls 的 `name` 为空**：adapter 返回扁平 `{id,name,arguments}`，却经过一个期望 OpenAI 嵌套形状的转换器 → `name:""` → LongCat 报 `Cannot resolve tool name for tool_call_id`。已改为直接构造，并给 tool 结果消息补 `name`（DeepSeek 忽略该字段）。
 2. **环境变量改名导致 mock 测试打到生产 API**：`DEEPSEEK_BASE_URL` 被 `HARNESS_BASE_URL` 取代后测试失效。已保留向后兼容 + 通用变量优先 + 测试环境清空真实 key 三重防呆。
 3. **从子目录运行读不到 `.env`**：dotenv 默认用 cwd。已改为从 harness 安装根读取。
 4. **headless 运行不退出**：OpenAI SDK 的 keep-alive socket 让 `--print`/`--json` 在打印答案后仍挂住（实测 302s）。已让 headless 完成后显式 `process.exit(0)` → 5.5s 正常退出。
+
+### 第三轮复审修复（5 项 + 1 项自查）
+1. **MCP 工具名带 `/`** → DeepSeek 400 `Invalid 'tools[0].function.name'`。改为 `server__tool` + 非法字符净化。
+2. **bash 全局替换 `;`** 会破坏 `python -c "a; b"` 引号内内容。改为引号感知的顶层 `;`→`&&`。
+3. **usage 恒为 0**：真实原因不是缺 `stream_options`（实测两家不传也返回），而是 usage 挂在 `choices: []` 的收尾 chunk 上被 `if (!choice) continue` 跳过。已把读取提到 guard 之前。
+4. **并行工具调用压缩孤儿**：截断点落在并行组中间会留下无主的 `role:"tool"`。改为按 assistant 整组遮蔽。
+5. **headless 缺 skills/MCP**：抽 `initExtensions()` 双模式共用。
+6. **（自查）`SkillRegistry.create()` 用 `require()`**：ESM 下运行时必崩。改用 `writeFileSync` 导入。
 
 ## 已知小问题
 

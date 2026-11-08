@@ -255,7 +255,10 @@ src/
 
 **刻意不做的事**（在 MVP 阶段）：插件系统、DI 框架、multi-agent 编排、client/server、Web UI、MCP、skills、hooks。
 
-### 3.4 工具集（先 8 个，硬编码）
+### 3.4 工具集（先 11 个，硬编码；PTC → run_script）
+
+> **更新（2026-11-08）**：`run_script`（PTC）已实现，DeepSeek 11 / LongCat 9。
+> 详见 [ADR 0008](design/0008-ptc.md)。下表工具仍要求读用项目内自建。
 
 | 工具 | 关键设计点 |
 |---|---|
@@ -263,6 +266,7 @@ src/
 | `write_file` | 需先 read（read-before-write） |
 | `edit_file` | **字符串替换，不是 patch**。三条硬检查：已读过 / 精确唯一匹配 / 否则报错并给出最接近的候选 |
 | `bash` | **一个工具，不是一个工具族**。超时 300s；成功 >30K 字符 → 落盘给路径；失败 >10K → 只给头尾摘录 |
+| `run_script` | **PTC（代码即工具）**：直接跑 JS/Py 小脚本，批量重命名/批量替换省 80% 往返；危险特征继承 bash 审批 |
 | `glob` | 结果上限 100 条 |
 | `grep` | 结果上限 100 条，给文件+行号 |
 | `list_dir` | — |
@@ -547,7 +551,7 @@ L2  真沙箱（可插拔，v2 再做）
 |---|---|---|
 | **事件日志 + JSONL 持久化** | 每个 session 一个 `.jsonl`，一行一事件；`resume` 能恢复 | ⭐⭐⭐⭐⭐ |
 | **`deriveMessages()` 投影** | 从日志算出 messages（先只做 `append`，不做 `replace`） | ⭐⭐⭐⭐⭐ |
-| **8 个工具** | read/write/edit/bash/glob/grep/list_dir/todo_write | ⭐⭐⭐⭐⭐ |
+| **8 个工具 + PTC** | read/write/edit/bash/glob/grep/list_dir/todo_write；**`run_script`(PTC) 已提前实现（11 个）** | ⭐⭐⭐⭐⭐ |
 | **工具结果上限 + 落盘** | 25K token / bash 30K 字符 / glob 100 条 | ⭐⭐⭐⭐⭐ |
 | **权限 L0** | read-only / workspace-write / danger-full-access 三态 + 一次性审批 | ⭐⭐⭐⭐ |
 | **双 inbox** | `next-step` / `next-turn` 能区分 | ⭐⭐⭐⭐ |
@@ -599,7 +603,12 @@ L2  真沙箱（可插拔，v2 再做）
 - OpenTelemetry（trace = 一次 turn 的完整事件树）
 - 插件系统（**先读 cordis 源码，再决定抄不抄**）
 - 多 surface 共用一棵树（bundle/patch 体系）
-- PTC（programmatic tool calling）
+
+> **进度更新（2026-11-08）**：PTC 已提前从 v2 提到前面并按用户里程碑 P1 完成 —
+> 落地为 `run_script` 工具，见 [ADR 0008](design/0008-ptc.md)。但"v2 的 PTC"原本指
+> 独立的**沙箱执行器 + 可移植名检查 + SDK 子派发**（DSH 那种全程夹持的完整形态），
+> 我们的 `run_script` 是它的「轻量第一形态」，仍复用了 bash 的审批链而非 OS 级沙箱。
+> v2 若真做沙箱再在此升级为完整执行器。
 
 > **警告：90% 的项目死在从 v1 直接跳 v2 的路上。** 每一项都要有真实需求驱动。
 
@@ -610,7 +619,7 @@ L2  真沙箱（可插拔，v2 再做）
 | **1 周** | 能跑但不健壮：单 provider、内存 messages 数组、3 个工具串行、无审批无沙箱无日志。**demo 级：20 轮后上下文爆掉，进程崩了全丢。** |
 | **1 个月** | **日常可用（最现实的 MVP 目标）**：事件日志 + 投影 + JSONL 落盘 + 工具集 + 双 inbox + 两档权限 + 剪枝压缩。长任务能跑几小时，崩溃能恢复。 |
 | **3 个月** | 接近 DSH 的结构完整性：`surface/replace` + 摘要压缩 + 重试落盘 + in-history prompt + 子 agent + 技能 + MCP + Web UI。 |
-| **1 年以上** | 才碰五表面共用一棵树、client 模块 HMR、格式迁移链、三平台 OS 沙箱、PTC 执行器。 |
+| **1 年以上** | 才碰五表面共用一棵树、client 模块 HMR、格式迁移链、三平台 OS 沙箱、完整 PTC 执行器（轻量 `run_script` 已提前于里程碑 P1 落地）。 |
 
 ---
 

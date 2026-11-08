@@ -170,7 +170,7 @@
 - ❌ 复杂度极高（1,406,861 KB 仓库），且 Windows 安装要处理杀软误报 `uv.exe` 这类分发问题。
 - ⚠️ 与 openclaw 高度同构（官方甚至写了 [OpenClaw and Hermes Agent](https://docs.openclaw.ai/start/why-openclaw/openclaw-and-hermes-agent) 对比页，hermes 提供从 openclaw  migrate 的路径）—— **这两个是同一赛道的竞品，别同时抄**。
 
-**能借鉴的**：skill 自创建/自改进的思路（v2）、FTS5 会话检索（v1.5）、"写脚本经 RPC 调工具"≈ DSH 的 PTC / pi 的 codemode（**这个思路很值钱，但放到 v2**）。
+**能借鉴的**：skill 自创建/自改进的思路（v2）、FTS5 会话检索（v1.5）、"写脚本经 RPC 调工具"≈ DSH 的 PTC / pi 的 codemode（**思路很值钱——已于里程碑 P1 落地为 `run_script`，见 [ADR 0008](design/0008-ptc.md)**）。
 
 ---
 
@@ -236,7 +236,8 @@
 └───────────────────────────────────────────────────────────┘
 
 ❌ 现在不抄：Cordis DI、五表面插件树、多渠道 Gateway、
-   自我演化学习循环、用户建模、cron、桌面端、30+ hooks、PTC
+   自我演化学习循环、用户建模、cron、桌面端、30+ hooks
+   （PTC 已提前落地为 `run_script`，见 ADR 0008；完整沙箱执行器仍推迟）
 ```
 
 ### 4.2 目录结构（比总路线图更贴近 pi 的切分）
@@ -246,7 +247,7 @@ llm-harness/
 ├── packages/
 │   ├── llm/            # Provider 接口 + 流 + 重试 + token 计量（抄 pi-ai 思路）
 │   ├── core/           # SessionLog + AgentLoop + ToolRuntime + ContextAssembler
-│   ├── tools/          # 8 个硬编码工具
+│   ├── tools/          # 硬编码工具（9 个 + 联网 = 11）
 │   └── tui/            # readline + ANSI（起步）→ Ink 面板（v1）
 ├── apps/
 │   └── cli/            # 唯一消费者：交互式 + --json headless
@@ -308,7 +309,7 @@ llm-harness/
 |---|---|---|
 | **拿 DSH 当脚手架** | 本地有完整源码、275k star、设计最"正规" | 你会先花两周理解 Cordis 的 `inject`/fiber/YAML 补丁树，而它解决的是"五表面共用一棵树"——你只有 CLI。**抄它的 session 模型就够了。** |
 | **拿 openclaw 当 CLI 模板** | star 最高、文档最全、TS、MIT | 它是 Gateway daemon + 20 渠道 + 移动节点。你第一周会去调 WebSocket 协议。**这是"先 server 后 core"的反模式。** |
-| **先做插件系统 / 多 provider 注册表** | "以后要扩展" | pi 刻意不做 sub-agent 和 plan mode，DSH 的最小树 peer 闭包仍是 56 包。**功能面是长出来的，不是设计出来的。** 先做 2 个 provider、8 个硬编码工具。 |
+| **先做插件系统 / 多 provider 注册表** | "以后要扩展" | pi 刻意不做 sub-agent 和 plan mode，DSH 的最小树 peer 闭包仍是 56 包。**功能面是长出来的，不是设计出来的。** 先做 2 个 provider、9 个硬编码工具。 |
 
 ---
 

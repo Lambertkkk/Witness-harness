@@ -10,13 +10,13 @@
 | D6 | 具体模型 | **`deepseek-flash`**（DeepSeek-V4.1-Flash-1017） | 响应速度、成本、1M 上下文、工具调用稳定性 | 用户填 "deepseek v4.1flash"，官方 API ID 为 `deepseek-flash`；`deepseek-v4-flash` 是已退役的兼容旧名。[官方文档 2026-11-05](https://api-docs.deepseek.com/quick_start/pricing) |
 | D7 | 输出风格 | **简洁干练** | system prompt 与 TUI 渲染密度 | 先说结论，工具调用给一行状态，不倒大段结果 |
 | D8 | bash 权限 | **敏感命令才问** | 打断频率 | 只读（ls/git status…）直接放行；写文件/装包/删除/网络请求弹确认 |
-| D9 | 工具集 | **8 个 + 联网工具 = 10 个** | 模型能力面；权限规则条数 | 见下表 |
+| D9 | 工具集 | **9 个 + 联网工具 = 11 个**（LongCat 9 个） | 模型能力面；权限规则条数 | 见下表 |
 | D10 | 上下文预算 | **动态阈值 + 前两层压缩** | 30 轮后不炸、不额外花 token | 先做结果落盘 + 老结果头尾裁剪，暂不做 LLM 摘要 |
 | D11 | 项目指令 | **支持 `AGENTS.md`，不做跨会话记忆** | 会不会"记得这个项目的规矩" | 启动注入、压缩后重注入；跨会话记忆推迟到 v1.5 |
 | D12 | thinking 模式 | **开启 + TUI 折叠显示** | 响应速度、成本、终端刷屏 | 官方默认开启、默认 effort `high` |
 | D13 | 联网实现 | **DeepSeek 官方 Search + Fetch** | 联网质量、依赖数、额外计费 | 同一 key / 同一 baseURL；不接第三方 |
 
-## 工具集（D9，10 个硬编码）
+## 工具集（D9，DeepSeek 11 个硬编码）
 
 | # | 工具 | 分类 | 说明 |
 |---|---|---|---|
@@ -24,12 +24,13 @@
 | 2 | `write_file` | 写（工作区内） | 需先 read |
 | 3 | `edit_file` | 写（工作区内） | str-replace：read-before-edit / 精确唯一匹配 |
 | 4 | `bash` | 执行 | 超时 300s；敏感命令走审批（D8） |
-| 5 | `glob` | 只读 | 结果上限 100 |
-| 6 | `grep` | 只读 | 结果上限 100，给文件+行号 |
-| 7 | `list_dir` | 只读 | — |
-| 8 | `todo_write` | 状态 | 让模型自己维护计划 |
-| 9 | `web_search` | 联网（只读） | `POST /v1/tools/search`，count ≤ 10 |
-| 10 | `web_fetch` | 联网（只读） | `POST /v1/tools/fetch`，URL ≤ 8192 |
+| 5 | `run_script` | 执行（PTC） | [ADR 0008](0008-ptc.md)：直接跑 JS/Py 小脚本，批量编码省神归；危险特征继承 bash 审批 |
+| 6 | `glob` | 只读 | 结果上限 100 |
+| 7 | `grep` | 只读 | 结果上限 100，给文件+行号 |
+| 8 | `list_dir` | 只读 | — |
+| 9 | `todo_write` | 状态 | 让模型自己维护计划 |
+| 10 | `web_search` | 联网（只读） | `POST /v1/tools/search`，count ≤ 10（仅 DeepSeek） |
+| 11 | `web_fetch` | 联网（只读） | `POST /v1/tools/fetch`，URL ≤ 8192（仅 DeepSeek） |
 
 **联网工具事实**（[官方 Search & Fetch 文档](https://api-docs.deepseek.com/guides/search)）：
 - Base URL `https://api.deepseek.com`，`Authorization: Bearer <DEEPSEEK_API_KEY>`，与 chat 同一个 key。

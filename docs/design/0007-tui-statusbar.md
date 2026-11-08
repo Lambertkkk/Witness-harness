@@ -46,7 +46,7 @@
   `model` / `baseURL` / `contextWindow` / `supportsReasoningEffort` / `supportsWebTools` / `apiKey`。
 - **当前会话保留**（不清空日志、不新建 Session）；已发生的历史照常回传。
 - 切换后下一轮请求生效；`request/header` 记录新的 provider。
-- 工具集随 provider 变化（LongCat 8 个 / DeepSeek 10 个）—— `AgentLoop` 每次 run 重建 tools，
+- 工具集随 provider 变化（LongCat 9 个 / DeepSeek 11 个）—— `AgentLoop` 每次 run 重建 tools，
   故天然生效；状态栏工具数同步刷新。
 - 启动时 `--provider` 仍可覆盖；`/model` 只改当前进程。
 - 密钥：切到某 provider 时若对应 key 缺失，给出明确报错，**不静默降级**。

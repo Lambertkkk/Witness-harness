@@ -312,7 +312,7 @@ describe("E2E against mock DeepSeek SSE", () => {
         .map((e) => (e as { delta: string }).delta)
         .join(""),
     ).toBe("你好，已完成。");
-    // The wire request carried top-level thinking + reasoning_effort and 10 tools.
+    // The wire request carried top-level thinking + reasoning_effort and 11 tools.
     expect(requests[0]?.thinking?.type).toBe("enabled");
     expect(requests[0]?.reasoning_effort).toBe("high");
     expect(requests[0]?.tools).toHaveLength(11);
