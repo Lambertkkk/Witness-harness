@@ -67,7 +67,8 @@ let scenario:
   | "reasoning_then_tool"
   | "long_run"
   | "identical_loop"
-  | "truncated" = "simple";
+  | "truncated"
+  | "with_usage" = "simple";
 let longRunSteps = 0;
 let port = 0;
 let server: Server;
@@ -114,6 +115,24 @@ function respond(res: ServerResponse, body: CapturedRequest): void {
     // ADR 0005: finish_reason='length' must surface a truncated event.
     res.write(chunk({ content: "这是一段被截断的输出" }));
     res.write(chunk({}, "length"));
+  } else if (scenario === "with_usage") {
+    // Two providers (DeepSeek & LongCat) put usage on a FINAL chunk whose
+    // `choices` is an EMPTY array. The loop must still read it (it used to be
+    // skipped by the `if (!choice) continue` guard). Send it BEFORE [DONE].
+    res.write(chunk({ content: "消耗统计" }));
+    res.write(chunk({}, "stop"));
+    res.write(
+      sseChunk({
+        id: "mock-usage",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "deepseek-flash",
+        choices: [], // <-- empty choices, but carries usage
+        usage: { prompt_tokens: 30, completion_tokens: 10 },
+      }),
+    );
+    res.end("data: [DONE]\n\n");
+    return;
   } else if (scenario === "one_tool") {
     if (last?.role === "tool") {
       // Second request: model saw the tool result -> final answer.
@@ -421,6 +440,24 @@ describe("E2E against mock DeepSeek SSE", () => {
       (l: { type: string }) => l.type === "item/assistant",
     );
     expect(assistant.truncated).toBe(true);
+  });
+
+  it("REGRESSION: usage on a choices:[] final chunk is still recorded (Bug 3)", async () => {
+    scenario = "with_usage";
+    const s = Session.create(cfg);
+    const loop = new AgentLoop(cfg, s);
+    const result = await loop.run({
+      prompt: "报告 token",
+      signal: new AbortController().signal,
+      askApproval: async () => "accept",
+      onEvent: () => {},
+    });
+    expect(result.reason).toBe("completed");
+    // UsageTracker must have captured 30 prompt + 10 completion tokens.
+    const u = loop.usage.get();
+    expect(u.inputTokens).toBe(30);
+    expect(u.outputTokens).toBe(10);
+    expect(u.totalTokens).toBe(40);
   });
 
   it("loop detector stops a run of identical tool calls (fail-safe)", async () => {

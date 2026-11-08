@@ -194,7 +194,13 @@ export class DeepSeekAdapter {
 
     for await (const chunk of stream) {
       if (signal.aborted) break;
-      const choice = chunk.choices[0];
+      // Usage arrives on a FINAL chunk whose `choices` is an empty array
+      // (verified live on both DeepSeek and LongCat, with no stream_options).
+      // Read it BEFORE the choice guard or every number is silently lost.
+      const raw = chunk as any;
+      if (raw.usage) usage = raw.usage;
+
+      const choice = chunk.choices?.[0];
       if (!choice) continue;
       const d = choice.delta as unknown as Record<string, unknown>;
 
@@ -231,9 +237,6 @@ export class DeepSeekAdapter {
         }
       }
       if (choice.finish_reason) finishReason = choice.finish_reason;
-      // Capture usage from the final chunk
-      const raw = chunk as any;
-      if (raw.usage) usage = raw.usage;
     }
 
     const calls = [...callAcc.entries()]

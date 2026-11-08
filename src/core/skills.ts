@@ -20,6 +20,7 @@ import {
   existsSync,
   statSync,
   mkdirSync,
+  writeFileSync,
 } from "node:fs";
 import { join, basename, extname } from "node:path";
 import { homedir } from "node:os";
@@ -118,6 +119,12 @@ export class SkillRegistry {
     content: string,
     target: "global" | "local" = "local",
   ): string {
+    // Validate skill name: used as filename, slash-able, and prompt heading.
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
+      throw new Error(
+        `非法 skill 名 "${name}"：只允许字母、数字、下划线、横杠（1-64 字符）`,
+      );
+    }
     const dir =
       target === "global"
         ? join(homedir(), ".witness-harness", "skills")
@@ -125,7 +132,6 @@ export class SkillRegistry {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${name}.md`);
     const body = `---\nname: ${name}\ndescription: ${description}\n---\n\n${content}\n`;
-    const { writeFileSync } = require("node:fs") as typeof import("node:fs");
     writeFileSync(file, body, "utf8");
     this.load();
     return file;

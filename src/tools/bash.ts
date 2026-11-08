@@ -31,6 +31,69 @@ const SENSITIVE =
 const SHELL_COMPOSITION =
   /(&&|\|\||;|\||`|\$\(|>\s*\/|>>\s*\/|\beval\b|\bexec\b|Invoke-Expression|\biex\b)/;
 
+/**
+ * Generic scanner: split on top-level separator characters, IGNORING anything
+ * inside single/double quotes. Returns the segments between separators
+ * (separators themselves are dropped).
+ */
+function splitOnSeparators(
+  command: string,
+  isSep: (ch: string, next: string) => boolean,
+): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  const chars = [...command];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (isSep(ch, chars[i + 1] ?? "")) {
+      parts.push(cur);
+      cur = "";
+      // consume two-char operators (&&, ||)
+      if ((ch === "&" || ch === "|") && chars[i + 1] === ch) i++;
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+/** Split on all shell operators (&&, ||, ;, |), quote-aware. */
+export function splitShellSegments(command: string): string[] {
+  return splitOnSeparators(
+    command,
+    (ch, next) => ch === ";" || ch === "|" || (ch === "&" && next === "&"),
+  )
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+/**
+ * cmd.exe has no `;` command separator (bash-isms from the model fail with
+ * garbled errors). Rewrite top-level `;` into `&&` — quote-aware, so strings
+ * like `python -c "a; b"` or `git commit -m "feat; fix"` are untouched.
+ * Pipes and &&/& are left alone (cmd.exe understands them natively).
+ */
+export function rewriteWindowsSeparators(command: string): string {
+  const parts = splitOnSeparators(command, (ch) => ch === ";").map((p) =>
+    p.trim(),
+  );
+  while (parts.length && !parts[parts.length - 1]) parts.pop();
+  if (parts.length < 2) return command;
+  return parts.join(" && ");
+}
+
 export function classifyCommand(
   command: string,
   mode: Config["permissionMode"],
@@ -40,11 +103,8 @@ export function classifyCommand(
   const trimmed = command.trim();
   if (SENSITIVE.test(trimmed)) return "ask";
 
-  // Split on shell composition operators and check if ALL parts are read-only
-  const parts = trimmed
-    .split(/&&|\|\||;|\|/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  // Quote-aware segments: `grep -E "a|b"` must not split, `git status | head` must.
+  const parts = splitShellSegments(trimmed);
   if (parts.length > 1) {
     if (parts.some((p) => SENSITIVE.test(p))) return "ask";
     if (parts.every((p) => READ_ONLY.test(p))) return "allow";
@@ -88,11 +148,9 @@ export function buildBashTool(cfg: Config): ToolDef {
       const shell = isWin ? "cmd.exe" : (process.env.SHELL ?? "/bin/bash");
 
       return new Promise((resolve) => {
-        // cmd.exe doesn't support `;` as command separator — translate to `&&`
-        let cmd = a.command;
-        if (isWin) {
-          cmd = cmd.replace(/;\s*/g, " && ");
-        }
+        // cmd.exe doesn't support `;` as command separator — rewrite top-level
+        // `;` to `&&` (quote-aware: strings like "a; b" are left intact).
+        const cmd = isWin ? rewriteWindowsSeparators(a.command) : a.command;
         const args = isWin ? ["/d", "/s", "/c", cmd] : ["-c", a.command];
         const child = spawn(shell, args, {
           cwd,

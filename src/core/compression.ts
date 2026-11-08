@@ -61,10 +61,51 @@ export class ContextManager {
     const toMask = resultSeqs.slice(0, Math.max(1, keepFrom));
     if (!toMask.length) return [];
 
+    // CRITICAL: prune at ASSISTANT-GROUP granularity, never per result.
+    // One assistant may issue N parallel tool_calls whose N results are
+    // contiguous seqs. If the 60% cut lands inside such a group, masking only
+    // part of the results still drags the issuing assistant into the masked
+    // range (we always mask [assistant, result] together) — and the surviving
+    // sibling result becomes an ORPHAN `role:'tool'` message with no matching
+    // tool_call, which the API rejects with 400 on every later request.
+    // So expand any touched group to ALL of its results.
+    const assistantOfCall = new Map<string, number>(); // callId -> assistantSeq
+    const groupResults = new Map<number, number[]>(); // assistantSeq -> result seqs
+    for (const e of events) {
+      if (e.type === "item/assistant") {
+        for (const c of (e as Extract<Event, { type: "item/assistant" }>)
+          .tool_calls ?? [])
+          assistantOfCall.set(c.id as string, e.seq as number);
+      }
+      if (e.type === "item/toolResult") {
+        const aSeq = assistantOfCall.get(
+          (e as Extract<Event, { type: "item/toolResult" }>).callId as string,
+        );
+        if (aSeq !== undefined) {
+          const list = groupResults.get(aSeq) ?? [];
+          list.push(e.seq as number);
+          groupResults.set(aSeq, list);
+        }
+      }
+    }
+
+    const maskSet = new Set<number>(toMask);
+    for (const resultSeq of toMask) {
+      const callId = (
+        events.find((e) => e.seq === resultSeq) as Extract<
+          Event,
+          { type: "item/toolResult" }
+        >
+      ).callId as string;
+      const aSeq = assistantOfCall.get(callId);
+      if (aSeq !== undefined)
+        for (const r of groupResults.get(aSeq) ?? []) maskSet.add(r);
+    }
+
     // For each tool result to mask, find its issuing assistant message
     // so we mask [assistant, toolResult] together — never orphaning tool_calls.
     const ranges: { start: number; end: number }[] = [];
-    for (const resultSeq of toMask) {
+    for (const resultSeq of [...maskSet].sort((a, b) => a - b)) {
       const resultEvent = events.find((e) => e.seq === resultSeq) as Extract<
         Event,
         { type: "item/toolResult" }

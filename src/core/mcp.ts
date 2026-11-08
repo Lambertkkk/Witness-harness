@@ -46,9 +46,15 @@ export type McpStatus = {
   error?: string;
 };
 
+/** OpenAI-compat function names must match ^[a-zA-Z0-9_-]+$. */
+export function sanitizeMcpName(s: string): string {
+  return s.replace(/[^a-zA-Z0-9_-]/g, "_") || "unnamed";
+}
+
 export class McpClient {
   private processes = new Map<string, ChildProcess>();
   private tools = new Map<string, ToolDef>();
+  private toolsPerServer = new Map<string, number>();
   private requestIds = 0;
   private pending = new Map<
     number,
@@ -78,11 +84,10 @@ export class McpClient {
     }
 
     for (const server of config.servers ?? []) {
+      this.toolsPerServer.set(server.name, 0);
       try {
         await this.connectServer(server);
-        const toolCount = [...this.tools.values()].filter((t) =>
-          t.name.startsWith(`${server.name}/`),
-        ).length;
+        const toolCount = this.toolsPerServer.get(server.name) ?? 0;
         this.statuses.push({ name: server.name, connected: true, toolCount });
       } catch (e) {
         this.statuses.push({
@@ -190,7 +195,10 @@ export class McpClient {
   }
 
   private registerMcpTool(serverName: string, mcpTool: McpToolDef): void {
-    const fullName = `${serverName}/${mcpTool.name}`;
+    // Function names must match ^[a-zA-Z0-9_-]+$ — DeepSeek rejects "/" with
+    // 400 Invalid 'tools[0].function.name' (verified live). Sanitize both
+    // parts and join with "__" so illegal chars from either side can't slip in.
+    const fullName = `${sanitizeMcpName(serverName)}__${sanitizeMcpName(mcpTool.name)}`;
     const def: ToolDef = {
       name: fullName,
       label: mcpTool.name,
@@ -220,6 +228,10 @@ export class McpClient {
       },
     };
     this.tools.set(fullName, def);
+    this.toolsPerServer.set(
+      serverName,
+      (this.toolsPerServer.get(serverName) ?? 0) + 1,
+    );
   }
 
   /** Get all MCP-registered tools. */

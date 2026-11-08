@@ -503,26 +503,40 @@ function printModelList(cfg: Config): void {
   output.write(pc.dim("  /model longcat | /model deepseek\n\n"));
 }
 
+// ---------- Extensions (skills + MCP): shared by interactive AND headless ----------
+
+async function initExtensions(cfg: Config, verbose: boolean): Promise<void> {
+  state.skills = new SkillRegistry(cfg.workspaceRoot);
+  const skills = state.skills.load();
+  if (skills.length && verbose)
+    output.write(pc.dim(`  已加载 ${skills.length} 个 skill（/skill 查看）\n`));
+
+  state.mcp = new McpClient(cfg);
+  const mcpStatuses = await state.mcp.connectAll();
+  const connected = mcpStatuses.filter((s) => s.connected).length;
+  if (connected && verbose)
+    output.write(
+      pc.dim(
+        `  已连接 ${connected}/${mcpStatuses.length} 个 MCP server（/mcp 查看）\n`,
+      ),
+    );
+  // Failures must not be silent even in headless: they usually mean a bad
+  // mcp.json or a missing command, which the user needs to see.
+  for (const s of mcpStatuses) {
+    if (!s.connected && s.error)
+      process.stderr.write(`⚠ MCP server "${s.name}" 连接失败: ${s.error}\n`);
+  }
+
+  process.on("exit", () => state.mcp?.disconnect());
+}
+
 // ---------- Interactive ----------
 
 async function interactive(cfg: Config, session: Session): Promise<void> {
   state.cfg = cfg;
   state.session = session;
 
-  state.skills = new SkillRegistry(cfg.workspaceRoot);
-  const skills = state.skills.load();
-  if (skills.length)
-    output.write(pc.dim(`  已加载 ${skills.length} 个 skill（/skill 查看）\n`));
-
-  state.mcp = new McpClient(cfg);
-  const mcpStatuses = await state.mcp.connectAll();
-  const connected = mcpStatuses.filter((s) => s.connected).length;
-  if (connected)
-    output.write(
-      pc.dim(
-        `  已连接 ${connected}/${mcpStatuses.length} 个 MCP server（/mcp 查看）\n`,
-      ),
-    );
+  await initExtensions(cfg, true);
 
   printBanner(cfg, session);
 
@@ -789,6 +803,7 @@ program
             : "interactive";
 
         if (promptArg || mode === "print" || mode === "json") {
+          await initExtensions(cfg, false);
           if (!promptArg) {
             const chunks: string[] = [];
             for await (const c of input) chunks.push(c);

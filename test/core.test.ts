@@ -5,6 +5,7 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
+  mkdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +22,12 @@ import {
   finalizeResult,
   makeToolContext,
 } from "../src/tools/helpers.js";
+import {
+  splitShellSegments,
+  rewriteWindowsSeparators,
+} from "../src/tools/bash.js";
+import { SkillRegistry } from "../src/core/skills.js";
+import { sanitizeMcpName } from "../src/core/mcp.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
@@ -227,6 +234,74 @@ describe("Command classification (D8)", () => {
   it("respects danger-full-access", () => {
     expect(classifyCommand("rm -rf /", "danger-full-access")).toBe("allow");
   });
+
+  it("REGRESSION: composite read-only commands are auto-allowed", () => {
+    expect(classifyCommand("git status | head -20", "workspace-write")).toBe(
+      "allow",
+    );
+    expect(classifyCommand("ls; pwd", "workspace-write")).toBe("allow");
+    expect(
+      classifyCommand("git status 2>&1; echo done", "workspace-write"),
+    ).toBe("allow");
+  });
+
+  it("REGRESSION: semi-colon INSIDE quotes is not a separator", () => {
+    // `;` inside a quoted single-command arg must NOT be mistaken for a
+    // separator. `git commit` is itself SENSITIVE -> stays "ask"; the point
+    // of this test is that a quoted `;`/`|` doesn't change the verdict to
+    // "ask" for an otherwise-allowable bare compound of read-only parts.
+    // Use a plainly read-only command with a quoted `;` to prove it.
+    expect(classifyCommand('echo "a;b"; pwd', "workspace-write")).toBe("allow");
+    expect(classifyCommand('echo "x|y" | head', "workspace-write")).toBe(
+      "allow",
+    );
+    // and the semantics: git commit is sensitive regardless
+    expect(
+      classifyCommand('git commit -m "feat; fix"', "workspace-write"),
+    ).toBe("ask");
+  });
+
+  it("REGRESSION: sensitive command hidden in a pipe still asks", () => {
+    expect(classifyCommand("echo done | git push", "workspace-write")).toBe(
+      "ask",
+    );
+  });
+});
+
+describe("Bash Windows separator rewriting (REG)", () => {
+  it("rewrites top-level ; to &&", () => {
+    expect(rewriteWindowsSeparators("cd foo; git status")).toBe(
+      "cd foo && git status",
+    );
+  });
+  it("does NOT rewrite ; inside quotes", () => {
+    expect(rewriteWindowsSeparators('python -c "import sys; print(1)"')).toBe(
+      'python -c "import sys; print(1)"',
+    );
+    expect(rewriteWindowsSeparators('git commit -m "feat; fix"')).toBe(
+      'git commit -m "feat; fix"',
+    );
+  });
+  it("splitShellSegments is quote-aware", () => {
+    expect(splitShellSegments('echo "a|b"')).toEqual(['echo "a|b"']);
+    expect(splitShellSegments("echo a | head")).toEqual(["echo a", "head"]);
+    expect(splitShellSegments("a;b&&c")).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("MCP tool naming (Regular expression Bug 1)", () => {
+  it("REGRESSION: / or other illegal chars are sanitized (DeepSeek 400)", () => {
+    // OpenAI-compat function names must match ^[a-zA-Z0-9_-]+$; "/" is rejected.
+    expect(sanitizeMcpName("filesystem/read_file")).toBe(
+      "filesystem_read_file",
+    );
+    expect(sanitizeMcpName("my-server/read@1")).toBe("my-server_read_1");
+    expect(sanitizeMcpName("")).toBe("unnamed");
+    // the joined tool name must survive the regex
+    const joined = `${sanitizeMcpName("fs")}__${sanitizeMcpName("read_file")}`;
+    expect(joined).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(joined).toBe("fs__read_file");
+  });
 });
 
 describe("System prompt", () => {
@@ -303,6 +378,106 @@ describe("Compression + loop detection", () => {
     expect(await d.record("bash", "{}", "same")).toBe(false);
     expect(await d.record("bash", "{}", "same")).toBe(false);
     expect(await d.record("bash", "{}", "same")).toBe(true);
+  });
+
+  it("REGRESSION: compaction never orphans parallel tool results", () => {
+    // One assistant issues 3 PARALLEL tool_calls; 3 toolResults follow.
+    // The cut lands inside the group (only result #1 in the 60% prune window),
+    // yet ALL three results (and the assistant) must be masked together so no
+    // `role:'tool'` message survives without its assistant. deriveMessages()
+    // would otherwise emit an orphaned tool message -> API 400.
+    const s = Session.create(cfg);
+    const t = s.newTurnId();
+    s.append({
+      type: "item/user",
+      turnId: t,
+      content: "并行执行",
+    } as never);
+    s.append({
+      type: "item/assistant",
+      turnId: t,
+      content: null,
+      tool_calls: [
+        { id: "call_a", name: "bash", arguments: "{}" },
+        { id: "call_b", name: "bash", arguments: "{}" },
+        { id: "call_c", name: "bash", arguments: "{}" },
+      ],
+    } as never);
+    for (const id of ["call_a", "call_b", "call_c"]) {
+      s.append({
+        type: "item/toolResult",
+        turnId: t,
+        callId: id,
+        ok: true,
+        content: `result-${id}`,
+      } as never);
+    }
+    s.append({
+      type: "item/assistant",
+      turnId: t,
+      content: "收尾",
+    } as never);
+
+    const b4 = s.deriveMessages();
+    // Sanity: none masked yet, so projection is well-formed.
+    const toolMsgs = b4.filter((m) => m.role === "tool");
+    expect(toolMsgs).toHaveLength(3);
+
+    // Force compaction with a tiny window; it prunes the oldest 60%.
+    const tiny = { ...cfg, contextWindow: 1, compactThreshold: 0.1 };
+    const cm = new ContextManager(tiny);
+    expect(cm.shouldCompact(s)).toBe(true);
+    cm.compact(s);
+
+    const after = s.deriveMessages();
+    // Every residual `tool` role MUST have an accompanying unmasked assistant
+    // with matching tool_calls (no orphans). And none of the 3 parallel results
+    // should survive alone — either all 3 are masked or none are.
+    const roles = after.map((m) => m.role);
+    expect(roles.includes("tool")).toBe(false);
+  });
+});
+
+describe("Skills registry (REG)", () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-test-"));
+    cfg = makeCfg(dir);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("loads local .md skills with frontmatter", () => {
+    const sd = join(dir, ".harness", "skills");
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(
+      join(sd, "code-review.md"),
+      "---\nname: code-review\ndescription: 代码审查\n---\n## 步骤\n1. 读 diff\n",
+    );
+    const reg = new SkillRegistry(dir);
+    const skills = reg.load();
+    expect(skills).toHaveLength(1);
+    expect(skills[0]?.name).toBe("code-review");
+    expect(skills[0]?.content).toContain("读 diff");
+  });
+
+  it("REGRESSION: create() works in ESM (no require breaking the build)", () => {
+    const reg = new SkillRegistry(dir);
+    // file name validation
+    expect(() => reg.create("bad/name", "", "x")).toThrow();
+    const path = reg.create("my-skill", "测试", "# 内容");
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(path, "utf8")).toContain("name: my-skill");
+    // now registered
+    expect(reg.get("my-skill")?.description).toBe("测试");
+  });
+
+  it("parseFrontmatter ignores content without frontmatter (derives name from file)", () => {
+    const sd = join(dir, ".harness", "skills");
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, "plain.md"), "just content, no frontmatter");
+    const reg = new SkillRegistry(dir);
+    expect(reg.load()[0]?.name).toBe("plain");
   });
 });
 
