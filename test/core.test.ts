@@ -28,6 +28,7 @@ import {
 } from "../src/tools/bash.js";
 import { SkillRegistry } from "../src/core/skills.js";
 import { sanitizeMcpName } from "../src/core/mcp.js";
+import { withFileLock, overlap } from "../src/core/pathlock.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
@@ -301,6 +302,84 @@ describe("MCP tool naming (Regular expression Bug 1)", () => {
     const joined = `${sanitizeMcpName("fs")}__${sanitizeMcpName("read_file")}`;
     expect(joined).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
     expect(joined).toBe("fs__read_file");
+  });
+});
+
+describe("pathlock: path-scoped mutation queue (P3)", () => {
+  function delay(ms: number) {
+    return new Promise<void>((r) => setTimeout(r, ms));
+  }
+
+  it("overlap: same path / ancestor-directory conflicts", () => {
+    expect(
+      overlap(
+        { path: "C:/a/b.ts", isDir: false },
+        { path: "C:/a/b.ts", isDir: false },
+      ),
+    ).toBe(true);
+    // dir scope covers descendants
+    expect(
+      overlap(
+        { path: "C:/a", isDir: true },
+        { path: "C:/a/b.ts", isDir: false },
+      ),
+    ).toBe(true);
+    expect(
+      overlap(
+        { path: "C:/a/b.ts", isDir: false },
+        { path: "C:/a", isDir: true },
+      ),
+    ).toBe(true);
+    // sibling files under same dir are NOT overlapping (both non-dir)
+    expect(
+      overlap(
+        { path: "C:/a/x.ts", isDir: false },
+        { path: "C:/a/y.ts", isDir: false },
+      ),
+    ).toBe(false);
+  });
+
+  it("two exclusive writes to the same file never run concurrently", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const task = async (label: string, delayMs: number) =>
+      withFileLock("C:/tmp/same.ts", false, "write", async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await delay(delayMs);
+        active--;
+      });
+    await Promise.all([task("a", 30), task("b", 30), task("c", 30)]);
+    expect(maxActive).toBe(1); // fully serialized
+  });
+
+  it("concurrent READS are allowed together (shared lock)", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const task = async (delayMs: number) =>
+      withFileLock("C:/tmp/r.ts", false, "read", async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await delay(delayMs);
+        active--;
+      });
+    await Promise.all([task(30), task(30), task(30)]);
+    expect(maxActive).toBeGreaterThan(1); // parallel reads
+  });
+
+  it("a write blocks overlapping reads until it finishes", async () => {
+    const order: string[] = [];
+    const write = withFileLock("C:/tmp/x", false, "write", async () => {
+      order.push("write-start");
+      await delay(40);
+      order.push("write-end");
+    });
+    await delay(5);
+    const read = withFileLock("C:/tmp/x", false, "read", async () => {
+      order.push("read");
+    });
+    await Promise.all([write, read]);
+    expect(order).toEqual(["write-start", "write-end", "read"]);
   });
 });
 

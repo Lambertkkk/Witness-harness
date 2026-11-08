@@ -19,6 +19,7 @@ import {
   ensureParentDir,
   describeStat,
 } from "./helpers.js";
+import { withFileLock } from "../core/pathlock.js";
 
 const readFileSchema = z.object({
   path: z.string().describe("文件路径（绝对或相对工作区）"),
@@ -117,15 +118,17 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(readFileSchema),
     parallel: true,
     category: "read",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = readFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
-      const all = readFileSync(file, "utf8").split(/\r?\n/);
-      const offset = (a.offset ?? 1) - 1;
-      const limit = a.limit ?? 2000;
-      const slice = all.slice(offset, offset + limit);
-      const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
-      return finalizeResult(header + slice.join("\n"), cfg, false, "read");
+      return withFileLock(file, false, "read", () => {
+        const all = readFileSync(file, "utf8").split(/\r?\n/);
+        const offset = (a.offset ?? 1) - 1;
+        const limit = a.limit ?? 2000;
+        const slice = all.slice(offset, offset + limit);
+        const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
+        return finalizeResult(header + slice.join("\n"), cfg, false, "read");
+      });
     },
   };
 
@@ -138,15 +141,17 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(writeFileSchema),
     parallel: false,
     category: "write",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = writeFileSchema.parse(args);
       const file = ctx.resolvePath(a.path);
-      ensureParentDir(file);
-      writeFileSync(file, a.content, "utf8");
-      return {
-        content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
-        details: { path: file },
-      };
+      return withFileLock(file, false, "write", () => {
+        ensureParentDir(file);
+        writeFileSync(file, a.content, "utf8");
+        return {
+          content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
+          details: { path: file },
+        };
+      });
     },
   };
 
@@ -159,30 +164,35 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(editFileSchema),
     parallel: false,
     category: "write",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = editFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
-      const text = readFileSync(file, "utf8");
-      let count = 0;
-      let idx = 0;
-      while ((idx = text.indexOf(a.old_string, idx)) !== -1) {
-        count++;
-        idx += a.old_string.length;
-      }
-      if (count === 0) {
+      return withFileLock(file, false, "write", () => {
+        const text = readFileSync(file, "utf8");
+        let count = 0;
+        let idx = 0;
+        while ((idx = text.indexOf(a.old_string, idx)) !== -1) {
+          count++;
+          idx += a.old_string.length;
+        }
+        if (count === 0) {
+          return {
+            content: `编辑失败：在 ${toRel(file, cfg)} 中找不到 old_string。请重新 read_file 确认原文（注意缩进与换行）。`,
+            isError: true,
+          };
+        }
+        if (count > 1) {
+          return {
+            content: `编辑失败：old_string 在 ${toRel(file, cfg)} 中出现 ${count} 次，不唯一。请提供更长的上下文使其唯一，或分多次替换。`,
+            isError: true,
+          };
+        }
+        writeFileSync(file, text.replace(a.old_string, a.new_string), "utf8");
         return {
-          content: `编辑失败：在 ${toRel(file, cfg)} 中找不到 old_string。请重新 read_file 确认原文（注意缩进与换行）。`,
-          isError: true,
+          content: `已修改 ${toRel(file, cfg)}`,
+          details: { path: file },
         };
-      }
-      if (count > 1) {
-        return {
-          content: `编辑失败：old_string 在 ${toRel(file, cfg)} 中出现 ${count} 次，不唯一。请提供更长的上下文使其唯一，或分多次替换。`,
-          isError: true,
-        };
-      }
-      writeFileSync(file, text.replace(a.old_string, a.new_string), "utf8");
-      return { content: `已修改 ${toRel(file, cfg)}`, details: { path: file } };
+      });
     },
   };
 
@@ -195,23 +205,25 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(globSchema),
     parallel: true,
     category: "read",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = globSchema.parse(args);
       const root = ctx.resolvePath(a.path ?? cfg.cwd);
-      const re = globToRegex(a.pattern);
-      const matches = walk(root, cfg)
-        .filter((p) => re.test(toRel(p, cfg).split(sep).join("/")))
-        .map((p) => ({ p, m: statSync(p).mtimeMs }))
-        .sort((x, y) => y.m - x.m)
-        .map((x) => x.p);
-      const capped = capResults(matches, cfg, "glob");
-      const lines = capped.items.map((p) => toRel(p, cfg));
-      const tail = capped.truncated
-        ? `\n… 已截断，共 ${capped.total} 个匹配（上限 ${cfg.searchMaxResults}）。请缩小 pattern。`
-        : "";
-      return {
-        content: lines.length ? lines.join("\n") + tail : "（无匹配文件）",
-      };
+      return withFileLock(root, true, "read", () => {
+        const re = globToRegex(a.pattern);
+        const matches = walk(root, cfg)
+          .filter((p) => re.test(toRel(p, cfg).split(sep).join("/")))
+          .map((p) => ({ p, m: statSync(p).mtimeMs }))
+          .sort((x, y) => y.m - x.m)
+          .map((x) => x.p);
+        const capped = capResults(matches, cfg, "glob");
+        const lines = capped.items.map((p) => toRel(p, cfg));
+        const tail = capped.truncated
+          ? `\n… 已截断，共 ${capped.total} 个匹配（上限 ${cfg.searchMaxResults}）。请缩小 pattern。`
+          : "";
+        return {
+          content: lines.length ? lines.join("\n") + tail : "（无匹配文件）",
+        };
+      });
     },
   };
 
@@ -224,48 +236,50 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(grepSchema),
     parallel: true,
     category: "read",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = grepSchema.parse(args);
       const root = ctx.resolvePath(a.path ?? cfg.cwd);
-      let re: RegExp;
-      try {
-        re = new RegExp(a.pattern);
-      } catch (e) {
-        return {
-          content: `无效的正则：${(e as Error).message}`,
-          isError: true,
-        };
-      }
-      const hits: string[] = [];
-      for (const file of walk(root, cfg)) {
-        if (
-          a.include &&
-          !globToRegex(a.include).test(file.split(sep).pop() ?? "")
-        )
-          continue;
-        let lines: string[];
+      return withFileLock(root, true, "read", () => {
+        let re: RegExp;
         try {
-          lines = readFileSync(file, "utf8").split(/\r?\n/);
-        } catch {
-          continue;
+          re = new RegExp(a.pattern);
+        } catch (e) {
+          return {
+            content: `无效的正则：${(e as Error).message}`,
+            isError: true,
+          };
         }
-        for (let i = 0; i < lines.length; i++) {
-          if (re.test(lines[i]!)) {
-            hits.push(
-              `${toRel(file, cfg)}:${i + 1}:${lines[i]!.slice(0, 300)}`,
-            );
-            if (hits.length >= cfg.searchMaxResults + 1) break;
+        const hits: string[] = [];
+        for (const file of walk(root, cfg)) {
+          if (
+            a.include &&
+            !globToRegex(a.include).test(file.split(sep).pop() ?? "")
+          )
+            continue;
+          let lines: string[];
+          try {
+            lines = readFileSync(file, "utf8").split(/\r?\n/);
+          } catch {
+            continue;
           }
+          for (let i = 0; i < lines.length; i++) {
+            if (re.test(lines[i]!)) {
+              hits.push(
+                `${toRel(file, cfg)}:${i + 1}:${lines[i]!.slice(0, 300)}`,
+              );
+              if (hits.length >= cfg.searchMaxResults + 1) break;
+            }
+          }
+          if (hits.length >= cfg.searchMaxResults + 1) break;
         }
-        if (hits.length >= cfg.searchMaxResults + 1) break;
-      }
-      const capped = capResults(hits, cfg, "grep");
-      const tail = capped.truncated
-        ? `\n… 已截断，超过 ${cfg.searchMaxResults} 条。请缩小范围。`
-        : "";
-      return {
-        content: hits.length ? capped.items.join("\n") + tail : "（无匹配）",
-      };
+        const capped = capResults(hits, cfg, "grep");
+        const tail = capped.truncated
+          ? `\n… 已截断，超过 ${cfg.searchMaxResults} 条。请缩小范围。`
+          : "";
+        return {
+          content: hits.length ? capped.items.join("\n") + tail : "（无匹配）",
+        };
+      });
     },
   };
 
@@ -277,24 +291,26 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     parameters: toJSONSchema(listDirSchema),
     parallel: true,
     category: "read",
-    execute(args: unknown, ctx: ToolContext): ToolResult {
+    execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = listDirSchema.parse(args);
       const dir = ctx.resolvePath(a.path ?? cfg.cwd);
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch (e) {
-        return {
-          content: `无法列目录：${(e as Error).message}`,
-          isError: true,
-        };
-      }
-      const lines = entries.map((e) => {
-        const full = join(dir, e.name);
-        const kind = e.isDirectory() ? "目录" : `${statSync(full).size} B`;
-        return `${e.isDirectory() ? "▸" : " "} ${e.name}  (${kind})`;
+      return withFileLock(dir, true, "read", () => {
+        let entries;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch (e) {
+          return {
+            content: `无法列目录：${(e as Error).message}`,
+            isError: true,
+          };
+        }
+        const lines = entries.map((e) => {
+          const full = join(dir, e.name);
+          const kind = e.isDirectory() ? "目录" : `${statSync(full).size} B`;
+          return `${e.isDirectory() ? "▸" : " "} ${e.name}  (${kind})`;
+        });
+        return { content: lines.length ? lines.join("\n") : "（空目录）" };
       });
-      return { content: lines.length ? lines.join("\n") : "（空目录）" };
     },
   };
 
