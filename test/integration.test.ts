@@ -68,7 +68,8 @@ let scenario:
   | "long_run"
   | "identical_loop"
   | "truncated"
-  | "with_usage" = "simple";
+  | "with_usage"
+  | "steer" = "simple";
 let longRunSteps = 0;
 let port = 0;
 let server: Server;
@@ -171,6 +172,27 @@ function respond(res: ServerResponse, body: CapturedRequest): void {
           "list_dir",
           JSON.stringify({ path: `step_${longRunSteps}` }),
         ),
+      );
+      res.write(chunk({}, "tool_calls"));
+    }
+  } else if (scenario === "steer") {
+    // Model requests a tool on step 1. A steering message is injected mid-run.
+    // On the following request, history must contain BOTH the tool result AND
+    // the steered user message (proving live next-step injection works). The
+    // steered user msg is appended after the tool results, so detect it by
+    // content rather than by last-role.
+    const hasSteer = (body.messages ?? []).some(
+      (m) =>
+        m.role === "user" &&
+        typeof m.content === "string" &&
+        m.content.includes("read_file"),
+    );
+    if (hasSteer) {
+      res.write(chunk({ content: "已按矫正继续。" }));
+      res.write(chunk({}, "stop"));
+    } else {
+      res.write(
+        toolCallChunk("call_s1", "list_dir", JSON.stringify({ path: "." })),
       );
       res.write(chunk({}, "tool_calls"));
     }
@@ -458,6 +480,37 @@ describe("E2E against mock DeepSeek SSE", () => {
     expect(u.inputTokens).toBe(30);
     expect(u.outputTokens).toBe(10);
     expect(u.totalTokens).toBe(40);
+  });
+
+  it("REGRESSION: steering injected mid-run appears in the very next request (P2)", async () => {
+    scenario = "steer";
+    const s = Session.create(cfg);
+    // Drain requests so per-test baselines are clean.
+    requests = [];
+    const loop = new AgentLoop(cfg, s);
+    const steer = ["改用 read_file 读那个文件，不要列目录。"];
+    const result = await loop.run({
+      prompt: "看看当前目录",
+      signal: new AbortController().signal,
+      askApproval: async () => "accept",
+      onEvent: () => {},
+      // This steering function returns the message the second time it's called —
+      // i.e. right after the first tool batch finishes, before the next model
+      // request is built.
+      steering: () => steer.shift(),
+    });
+    expect(result.reason).toBe("completed");
+    expect(requests.length).toBe(2); // step1(tool) + step2(final)
+    const second = requests[1];
+    const roles = (second.messages as { role: string }[]).map(
+      (m: { role: string }) => m.role,
+    );
+    // History fed to request #2 includes a tool result AND the steered text.
+    expect(roles).toContain("tool");
+    const steeredUser = (
+      second.messages as { role: string; content: string }[]
+    ).find((m) => m.role === "user" && m.content.includes("read_file"));
+    expect(steeredUser).toBeDefined();
   });
 
   it("loop detector stops a run of identical tool calls (fail-safe)", async () => {

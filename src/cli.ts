@@ -112,6 +112,15 @@ class InteractiveState {
   skills: SkillRegistry | null = null;
   mcp: McpClient | null = null;
   activeSkills: Set<string> = new Set();
+  /** P2 live steering: free-text typed while a run is active. */
+  private steerQueue: string[] = [];
+  pushSteer(text: string): void {
+    this.steerQueue.push(text);
+  }
+  /** Drained by the agent loop at step boundaries (next-step injection). */
+  popSteer(): string | undefined {
+    return this.steerQueue.shift();
+  }
   signature(name: string, reason: string): string {
     return `${name}\0${reason}`;
   }
@@ -381,6 +390,9 @@ async function runOnce(
       prompt,
       signal: controller.signal,
       askApproval: mode === "interactive" ? askInteractive : askJson,
+      // P2 live steering: expose the interactive state's steering queue so the
+      // loop can drain it at step boundaries mid-run.
+      steering: mode === "interactive" ? () => state.popSteer() : undefined,
       onEvent: sink,
       onTodos: (t) => renderer?.onTodos(t),
     });
@@ -724,6 +736,16 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
     if (text.startsWith("/")) {
       output.write(pc.yellow(`  未知命令 ${text}（/help 查看）\n`));
+      rl.prompt();
+      return;
+    }
+
+    if (state.running) {
+      // P2 live steering: a run is active. Free-text lines are steers (injected
+      // at the next step boundary), not slash commands that fight the loop.
+      // We still honor the interrupter to avoid deadlock.
+      state.pushSteer(text);
+      output.write(pc.dim(`  ⚠ 已注入矫正：${truncate(text, 60)}\n`));
       rl.prompt();
       return;
     }

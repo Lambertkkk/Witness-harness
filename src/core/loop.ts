@@ -141,6 +141,8 @@ export class AgentLoop {
         if (finalReason !== "completed") break;
 
         // Steering (next-step) wins over follow-up (next-turn).
+        // runTurn may already have returned "steer" by draining the buffer at a
+        // step boundary; that is equivalent to what we detect here.
         const steered = input.steering?.();
         prompt = steered ?? input.followUp?.();
         if (prompt)
@@ -298,6 +300,26 @@ export class AgentLoop {
       if (signal.aborted) return "aborted";
       if (batch.some((r) => r.loopDetected)) {
         return "budget"; // run() will write turn/end
+      }
+
+      // Live steering: before the next model request in the SAME turn, drain the
+      // steering buffer for a next-step correction. This is what lets the user
+      // type mid-run and have it injected immediately (P2), instead of only after
+      // the whole turn completes.
+      const live = this.currentInput?.steering?.();
+      if (live) {
+        this.session.append({
+          type: "inbox/splice",
+          target: "next-step",
+          content: live,
+        } as Omit<Event, "seq"> as Event);
+        // Push the correction into the model-facing history so the next request
+        // in this turn sees it.
+        this.session.append({
+          type: "item/user",
+          turnId,
+          content: live,
+        } as Omit<Event, "seq"> as Event);
       }
       // else: loop continues -> next model request with tool results in history
     }
