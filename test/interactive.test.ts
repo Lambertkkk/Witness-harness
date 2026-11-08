@@ -194,6 +194,7 @@ function runInteractive(
       LONGCAT_BASE_URL: base,
       // Isolate from any real user-level memory unless a test overrides it.
       HARNESS_HOME: join(cwd, ".no-global-memory"),
+      HARNESS_CWD: cwd,
       ...envOverrides,
     },
   });
@@ -229,6 +230,7 @@ function runInteractivePaced(
         LONGCAT_BASE_URL: base,
         // Isolate from any real user-level memory unless a test overrides it.
         HARNESS_HOME: join(cwd, ".no-global-memory"),
+        HARNESS_CWD: cwd,
         ...envOverrides,
       },
     });

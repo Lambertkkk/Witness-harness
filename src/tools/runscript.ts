@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
 import type {
@@ -96,6 +96,19 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       if (a.args?.trim()) progArgs.push(...a.args.trim().split(/\s+/));
 
       return new Promise((resolve) => {
+        // PTC scripts are ephemeral: remove the temp file on EVERY exit path
+        // (success / error / timeout / spawn failure) so .harness/scripts never
+        // accumulates stale code. Best-effort, never affects the result.
+        let removed = false;
+        const cleanup = (): void => {
+          if (removed) return;
+          removed = true;
+          try {
+            if (existsSync(file)) unlinkSync(file);
+          } catch {
+            /* best-effort */
+          }
+        };
         let child = spawn(prog, progArgs, {
           cwd,
           timeout,
@@ -128,6 +141,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             }
             settled = true;
             if (timer) clearTimeout(timer);
+            cleanup();
             const out = `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`;
             resolve(finalizeResult(out, cfg, true, "run_script"));
           });
@@ -135,6 +149,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             if (settled) return;
             settled = true;
             if (timer) clearTimeout(timer);
+            cleanup();
             const out = [
               `$ run_script(${a.language})`,
               stdout && `\n--- stdout ---\n${stdout}`,
@@ -159,6 +174,9 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           if (isWin && child.pid) {
             spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
           } else child.kill("SIGTERM");
+          // Fallback: if `close` never fires after a forced kill, don't leak
+          // the temp script forever.
+          setTimeout(cleanup, 1000).unref();
         }, timeout);
 
         wire(child, pyFallback !== null);

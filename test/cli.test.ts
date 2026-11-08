@@ -105,6 +105,9 @@ function runCli(
       HARNESS_API_KEY: "sk-mock",
       HARNESS_BASE_URL: BASE,
       HARNESS_MODEL: "deepseek-flash",
+      // Pin the working dir to the temp fixture: HARNESS_CWD has the highest
+      // priority, so the developer's HARNESS_DEFAULT_CWD never leaks in.
+      HARNESS_CWD: cwd,
       HARNESS_SESSIONS_DIR: join(cwd, ".harness", "sessions"),
       HARNESS_FOLD_REASONING: "off",
       NO_COLOR: "1",

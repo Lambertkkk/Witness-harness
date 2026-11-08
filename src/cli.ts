@@ -34,7 +34,7 @@ import {
   globalInstructionsFile,
 } from "./core/prompt.js";
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 
 type Mode = "interactive" | "json" | "print";
 
@@ -948,6 +948,7 @@ program
   .option("-s, --sessions", "列出历史会话")
   .option("--mode <mode>", "权限模式")
   .option("--provider <name>", "模型供应商：longcat（默认）| deepseek")
+  .option("--cwd <path>", "本次工作目录（覆盖默认 workplace）")
   .option("--no-thinking", "关闭 thinking 模式")
   .option("--effort <level>", "reasoning effort：low | high | max")
   .action(
@@ -960,14 +961,15 @@ program
         sessions?: boolean;
         mode?: string;
         provider?: string;
+        cwd?: string;
         thinking?: boolean;
         effort?: string;
       },
     ) => {
       try {
         const overrides: Partial<Config> = {};
-        if (opts.mode)
-          overrides.permissionMode = opts.mode as Config["permissionMode"];
+        if (opts.cwd) overrides.cwd = resolve(opts.cwd);
+        overrides.permissionMode = opts.mode as Config["permissionMode"];
         if (opts.provider)
           overrides.provider =
             opts.provider === "deepseek" ? "deepseek" : "longcat";

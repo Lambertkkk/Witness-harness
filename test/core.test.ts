@@ -6,9 +6,10 @@ import {
   readFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Config } from "../src/core/types.js";
 import { loadConfig } from "../src/core/config.js";
 import { Session } from "../src/core/session.js";
@@ -793,6 +794,77 @@ describe("Provider switching (ADR 0004)", () => {
   });
 });
 
+describe("Default working directory (ADR 0010 follow-up)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-cwd-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const withEnv = (
+    vals: Record<string, string | undefined>,
+    fn: () => void,
+  ) => {
+    const prev: Record<string, string | undefined> = {};
+    for (const k of Object.keys(vals)) {
+      prev[k] = process.env[k];
+      if (vals[k] === undefined) delete process.env[k];
+      else process.env[k] = vals[k];
+    }
+    try {
+      fn();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
+  it("HARNESS_DEFAULT_CWD wins over process.cwd()", () => {
+    withEnv({ HARNESS_CWD: undefined, HARNESS_DEFAULT_CWD: dir }, () => {
+      const cfg = loadConfig({});
+      expect(cfg.cwd).toBe(resolve(dir));
+      expect(cfg.workspaceRoot).toBe(resolve(dir));
+    });
+  });
+
+  it("HARNESS_CWD overrides HARNESS_DEFAULT_CWD (test isolation)", () => {
+    const other = join(dir, "other");
+    mkdirSync(other, { recursive: true });
+    withEnv({ HARNESS_CWD: other, HARNESS_DEFAULT_CWD: dir }, () => {
+      const cfg = loadConfig({});
+      expect(cfg.cwd).toBe(resolve(other));
+    });
+  });
+
+  it("--cwd override (overrides.cwd) beats every env var", () => {
+    const explicit = join(dir, "explicit");
+    mkdirSync(explicit, { recursive: true });
+    withEnv({ HARNESS_CWD: dir, HARNESS_DEFAULT_CWD: dir }, () => {
+      const cfg = loadConfig({ cwd: explicit });
+      expect(cfg.cwd).toBe(resolve(explicit));
+    });
+  });
+
+  it("HARNESS_WORKSPACE can decouple workspaceRoot from cwd", () => {
+    const ws = join(dir, "ws");
+    mkdirSync(ws, { recursive: true });
+    withEnv(
+      {
+        HARNESS_CWD: dir,
+        HARNESS_DEFAULT_CWD: undefined,
+        HARNESS_WORKSPACE: ws,
+      },
+      () => {
+        const cfg = loadConfig({});
+        expect(cfg.cwd).toBe(resolve(dir));
+        expect(cfg.workspaceRoot).toBe(resolve(ws));
+      },
+    );
+  });
+});
+
 describe("Tool execution smoke (no API key needed)", () => {
   let dir: string;
   let cfg: Config;
@@ -900,6 +972,27 @@ describe("Tool execution smoke (no API key needed)", () => {
     );
     expect(r.isError).toBeFalsy();
     expect(r.content).toContain("--dry-run,src/a.ts");
+  });
+
+  it("REGRESSION: run_script cleans up its temp script (no stale files)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const scriptsDir = join(dir, ".harness", "scripts");
+    mkdirSync(scriptsDir, { recursive: true });
+    // A stale file from before cleanup existed — simulate leftovers.
+    writeFileSync(join(scriptsDir, "stale.cjs"), "// stale");
+    const r = await byName["run_script"]!.execute(
+      { language: "js", code: `console.log('ok')` },
+      ctx,
+    );
+    expect(r.isError).toBeFalsy();
+    // The script for THIS run must not survive.
+    const left = readdirSync(scriptsDir).filter((f) => f !== "stale.cjs");
+    expect(left).toEqual([]);
   });
 
   it("REGRESSION: read_file refuses binary files (no NUL bytes into context)", async () => {

@@ -94,16 +94,28 @@ function envAny(...names: (string | undefined)[]): string | undefined {
  * traceable to an ADR or to an env var the user can override.
  */
 export function loadConfig(overrides: Partial<Config> = {}): Config {
-  // Load the harness's own .env FIRST (works from any cwd), then the project's
-  // .env for per-project overrides. dotenv never overwrites existing env vars,
-  // so real environment variables still win over both files.
+  // Load the harness's own .env FIRST (works from any cwd); it carries the
+  // default workplace (HARNESS_DEFAULT_CWD) plus API keys. dotenv never
+  // overwrites real environment variables, so the shell still wins.
   loadDotenv({ path: join(HARNESS_ROOT, ".env"), quiet: true });
-  loadDotenv({ path: join(process.cwd(), ".env"), quiet: true });
 
-  const cwd = overrides.cwd ?? process.cwd();
+  // Default working directory (ADR 0010 follow-up). Resolution order:
+  //   --cwd / overrides.cwd  >  HARNESS_CWD  >  HARNESS_DEFAULT_CWD (.env)
+  //   >  process.cwd()  (final fallback for a fresh checkout without .env)
+  // HARNESS_CWD exists so CLI subprocess tests can pin an isolated temp dir
+  // without touching the user's real default workplace.
+  const cwd = resolve(
+    overrides.cwd ??
+      envAny("HARNESS_CWD", "HARNESS_DEFAULT_CWD") ??
+      process.cwd(),
+  );
   const workspaceRoot = resolve(
     overrides.workspaceRoot ?? process.env.HARNESS_WORKSPACE ?? cwd,
   );
+
+  // Per-workplace overrides: read .env from the RESOLVED working directory,
+  // not from wherever the process happened to be launched.
+  loadDotenv({ path: join(cwd, ".env"), quiet: true });
 
   const provider =
     overrides.provider ?? parseProvider(process.env.HARNESS_PROVIDER);
