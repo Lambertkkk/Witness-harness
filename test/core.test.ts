@@ -404,7 +404,7 @@ describe("System prompt", () => {
     expect(p.indexOf("简洁干练")).toBeLessThan(p.indexOf("工作目录："));
   });
 
-  it("exposes exactly 10 tools for DeepSeek, 8 for LongCat (default)", () => {
+  it("exposes exactly 11 tools for DeepSeek, 9 for LongCat (default)", () => {
     expect(
       buildTools({ ...cfg, provider: "deepseek", supportsWebTools: true }).map(
         (t) => t.name,
@@ -417,11 +417,12 @@ describe("System prompt", () => {
       "grep",
       "list_dir",
       "bash",
+      "run_script",
       "todo_write",
       "web_search",
       "web_fetch",
     ]);
-    expect(buildTools(cfg)).toHaveLength(8); // D27: LongCat is the default
+    expect(buildTools(cfg)).toHaveLength(9); // D27: LongCat is the default
   });
 });
 
@@ -629,7 +630,7 @@ describe("Provider switching (ADR 0004)", () => {
     expect(cfg.contextWindow).toBe(1_000_000);
     expect(cfg.supportsReasoningEffort).toBe(true);
     expect(cfg.supportsWebTools).toBe(true);
-    expect(buildTools(cfg)).toHaveLength(10);
+    expect(buildTools(cfg)).toHaveLength(11);
   });
 
   it("longcat: 8 tools (no web), reasoning_effort unsupported, LongCat defaults", () => {
@@ -646,7 +647,8 @@ describe("Provider switching (ADR 0004)", () => {
     expect(cfg.supportsReasoningEffort).toBe(false);
     expect(cfg.supportsWebTools).toBe(false);
     const names = buildTools(cfg).map((t) => t.name);
-    expect(names).toHaveLength(8);
+    expect(names).toHaveLength(9);
+    expect(names).toContain("run_script");
     expect(names).not.toContain("web_search");
     expect(names).not.toContain("web_fetch");
   });
@@ -735,5 +737,43 @@ describe("Tool execution smoke (no API key needed)", () => {
     );
     expect(r.isError).toBe(true);
     expect(r.content).toContain("不唯一");
+  });
+
+  it("run_script executes a Node one-liner (P1 PTC)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const r = await byName["run_script"]!.execute(
+      {
+        language: "js",
+        code: `const fs=require('node:fs');fs.writeFileSync('out.js','console.log(123)');console.log('WROTE')`,
+      },
+      ctx,
+    );
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain("WROTE");
+    // written inside the workspace cwd
+    expect(existsSync(join(dir, "out.js"))).toBe(true);
+  });
+
+  it("run_script with dangerous ops goes through approval (P1 PTC)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    let asked = false;
+    const ctx = makeToolContext(cfg, new AbortController().signal, async () => {
+      asked = true;
+      return true; // approve
+    });
+    const r = await byName["run_script"]!.execute(
+      {
+        language: "js",
+        code: `require('child_process').execSync('whoami');console.log('ok')`,
+      },
+      ctx,
+    );
+    expect(asked).toBe(true); // dangerous op triggered approval
+    expect(r.content).toContain("ok");
   });
 });

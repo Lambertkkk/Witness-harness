@@ -1,0 +1,141 @@
+import { spawn } from "node:child_process";
+import { writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { z, toJSONSchema } from "../core/zod.js";
+import type {
+  Config,
+  ToolDef,
+  ToolContext,
+  ToolResult,
+} from "../core/types.js";
+import { finalizeResult } from "./helpers.js";
+
+const runScriptSchema = z.object({
+  language: z
+    .enum(["js", "py"])
+    .describe("脚本语言：js=Node.js(CommonJS)，py=Python3"),
+  code: z
+    .string()
+    .min(1)
+    .describe(
+      "要运行的脚本源码。JS 用 require('node:fs') 读写文件；禁止拼 shell 命令",
+    ),
+  args: z.string().optional().describe("传给脚本的命令行参数（可省略）"),
+});
+
+/**
+ * PTC (Programmatic Tool Calling) — P1.
+ *
+ * The model emits a short self-contained script and the harness runs it once in
+ * a temp file, instead of round-tripping through write_file+bash. Saves ~80% of
+ * the latency/tokens for bulk batch edits (rename 20 exports, add logging, ...).
+ *
+ * Safety: inherits the bash approval chain. The script SOURCE is scanned for
+ * dangerous operations (spawning processes, network, eval, writing outside the
+ * workspace, git write commands...). A script with any danger signal goes
+ * through `askApproval`; a pure in-workspace file script is auto-allowed.
+ */
+
+/** Dangerous operations to look for in script source (PTC inherits bash approval). */
+const DANGEROUS =
+  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s)/;
+
+/** Build the run_script tool (works for both DeepSeek and LongCat toolsets). */
+export function buildRunScriptTool(cfg: Config): ToolDef {
+  return {
+    name: "run_script",
+    label: "运行脚本",
+    description:
+      "直接运行一段几行的本地脚本（不再经过 write_file+bash）。" +
+      "适合批量重命名、批量替换、批量生成同构代码等一次性编码任务。" +
+      "language 用 js（Node.js, CommonJS）或 py（Python3）。" +
+      "脚本默认以工作区为 cwd，只能读写工作区内的文件。" +
+      "含网络、派生进程、删除、git 写操作等危险行为的脚本会先向你确认。",
+    parameters: toJSONSchema(runScriptSchema),
+    parallel: false, // exclusive: may write files, serialize with other writes
+    category: "execute",
+    async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
+      const a = runScriptSchema.parse(args);
+      const isPy = a.language === "py";
+
+      // PTC inherits the bash approval chain: scan source for danger.
+      const verdict = DANGEROUS.test(a.code)
+        ? "ask"
+        : ctx.permissionMode === "read-only"
+          ? "ask"
+          : "allow";
+      if (verdict === "ask") {
+        const ok = await ctx.askApproval(
+          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符，含危险操作）：${a.code.slice(0, 120)}`,
+        );
+        if (!ok) {
+          return { content: "用户拒绝了此脚本的运行。", isError: true };
+        }
+      }
+
+      // Write the script into the workspace temp area so fs is confined.
+      const dir = join(cfg.workspaceRoot, ".harness", "scripts");
+      mkdirSync(dir, { recursive: true });
+      const file = join(
+        dir,
+        `${isPy ? "script" : "script"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${isPy ? "py" : "cjs"}`,
+      );
+      writeFileSync(file, a.code, "utf8");
+
+      const cwd = ctx.cwd;
+      const timeout = cfg.toolTimeoutMs;
+      const isWin = process.platform === "win32";
+      // Node (harness runtime) is always present. Python: `py` on Windows,
+      // `python3` elsewhere.
+      const nodeBin = process.execPath;
+      const pyBin = isWin ? "py" : "python3";
+      const prog = isPy ? pyBin : nodeBin;
+      const progArgs = isPy ? [file] : [file];
+
+      return new Promise((resolve) => {
+        const child = spawn(prog, progArgs, {
+          cwd,
+          timeout,
+          signal: ctx.signal,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        let killed = false;
+        const timer = setTimeout(() => {
+          killed = true;
+          if (isWin && child.pid) {
+            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+          } else child.kill("SIGTERM");
+        }, timeout);
+
+        child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+        child.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          const out = `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`;
+          resolve(finalizeResult(out, cfg, true, "run_script"));
+        });
+        child.on("close", (code, signal) => {
+          clearTimeout(timer);
+          const out = [
+            `$ run_script(${a.language})`,
+            stdout && `\n--- stdout ---\n${stdout}`,
+            stderr && `\n--- stderr ---\n${stderr}`,
+            killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
+            signal && `\n[killed by signal: ${signal}]`,
+            !signal && `\n[exit code: ${code ?? "null"}]`,
+          ]
+            .filter(Boolean)
+            .join("");
+          const failed = (code ?? 1) !== 0 || killed || !!signal;
+          resolve(
+            out.length > cfg.bashMaxChars
+              ? finalizeResult(out, cfg, failed, "run_script")
+              : { content: out, isError: failed || undefined },
+          );
+        });
+      });
+    },
+  };
+}

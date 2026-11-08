@@ -1,6 +1,7 @@
 import type { Config, ToolDef, StreamEvent } from "../core/types.js";
 import { buildFilesystemTools } from "./filesystem.js";
 import { buildBashTool } from "./bash.js";
+import { buildRunScriptTool } from "./runscript.js";
 import { buildTodoTool } from "./todo.js";
 import { buildWebTools } from "./web.js";
 
@@ -9,7 +10,7 @@ export type ToolBuildOptions = {
 };
 
 /** Hardcoded tools (ADR 0002 / D9). No registry, no plugins.
- * LongCat has no Search/Fetch endpoints, so its toolset is 8 (ADR 0004 / D15). */
+ * LongCat has no Search/Fetch endpoints. */
 export function buildTools(
   cfg: Config,
   opts: ToolBuildOptions = {},
@@ -17,8 +18,9 @@ export function buildTools(
   return [
     ...buildFilesystemTools(cfg), // 1-6
     buildBashTool(cfg), // 7
-    buildTodoTool(opts.onTodos), // 8
-    ...(cfg.supportsWebTools ? buildWebTools(cfg) : []), // 9-10, DeepSeek only
+    buildRunScriptTool(cfg), // P1 PTC
+    buildTodoTool(opts.onTodos),
+    ...(cfg.supportsWebTools ? buildWebTools(cfg) : []), // DeepSeek only
   ];
 }
 
