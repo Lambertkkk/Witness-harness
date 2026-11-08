@@ -269,6 +269,38 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(r.stdout).toContain("/model");
   });
 
+  it("REGRESSION: banner never overflows a narrow terminal (ADR 0007)", () => {
+    // COLUMNS is honored when stdout is not a TTY (pipes/CI) so the layout can
+    // be verified deterministically. Every framed row must fit the width.
+    const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const dw = (s: string): number => {
+      let w = 0;
+      for (const ch of strip(s)) {
+        const c = ch.codePointAt(0) ?? 0;
+        if (c < 32) continue;
+        const wide =
+          (c >= 0x1100 && c <= 0x115f) ||
+          (c >= 0x2e80 && c <= 0xa4cf) ||
+          (c >= 0xff00 && c <= 0xff60) ||
+          (c >= 0x1f300 && c <= 0x1faff);
+        w += wide ? 2 : 1;
+      }
+      return w;
+    };
+    for (const cols of [50, 100]) {
+      const r = runInteractive("/exit\n", dir, BASE, {
+        COLUMNS: String(cols),
+      });
+      const framed = r.stdout.split("\n").filter((l) => /[╭╰│]/.test(l));
+      expect(framed.length, `no banner at COLUMNS=${cols}`).toBeGreaterThan(0);
+      const widths = framed.map(dw);
+      // All rows of the box share one width...
+      expect(new Set(widths).size, `ragged box at ${cols}`).toBe(1);
+      // ...and that width fits inside the terminal.
+      expect(Math.max(...widths)).toBeLessThanOrEqual(cols);
+    }
+  });
+
   it("/think prints status, toggles on/off, rejects bad args", () => {
     const r = runInteractive(
       "/think\n/think off\n/think\n/think maybe\n/exit\n",

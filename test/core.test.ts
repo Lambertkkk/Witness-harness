@@ -29,6 +29,7 @@ import {
 import { SkillRegistry } from "../src/core/skills.js";
 import { sanitizeMcpName } from "../src/core/mcp.js";
 import { withFileLock, overlap } from "../src/core/pathlock.js";
+import { renderMarkdown, displayWidth } from "../src/tools/markdown.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
@@ -297,6 +298,48 @@ describe("Bash Windows separator rewriting (REG)", () => {
       'echo "He said \\"a|b\\""',
       "head",
     ]);
+  });
+});
+
+describe("Markdown rendering (TUI width correctness)", () => {
+  const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("displayWidth counts CJK as 2 columns", () => {
+    expect(displayWidth("abc")).toBe(3);
+    expect(displayWidth("中文")).toBe(4);
+    expect(displayWidth("a中b")).toBe(4);
+  });
+
+  it("REGRESSION: code frame stays aligned with CJK content", () => {
+    const out = strip(
+      renderMarkdown(["```js", "// 中文注释", "const x=1;", "```"].join("\n")),
+    );
+    const lines = out.split("\n");
+    // Every row of the box must have the SAME display width.
+    const widths = lines.map((l) => displayWidth(l));
+    expect(new Set(widths).size).toBe(1);
+  });
+
+  it("REGRESSION: an over-long code line is clipped, not spilling the border", () => {
+    const long = "const x = '" + "y".repeat(120) + "';";
+    const out = strip(renderMarkdown(["```ts", long, "```"].join("\n")));
+    const lines = out.split("\n");
+    const widths = lines.map((l) => displayWidth(l));
+    expect(new Set(widths).size).toBe(1);
+    expect(out).toContain("…"); // clipped marker present
+  });
+
+  it("renders bold / inline code / lists without leaking markers", () => {
+    const out = strip(renderMarkdown("**粗体** 和 `代码`"));
+    expect(out).toContain("粗体");
+    expect(out).not.toContain("**");
+    expect(strip(renderMarkdown("- 条目"))).toContain("•");
+  });
+});
+
+describe("Markdown display width helpers", () => {
+  it("displayWidth ignores ANSI colors", () => {
+    expect(displayWidth("\x1b[31mabc\x1b[39m")).toBe(3);
   });
 });
 
@@ -812,5 +855,42 @@ describe("Tool execution smoke (no API key needed)", () => {
     );
     expect(r.isError).toBeFalsy();
     expect(r.content).toContain("--dry-run,src/a.ts");
+  });
+
+  it("REGRESSION: read_file refuses binary files (no NUL bytes into context)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    // A small blob with NUL bytes (like a compiled artifact).
+    const bin = join(dir, "blob.bin");
+    writeFileSync(bin, Buffer.from([0x00, 0x01, 0x02, 0xff, 0x00, 0x00, 0x07]));
+    const r = await byName["read_file"]!.execute({ path: bin }, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("二进制");
+    // Crucially: no raw NUL leaked into the model-facing content.
+    expect(r.content.includes("\u0000")).toBe(false);
+  });
+
+  it("REGRESSION: read_file refuses a >5MB file without offset (memory guard)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const big = join(dir, "big.txt");
+    writeFileSync(big, "x".repeat(6 * 1024 * 1024));
+    const r = await byName["read_file"]!.execute({ path: big }, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("超过");
+    // Providing an explicit offset makes it a bounded read -> allowed.
+    const ok = await byName["read_file"]!.execute(
+      { path: big, offset: 1, limit: 3 },
+      ctx,
+    );
+    expect(ok.isError).toBeFalsy();
   });
 });

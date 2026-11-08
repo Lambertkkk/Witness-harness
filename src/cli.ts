@@ -32,8 +32,16 @@ import { McpClient } from "./core/mcp.js";
 
 type Mode = "interactive" | "json" | "print";
 
-const TERM_COLS = (): number =>
-  (output as unknown as { columns?: number }).columns ?? 100;
+const TERM_COLS = (): number => {
+  // stdout.columns is undefined when not a TTY (pipes, CI, tests). Fall back to
+  // the COLUMNS env var before the 100 default so headless/narrow layouts and
+  // tests can control the width.
+  const fromStdout = (output as unknown as { columns?: number }).columns;
+  if (fromStdout && fromStdout > 0) return fromStdout;
+  const fromEnv = Number(process.env.COLUMNS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  return 100;
+};
 
 // ---------- Helpers ----------
 
@@ -52,7 +60,10 @@ function humanDuration(ms: number): string {
 
 function truncate(s: string, n: number): string {
   const one = s.replace(/\s+/g, " ").trim();
-  return one.length > n ? one.slice(0, n) + "…" : one;
+  if (one.length <= n) return one;
+  // Slice on code points so a multi-byte char is never cut in half.
+  const chars = [...one];
+  return chars.length > n ? chars.slice(0, n).join("") + "…" : one;
 }
 
 function stripAnsi(s: string): string {
@@ -150,6 +161,7 @@ class Renderer {
       return;
     }
     const w = Math.min(TERM_COLS() - 4, 72);
+    const inner = Math.max(8, w - 4);
     output.write(
       "\n" +
         pc.dim("╭─ ") +
@@ -160,15 +172,26 @@ class Renderer {
         pc.dim("╮\n"),
     );
     const text = this.reasoningBuf;
-    for (let i = 0; i < text.length; i += w - 4) {
-      const chunk = text.slice(i, i + w - 4);
+    // Wrap by DISPLAY width, not code units: CJK chars are 2 columns, so
+    // slicing at a fixed index would leave ragged right borders.
+    let cur = "";
+    const flush = () => {
       output.write(
         pc.dim("│ ") +
-          pc.dim(chunk) +
-          " ".repeat(Math.max(0, w - 4 - displayWidth(chunk))) +
+          pc.dim(cur) +
+          " ".repeat(Math.max(0, inner - displayWidth(cur))) +
           pc.dim(" │\n"),
       );
+      cur = "";
+    };
+    for (const ch of text) {
+      if (ch === "\n" || displayWidth(cur + ch) > inner) {
+        flush();
+        if (ch === "\n") continue;
+      }
+      cur += ch;
     }
+    if (cur) flush();
     output.write(pc.dim("╰" + "─".repeat(w) + "╯\n"));
   }
 
@@ -181,15 +204,26 @@ class Renderer {
     const pct = Math.min(100, Math.round((tokens / win) * 100));
     const elapsed = humanDuration(Date.now() - this.turnStart);
     const usage = this.usageTracker?.format() ?? "";
+    const cols = TERM_COLS();
     const bar = pct < 50 ? pc.green : pct < 80 ? pc.yellow : pc.red;
-    const filled = Math.round(pct / 5);
-    const barStr = bar("█".repeat(filled)) + pc.dim("░".repeat(20 - filled));
+    // Degrade gracefully on narrow terminals (ADR 0007): drop optional fields
+    // before the line can wrap and break the visual rhythm.
+    const compact = cols < 72;
+    const barWidth = compact ? 10 : 20;
+    const filled = Math.round((pct / 100) * barWidth);
+    const barStr =
+      bar("█".repeat(filled)) + pc.dim("░".repeat(barWidth - filled));
+    const parts = compact
+      ? [`${this.cfg.provider}/${this.cfg.model}`, `${pct}%`, barStr, elapsed]
+      : [
+          `${this.cfg.provider}/${this.cfg.model}`,
+          `${humanTokens(tokens)}/${humanTokens(win)}`,
+          `${barStr} ${pct}%`,
+          elapsed,
+          ...(usage ? [usage] : []),
+        ];
     output.write(
-      pc.dim("  ── ") +
-        pc.dim(
-          `${this.cfg.provider}/${this.cfg.model}  │  ${humanTokens(tokens)}/${humanTokens(win)}  │  ${barStr} ${pct}%  │  ${elapsed}${usage ? "  │  " + usage : ""}`,
-        ) +
-        pc.dim(" ──\n"),
+      pc.dim("  ── ") + pc.dim(parts.join("  │  ")) + pc.dim(" ──\n"),
     );
   }
 
@@ -405,56 +439,80 @@ async function runOnce(
 
 function printBanner(cfg: Config, session: Session): void {
   const tools = buildTools(cfg).length;
-  const w = Math.min(TERM_COLS() - 4, 76);
-  const top = pc.cyan(`╭${"─".repeat(w - 2)}╮`);
-  const bot = pc.cyan(`╰${"─".repeat(w - 2)}╯`);
-  const row = (s: string) =>
-    pc.cyan("│ ") +
-    s +
-    " ".repeat(Math.max(0, w - 4 - displayWidth(s))) +
-    pc.cyan(" │");
+  const cols = TERM_COLS();
+  const w = Math.min(cols - 4, 76);
+  // ADR 0007 promised a compact fallback for narrow terminals; without it the
+  // fixed-width rows overflow the frame and wrap, mangling the box.
+  const compact = w < 52;
+  const fit = (s: string, max: number): string =>
+    displayWidth(s) > max ? truncate(stripAnsi(s), max) : s;
+  const top = pc.cyan(`╭${"─".repeat(Math.max(0, w - 2))}╮`);
+  const bot = pc.cyan(`╰${"─".repeat(Math.max(0, w - 2))}╯`);
+  const row = (s: string) => {
+    const inner = Math.max(0, w - 4);
+    const clipped = fit(s, inner);
+    return (
+      pc.cyan("│ ") +
+      clipped +
+      " ".repeat(Math.max(0, inner - displayWidth(clipped))) +
+      pc.cyan(" │")
+    );
+  };
   output.write(top + "\n");
   output.write(
     row(
-      pc.bold(pc.cyan(" ▶ witness-harness ")) +
-        pc.dim(" 我自己的 agent harness"),
+      compact
+        ? pc.bold(pc.cyan(" ▶ witness-harness"))
+        : pc.bold(pc.cyan(" ▶ witness-harness ")) +
+            pc.dim(" 我自己的 agent harness"),
     ) + "\n",
   );
   output.write(
     row(
       pc.bold(pc.cyan(" 模型 ")) +
         pc.yellow(cfg.provider) +
-        pc.cyan(` ${cfg.model}`) +
-        pc.dim(` · ${tools} 工具 · `) +
-        pc.yellow(cfg.permissionMode),
+        (compact ? "" : pc.cyan(` ${cfg.model}`)) +
+        pc.dim(` · ${tools} 工具`),
     ) + "\n",
-  );
-  output.write(
-    row(pc.bold(pc.green(" 工作区 ")) + pc.dim(truncate(cfg.cwd, w - 14))) +
-      "\n",
   );
   output.write(
     row(
-      pc.bold(pc.blue(" 会话 ")) +
-        pc.cyan(session.id.slice(0, 8)) +
-        pc.dim(" · ") +
-        pc.yellow("/model") +
-        pc.dim(" 切模型 · ") +
-        pc.yellow("/help") +
-        pc.dim(" 命令"),
+      pc.bold(pc.green(" 工作区 ")) +
+        pc.dim(truncate(cfg.cwd, Math.max(8, w - 16))),
     ) + "\n",
   );
+  if (!compact) {
+    output.write(
+      row(
+        pc.bold(pc.blue(" 会话 ")) +
+          pc.cyan(session.id.slice(0, 8)) +
+          pc.dim(" · ") +
+          pc.yellow("/model") +
+          pc.dim(" 切模型 · ") +
+          pc.yellow("/help") +
+          pc.dim(" 命令"),
+      ) + "\n",
+    );
+  }
   output.write(bot + "\n");
   output.write(
-    pc.dim("  ") +
-      pc.yellow("/think") +
-      pc.dim(" 思考  ·  ") +
-      pc.yellow("Ctrl+R") +
-      pc.dim(" 思维链  ·  ") +
-      pc.yellow("Ctrl+C") +
-      pc.dim(" 中断(两次退出)  ·  ") +
-      pc.yellow("Ctrl+D") +
-      pc.dim(" 退出\n\n"),
+    compact
+      ? pc.dim("  ") +
+          pc.yellow("/help") +
+          pc.dim(" 命令  ·  ") +
+          pc.yellow("Ctrl+C") +
+          pc.dim(" 中断  ·  ") +
+          pc.yellow("Ctrl+D") +
+          pc.dim(" 退出\n\n")
+      : pc.dim("  ") +
+          pc.yellow("/think") +
+          pc.dim(" 思考  ·  ") +
+          pc.yellow("Ctrl+R") +
+          pc.dim(" 思维链  ·  ") +
+          pc.yellow("Ctrl+C") +
+          pc.dim(" 中断(两次退出)  ·  ") +
+          pc.yellow("Ctrl+D") +
+          pc.dim(" 退出\n\n"),
   );
 }
 

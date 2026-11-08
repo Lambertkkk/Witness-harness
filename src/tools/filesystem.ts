@@ -4,6 +4,9 @@ import {
   readdirSync,
   statSync,
   existsSync,
+  openSync,
+  readSync,
+  closeSync,
 } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
@@ -80,6 +83,44 @@ const IGNORE_DIRS = new Set([
   ".pnpm",
 ]);
 
+/** Refuse to text-read files above this size; require offset/limit instead. */
+const MAX_TEXT_READ_BYTES = 5 * 1024 * 1024; // 5MB
+
+/**
+ * Sniff the first 512 bytes for binary markers. Reading a compiled artifact,
+ * image or .node/.wasm blob as utf8 would allocate a huge string, fill the
+ * model's context with mojibake and can thrash memory — so bail out early.
+ * A NUL byte is the classic binary tell; also treat a high ratio of control
+ * characters as binary.
+ */
+export function sniffBinary(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const buf = Buffer.alloc(512);
+    const n = readSync(fd, buf, 0, 512, 0);
+    if (n <= 0) return false;
+    const head = buf.subarray(0, n);
+    if (head.includes(0)) return true; // NUL byte => binary
+    let ctrl = 0;
+    for (const b of head) {
+      // Allow tab/LF/CR/FF; count other C0 controls as suspicious.
+      if (b < 0x09 || (b > 0x0d && b < 0x20)) ctrl++;
+    }
+    return ctrl / n > 0.1;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 function walk(
   root: string,
   cfg: Config,
@@ -122,6 +163,21 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = readFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "read", () => {
+        // Binary / oversized guard (before any utf8 decode).
+        if (sniffBinary(file)) {
+          const size = statSync(file).size;
+          return {
+            content: `拒绝读取：${toRel(file, cfg)} 看起来是二进制文件（${size} 字节，含 NUL 或大量控制字符）。read_file 只处理文本。若确需分析，请用 bash 配合 xxd/strings。`,
+            isError: true,
+          };
+        }
+        const size = statSync(file).size;
+        if (size > MAX_TEXT_READ_BYTES && a.offset === undefined) {
+          return {
+            content: `拒绝全量读取：${toRel(file, cfg)} 有 ${(size / 1024 / 1024).toFixed(1)}MB，超过 ${MAX_TEXT_READ_BYTES / 1024 / 1024}MB 上限。请用 offset/limit 分段读取，或先用 grep 定位目标行。`,
+            isError: true,
+          };
+        }
         const all = readFileSync(file, "utf8").split(/\r?\n/);
         const offset = (a.offset ?? 1) - 1;
         const limit = a.limit ?? 2000;
