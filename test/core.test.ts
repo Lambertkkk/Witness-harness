@@ -12,7 +12,12 @@ import { join } from "node:path";
 import type { Config } from "../src/core/types.js";
 import { loadConfig } from "../src/core/config.js";
 import { Session } from "../src/core/session.js";
-import { buildSystemPrompt, loadInstructions } from "../src/core/prompt.js";
+import {
+  buildSystemPrompt,
+  loadInstructions,
+  loadInstructionSources,
+  globalInstructionsFile,
+} from "../src/core/prompt.js";
 import { ContextManager, LoopDetector } from "../src/core/compression.js";
 import { buildTools } from "../src/tools/index.js";
 import { classifyCommand } from "../src/tools/bash.js";
@@ -463,6 +468,46 @@ describe("System prompt", () => {
     expect(p).toContain("始终使用 pnpm");
     expect(p).toContain("简洁干练");
     expect(p.indexOf("简洁干练")).toBeLessThan(p.indexOf("工作目录："));
+  });
+
+  it("REGRESSION: loads BOTH global + project instructions, project last (ADR 0010)", () => {
+    const home = join(dir, "fake-home");
+    const gf = join(home, "AGENTS.md");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(gf, "全局：用中文回复。");
+    writeFileSync(join(dir, "AGENTS.md"), "项目：用 pnpm。");
+    const prev = process.env.HARNESS_HOME;
+    process.env.HARNESS_HOME = home;
+    try {
+      const p = buildSystemPrompt(cfg, []);
+      expect(p).toContain("全局：用中文回复");
+      expect(p).toContain("项目：用 pnpm");
+      // Project section must come AFTER the global section (recency wins).
+      expect(p.indexOf("项目：用 pnpm")).toBeGreaterThan(
+        p.indexOf("全局：用中文回复"),
+      );
+      expect(globalInstructionsFile()).toBe(gf);
+    } finally {
+      if (prev === undefined) delete process.env.HARNESS_HOME;
+      else process.env.HARNESS_HOME = prev;
+    }
+  });
+
+  it("REGRESSION: a missing HARNESS_HOME does not leak real home into tests", () => {
+    const home = join(dir, "empty-home");
+    mkdirSync(home, { recursive: true });
+    const prev = process.env.HARNESS_HOME;
+    process.env.HARNESS_HOME = home;
+    try {
+      // No AGENTS.md in the fake home -> only project instructions.
+      writeFileSync(join(dir, "AGENTS.md"), "只有项目约定。");
+      const sources = loadInstructionSources(cfg);
+      expect(sources.every((s) => s.scope === "project")).toBe(true);
+      expect(loadInstructions(cfg)).toContain("只有项目约定");
+    } finally {
+      if (prev === undefined) delete process.env.HARNESS_HOME;
+      else process.env.HARNESS_HOME = prev;
+    }
   });
 
   it("exposes exactly 11 tools for DeepSeek, 9 for LongCat (default)", () => {

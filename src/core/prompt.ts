@@ -1,33 +1,91 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import type { Config } from "./types.js";
 
 /** Ordered sections. Runtime-variable content always goes at the END so the
  * stable prefix stays KV-cache friendly (ADR 0001 / P3). */
 export type PromptSection = { order: number; name: string; text: string };
 
-export function loadInstructions(cfg: Config): string {
-  const parts: string[] = [];
+/** Where the user-level (cross-project) instructions live. Overridable via
+ * HARNESS_HOME so tests / CI can isolate from the real home directory. */
+export function globalHarnessDir(): string {
+  return process.env.HARNESS_HOME || join(homedir(), ".witness-harness");
+}
+
+export function globalInstructionsFile(): string {
+  return join(globalHarnessDir(), "AGENTS.md");
+}
+
+export type InstructionSource = {
+  scope: "global" | "project";
+  name: string;
+  path: string;
+  text: string;
+  skipped?: string;
+};
+
+/**
+ * Load instruction text from BOTH levels (ADR 0010):
+ *   1. ~/.witness-harness/AGENTS.md  -> user-level, applies to EVERY project
+ *   2. <workspace>/AGENTS.md, HARNESS.md -> project-level, can override
+ * Global text is placed FIRST so project rules take precedence by recency.
+ */
+export function loadInstructionSources(cfg: Config): InstructionSource[] {
+  const sources: InstructionSource[] = [];
+  const budget = cfg.instructionMaxBytes;
   let used = 0;
-  for (const name of cfg.instructionFiles) {
-    const file = join(cfg.cwd, name);
-    if (!existsSync(file)) continue;
-    if (statSync(file).size > cfg.instructionMaxBytes) {
-      parts.push(`[${name} 超过大小上限，已跳过]`);
-      continue;
+
+  const add = (
+    scope: "global" | "project",
+    name: string,
+    path: string,
+  ): void => {
+    if (!existsSync(path)) return;
+    if (statSync(path).size > budget) {
+      sources.push({
+        scope,
+        name,
+        path,
+        text: "",
+        skipped: `${name} 超过大小上限，已跳过`,
+      });
+      return;
     }
-    const text = readFileSync(file, "utf8").trim();
-    if (!text) continue;
-    if (used + text.length > cfg.instructionMaxBytes) {
-      parts.push(`[${name} 因总大小上限被截断]`);
-      break;
+    const text = readFileSync(path, "utf8").trim();
+    if (!text) return;
+    if (used + text.length > budget) {
+      sources.push({
+        scope,
+        name,
+        path,
+        text: "",
+        skipped: `${name} 因总大小上限被截断`,
+      });
+      return;
     }
     used += text.length;
-    parts.push(
-      `以下是项目根目录 ${name} 的内容，请遵守其中的约定：\n\n${text}`,
-    );
-  }
-  return parts.join("\n\n");
+    sources.push({ scope, name, path, text });
+  };
+
+  // User-level FIRST (stable, cross-project).
+  add("global", "AGENTS.md (全局)", globalInstructionsFile());
+  // Project-level SECOND (more specific, wins by recency).
+  for (const name of cfg.instructionFiles)
+    add("project", name, join(cfg.cwd, name));
+
+  return sources;
+}
+
+export function loadInstructions(cfg: Config): string {
+  return loadInstructionSources(cfg)
+    .map((s) => {
+      if (s.skipped) return `[${s.skipped}]`;
+      if (s.scope === "global")
+        return `以下是用户级全局约定（~/.witness-harness/AGENTS.md），对所有项目生效：\n\n${s.text}`;
+      return `以下是项目根目录 ${s.name} 的内容，请遵守其中的约定：\n\n${s.text}`;
+    })
+    .join("\n\n");
 }
 
 export function buildSystemPrompt(

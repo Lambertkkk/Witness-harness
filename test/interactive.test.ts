@@ -15,7 +15,14 @@ import {
   afterEach,
 } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  mkdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -185,6 +192,8 @@ function runInteractive(
       LONGCAT_API_KEY: "",
       DEEPSEEK_BASE_URL: base,
       LONGCAT_BASE_URL: base,
+      // Isolate from any real user-level memory unless a test overrides it.
+      HARNESS_HOME: join(cwd, ".no-global-memory"),
       ...envOverrides,
     },
   });
@@ -198,6 +207,7 @@ function runInteractivePaced(
   cwd: string,
   base = BASE,
   delays?: number[],
+  envOverrides: Record<string, string> = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, [tsxCli, cli], {
@@ -217,6 +227,9 @@ function runInteractivePaced(
         LONGCAT_API_KEY: "",
         DEEPSEEK_BASE_URL: base,
         LONGCAT_BASE_URL: base,
+        // Isolate from any real user-level memory unless a test overrides it.
+        HARNESS_HOME: join(cwd, ".no-global-memory"),
+        ...envOverrides,
       },
     });
     let stdout = "";
@@ -379,5 +392,45 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(out).toContain("已注入矫正");
     // And the model continued to completion after the steer landed.
     expect(out).toContain("STEER-ACK");
+  }, 30_000);
+
+  it("REGRESSION: /remember is human-gated and /memory shows it (ADR 0010)", async () => {
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    const out = await runInteractivePaced(
+      [
+        "/remember g 始终用 pnpm", // propose a global memory
+        "y", // confirm
+        "/memory", // now it should be visible
+        "/exit",
+      ],
+      dir,
+      BASE,
+      undefined,
+      { HARNESS_HOME: home },
+    );
+    expect(out).toContain("提议写入全局记忆");
+    expect(out).toContain("已写入");
+    expect(out).toContain("始终用 pnpm");
+    expect(out).toContain("生效的长期记忆");
+    // And the file really landed on disk.
+    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toContain(
+      "始终用 pnpm",
+    );
+  }, 30_000);
+
+  it("REGRESSION: /remember with 'n' does NOT write (fail closed)", async () => {
+    const home = join(dir, "home-n");
+    mkdirSync(home, { recursive: true });
+    const out = await runInteractivePaced(
+      ["/remember p 用 npm 不用 pnpm", "n", "/exit"],
+      dir,
+      BASE,
+      undefined,
+      { HARNESS_HOME: home },
+    );
+    expect(out).toContain("已取消，未写入");
+    expect(existsSync(join(home, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(dir, "AGENTS.md"))).toBe(false);
   }, 30_000);
 });

@@ -29,6 +29,12 @@ import { buildTools } from "./tools/index.js";
 import { renderMarkdown } from "./tools/markdown.js";
 import { SkillRegistry } from "./core/skills.js";
 import { McpClient } from "./core/mcp.js";
+import {
+  loadInstructionSources,
+  globalInstructionsFile,
+} from "./core/prompt.js";
+import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
+import { join, dirname } from "node:path";
 
 type Mode = "interactive" | "json" | "print";
 
@@ -548,6 +554,8 @@ function printHelp(): void {
     ["/status", "当前状态"],
     ["/skill [name]", "查看/激活 skill"],
     ["/mcp", "MCP server 状态"],
+    ["/memory", "查看生效的长期记忆"],
+    ["/remember [g|p] 文本", "写入记忆（需确认；g=全局 p=项目）"],
     ["/new", "新会话"],
     ["/cleanup", "清理旧会话"],
     ["/help", "显示帮助"],
@@ -735,6 +743,103 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
           );
         }
         output.write("");
+      }
+      rl.prompt();
+      return;
+    }
+
+    // === Long-term memory (ADR 0010) ===
+    if (text === "/memory") {
+      const sources = loadInstructionSources(cfg);
+      if (!sources.length) {
+        output.write(pc.dim("  当前没有生效的记忆文件。\n"));
+        output.write(
+          pc.dim(
+            `  全局：${globalInstructionsFile()}\n  项目：${join(cfg.cwd, "AGENTS.md")}\n`,
+          ),
+        );
+      } else {
+        output.write(pc.bold("\n  生效的长期记忆\n"));
+        for (const s of sources) {
+          const tag =
+            s.scope === "global" ? pc.yellow("全局") : pc.cyan("项目");
+          if (s.skipped) {
+            output.write(`  ${tag} ${s.name} ${pc.red(s.skipped)}\n`);
+            continue;
+          }
+          output.write(
+            `  ${tag} ${s.name}  ${pc.dim(s.path)}  ${pc.dim(`${s.text.length} 字`)}\n`,
+          );
+          for (const l of s.text.split("\n").slice(0, 12))
+            output.write(pc.dim(`    ${l}\n`));
+          if (s.text.split("\n").length > 12)
+            output.write(pc.dim("    …（/memory 仅显示前 12 行）\n"));
+        }
+        output.write(
+          pc.dim(
+            "\n  优先级：项目级覆盖全局级；修改后用 /new 开新会话生效。\n",
+          ),
+        );
+      }
+      rl.prompt();
+      return;
+    }
+
+    if (text === "/remember" || text.startsWith("/remember ")) {
+      const raw = text.slice(9).trim();
+      if (!raw) {
+        output.write(
+          pc.dim(
+            "  用法：/remember g <文本> 写全局；/remember p <文本> 写项目 AGENTS.md\n" +
+              "  例：/remember g 始终用 pnpm，不要用 npm\n",
+          ),
+        );
+        rl.prompt();
+        return;
+      }
+      const scopeFlag = raw[0]!;
+      const scope: "global" | "project" =
+        scopeFlag === "g" || scopeFlag === "p"
+          ? scopeFlag === "g"
+            ? "global"
+            : "project"
+          : "project";
+      const body =
+        scopeFlag === "g" || scopeFlag === "p" ? raw.slice(1).trim() : raw;
+      if (!body) {
+        output.write(pc.yellow("  记忆内容不能为空\n"));
+        rl.prompt();
+        return;
+      }
+      const file =
+        scope === "global"
+          ? globalInstructionsFile()
+          : join(cfg.cwd, "AGENTS.md");
+      // Writes are human-gated (ADR 0010 / D33): show a preview, then ask.
+      output.write(
+        pc.bold(`\n  提议写入${scope === "global" ? "全局" : "项目"}记忆：\n`) +
+          pc.dim(`  文件：${file}\n`) +
+          pc.cyan(`  + ${body}\n`),
+      );
+      const answer = await new Promise<string>((resolve) => {
+        rl.question(pc.bold(pc.yellow("  确认写入？[y/n] ")), resolve);
+      });
+      if (answer.trim().toLowerCase() !== "y") {
+        output.write(pc.dim("  已取消，未写入。\n"));
+        rl.prompt();
+        return;
+      }
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        const existing = existsSync(file)
+          ? readFileSync(file, "utf8").trimEnd()
+          : "";
+        const next = existing ? `${existing}\n- ${body}` : `- ${body}`;
+        writeFileSync(file, next + "\n", "utf8");
+        output.write(pc.green(`  已写入 ${file}\n`));
+        output.write(pc.dim("  开新会话（/new）后生效。\n"));
+      } catch (e) {
+        output.write(pc.red(`  写入失败：${(e as Error).message}\n`));
       }
       rl.prompt();
       return;
