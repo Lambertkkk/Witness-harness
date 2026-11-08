@@ -471,6 +471,24 @@ describe("System prompt", () => {
     expect(p.indexOf("简洁干练")).toBeLessThan(p.indexOf("工作目录："));
   });
 
+  it("REGRESSION: LongCat system prompt never points at missing web tools", () => {
+    const lc = {
+      ...cfg,
+      provider: "longcat" as const,
+      supportsWebTools: false,
+    };
+    const p = buildSystemPrompt(lc, []);
+    expect(p).not.toContain("web_search / web_fetch 查证");
+    expect(p).toContain("不要为此编写联网爬虫脚本");
+    // DeepSeek still advertises the real tools.
+    const ds = {
+      ...cfg,
+      provider: "deepseek" as const,
+      supportsWebTools: true,
+    };
+    expect(buildSystemPrompt(ds, [])).toContain("web_search / web_fetch 查证");
+  });
+
   it("REGRESSION: loads BOTH global + project instructions, project last (ADR 0010)", () => {
     const home = join(dir, "fake-home");
     const gf = join(home, "AGENTS.md");
@@ -1030,5 +1048,31 @@ describe("Tool execution smoke (no API key needed)", () => {
       ctx,
     );
     expect(ok.isError).toBeFalsy();
+  });
+
+  it("REGRESSION: write_file reports NEW files only, ignores overwrites and .harness/", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const seen: string[] = [];
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+      undefined,
+      (p) => seen.push(p),
+    );
+    const f = join(dir, "new-scratch.py");
+    await byName["write_file"]!.execute({ path: f, content: "print(1)" }, ctx);
+    expect(seen).toEqual(["new-scratch.py"]);
+
+    // Overwriting the SAME file must not report it again.
+    await byName["write_file"]!.execute({ path: f, content: "print(2)" }, ctx);
+    expect(seen).toHaveLength(1);
+
+    // Harness-owned .harness/ runtime data is excluded.
+    await byName["write_file"]!.execute(
+      { path: join(dir, ".harness", "spill", "x.txt"), content: "x" },
+      ctx,
+    );
+    expect(seen).toHaveLength(1);
   });
 });

@@ -87,7 +87,7 @@ src/
   tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        60 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区）
+  core.test.ts        62 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区）
   integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
   interactive.test.ts 11 个交互 TUI 端到端（含运行中插话、记忆写入确认）
@@ -102,7 +102,7 @@ docs/
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
-- ✅ `pnpm test` **85/85**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **87/87**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -132,6 +132,12 @@ docs/
 3. **pathlock 大小写**：Windows 大小写不敏感，`norm()` 补 `toLowerCase()`，否则同一文件可绕过互斥。
 4. **转义引号**：`splitOnSeparators` 未识别 `\"`，`echo "a \"b; c\""` 会被误拆。已加 `\` 逃逸状态。
 5. **Windows Python**：优先 `python`（venv/Anaconda 常见），ENOENT 时回退 `py`。
+
+### 第五轮：临时文件可见性 + 提示词对齐
+1. **`write_file` 新建文件无跟踪**：模型可能在工作区留下一性脚本。现于 run 结束 emit
+   `files_created` 事件，TUI 打印「⚑ 本轮新建 N 个文件（未自动清理）」；**只提示，绝不自动删**。
+2. **LongCat 提示词指向不存在的工具**：`supportsWebTools=false` 时仍写「用 web_search/web_fetch
+   查证」。已按能力条件化，无 web 工具时改为「如实告知或用 bash 本地确认，不要写联网爬虫脚本」。
 
 ## 已知小问题
 

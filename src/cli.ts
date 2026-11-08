@@ -342,6 +342,17 @@ class Renderer {
         output.write("\n");
         break;
 
+      case "files_created":
+        // Visibility only: never auto-delete user/workspace files.
+        output.write(
+          pc.dim(`  ⚑ 本轮新建 ${e.paths.length} 个文件（未自动清理）：\n`),
+        );
+        for (const p of e.paths.slice(0, 8))
+          output.write(pc.dim(`     · ${p}\n`));
+        if (e.paths.length > 8)
+          output.write(pc.dim(`     · …另有 ${e.paths.length - 8} 个\n`));
+        break;
+
       case "error":
         output.write(pc.red(`\n  ✗ ${e.message}\n`));
         break;

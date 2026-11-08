@@ -59,6 +59,27 @@
 调用 `cleanup()` 删除自己的临时脚本。超时路径额外加 `setTimeout(cleanup, 1000).unref()`
 兜底，防止强杀后 `close` 不触发导致残留。`cleanup` 是 best-effort，不影响工具结果。
 
+### 新建文件可见性（复审跟进，不自动删）
+
+报告指出模型可能用 `write_file` 在工作区留下一性脚本且无回收。核实后：
+`run_script` 的临时脚本已根治，但 **`write_file` 新建的普通文件确实没有跟踪**。
+
+处理（**只做可见性，绝不自动删除**）：
+
+- `ToolContext.onFileCreated` 回调：`write_file` 仅在**文件原本不存在**时上报；
+  覆写不报；`.harness/` 下的 harness 自身运行时数据（sessions/scripts/spill）排除。
+- `AgentLoop` 在一次 run 内汇总，`agent_end` 前 emit `files_created` 事件
+  （成功与异常两条出口都发）。
+- TUI 打印一行中性汇总「⚑ 本轮新建 N 个文件（未自动清理）：…」；
+  `--json` 输出该事件便于审计；`--print` 保持安静。
+- **不引入 `delete_file`、不自动删任何用户/工作区文件**——自动删除风险远大于收益。
+
+### 提示词与工具集对齐（bug 修复）
+
+LongCat 的 `supportsWebTools=false`（无 `web_search`/`web_fetch`），但 system prompt
+原先无条件写着「用 web_search / web_fetch 查证」→ 指向不存在的工具。现按能力条件化：
+无 web 工具时改为「如实告知用户需要查证，或用 bash 在本地确认；不要为此编写联网爬虫脚本」。
+
 ### 不改变
 
 - 事件日志 / `--json` / `--print` 输出格式不变。

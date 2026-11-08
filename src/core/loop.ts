@@ -49,6 +49,8 @@ export class AgentLoop {
   private context: ContextManager;
   private loopDetector: LoopDetector;
   readonly usage = new UsageTracker();
+  /** Files newly created by write_file in the current run (visibility only). */
+  private createdFiles = new Set<string>();
 
   constructor(
     private cfg: Config,
@@ -78,6 +80,12 @@ export class AgentLoop {
     this.currentInput?.onEvent?.(e);
   }
 
+  /** Surface files the model created this run. Never deletes them. */
+  private emitFilesCreated(): void {
+    if (!this.createdFiles.size) return;
+    this.emit({ type: "files_created", paths: [...this.createdFiles].sort() });
+  }
+
   /** Build the model-facing messages: system + projected log. */
   private messages(): Message[] {
     return [
@@ -98,6 +106,7 @@ export class AgentLoop {
 
   async run(input: RunInput): Promise<RunResult> {
     this.currentInput = input;
+    this.createdFiles.clear(); // per-run visibility, not persisted history
     const { signal } = input;
     this.emit({ type: "agent_start", sessionId: this.session.id });
     this.logHeader(this.cfg.permissionMode);
@@ -155,6 +164,7 @@ export class AgentLoop {
     } catch (e) {
       finalReason = "error";
       this.emit({ type: "error", message: (e as Error).message });
+      this.emitFilesCreated();
       this.emit({
         type: "agent_end",
         sessionId: this.session.id,
@@ -163,6 +173,7 @@ export class AgentLoop {
       return { reason: "error", error: (e as Error).message };
     }
 
+    this.emitFilesCreated();
     this.emit({
       type: "agent_end",
       sessionId: this.session.id,
@@ -414,7 +425,13 @@ export class AgentLoop {
         return d === "accept" || d === "accept_session";
       };
 
-      const ctx = makeToolContext(this.cfg, signal, askApproval);
+      const ctx = makeToolContext(
+        this.cfg,
+        signal,
+        askApproval,
+        undefined,
+        (path) => this.createdFiles.add(path),
+      );
       let res: ToolResult;
       try {
         // Fix: clearTimeout after race + unref to avoid holding event loop

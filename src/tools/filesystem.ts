@@ -201,8 +201,14 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = writeFileSchema.parse(args);
       const file = ctx.resolvePath(a.path);
       return withFileLock(file, false, "write", () => {
+        // Report only genuinely NEW files (not overwrites), and ignore the
+        // harness's own .harness/ runtime data (sessions, scripts, spill).
+        const isNew = !existsSync(file);
+        const rel = toRel(file, cfg);
+        const isHarnessOwn = rel.split(/[\\/]/)[0] === ".harness";
         ensureParentDir(file);
         writeFileSync(file, a.content, "utf8");
+        if (isNew && !isHarnessOwn) ctx.onFileCreated?.(rel);
         return {
           content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
           details: { path: file },

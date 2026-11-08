@@ -40,6 +40,7 @@ export function makeToolContext(
   signal: AbortSignal,
   askApproval: (r: string) => Promise<boolean>,
   onUpdate?: (t: string) => void,
+  onFileCreated?: (path: string) => void,
 ): ToolContext {
   return {
     cwd: cfg.cwd,
@@ -48,6 +49,7 @@ export function makeToolContext(
     permissionMode: cfg.permissionMode,
     onUpdate,
     askApproval,
+    onFileCreated,
     resolvePath: (p, opts) => confinePath(p, cfg, opts),
   };
 }

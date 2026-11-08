@@ -103,6 +103,10 @@ export function buildSystemPrompt(
     "- 用中文回复（技术术语保留英文）。",
   ].join("\n");
 
+  const webRule = cfg.supportsWebTools
+    ? "- 遇到不确定的库版本、API、报错含义时，用 web_search / web_fetch 查证，不要凭记忆猜。"
+    : "- 遇到不确定的库版本、API、报错含义时，如实告知用户需要查证，或用 bash 在本地确认；不要凭记忆猜，也不要为此编写联网爬虫脚本。";
+
   const rules = [
     "## 工作约束",
     "- 修改任何已存在的文件前，必须先 read_file 读过它。",
@@ -111,7 +115,7 @@ export function buildSystemPrompt(
     "- 工具结果可能被截断或落盘；需要完整内容时用 read_file 分段读取。",
     "- 敏感命令会先向用户确认；被拒绝时换一种做法，不要反复重试同一条命令。",
     "- 任务超过 3 步时用 todo_write 维护清单，并及时更新状态。",
-    "- 遇到不确定的库版本、API、报错含义时，用 web_search / web_fetch 查证，不要凭记忆猜。",
+    webRule,
     "- 完成后简要说明改了什么、验证结果是什么。",
   ].join("\n");
 

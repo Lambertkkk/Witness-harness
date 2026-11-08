@@ -371,6 +371,13 @@ describe("E2E against mock DeepSeek SSE", () => {
     const toolMsg = requests[1]?.messages?.find((m) => m.role === "tool") as
       { name?: string } | undefined;
     expect(toolMsg?.name).toBe("write_file");
+    // Visibility: the run must surface the file the model created, without
+    // deleting it (the harness never auto-removes workspace files).
+    const fc = events.find((e) => e.type === "files_created") as
+      { paths: string[] } | undefined;
+    expect(fc).toBeDefined();
+    expect(fc?.paths).toContain("out.txt");
+    expect(existsSync(join(dir, "out.txt"))).toBe(true);
   });
 
   it("reasoning_content is stored AND passed back verbatim on the next request (DeepSeek 400 constraint)", async () => {

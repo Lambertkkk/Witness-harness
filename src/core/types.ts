@@ -170,6 +170,9 @@ export type StreamEvent =
       sessionId: SessionId;
       reason: "completed" | "aborted" | "error" | "budget";
     }
+  /** Files newly created by write_file during this run. Visibility only —
+   *  the harness never auto-deletes user/workspace files. */
+  | { type: "files_created"; paths: string[] }
   | { type: "error"; message: string };
 
 // ---------- Tool definition ----------
@@ -192,6 +195,8 @@ export type ToolContext = {
   onUpdate?: (text: string) => void;
   /** Ask the user for a one-shot approval. Returns false on any non-accept. */
   askApproval: (reason: string) => Promise<boolean>;
+  /** Report a NEW file created by write_file (for end-of-run visibility). */
+  onFileCreated?: (path: string) => void;
   /** Resolve a path and confine it to the workspace. Throws on escape. */
   resolvePath: (p: string, opts?: { mustExist?: boolean }) => string;
 };
