@@ -750,11 +750,15 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       return;
     }
 
-    rl.pause();
+    // P2 live steering (ADR 0009): do NOT pause readline while running. A paused
+    // readline stops consuming stdin, so the 'line' event never fires until the
+    // run finishes — which silently turns every "interjection" into a brand new
+    // prompt after the fact. Keeping it live is what makes `state.running` +
+    // pushSteer() below actually reachable mid-run.
     try {
       await runOnce(cfg, session, text, "interactive");
     } finally {
-      rl.resume();
+      state.running = null;
       rl.prompt();
     }
   });

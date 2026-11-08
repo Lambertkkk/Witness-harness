@@ -19,8 +19,11 @@ type LockReq = {
   resolve: () => void;
 };
 
+/** Normalize for lock identity: strip trailing separators and, on Windows
+ * (case-insensitive FS), fold case so `c:\a\b.ts` and `C:\A\B.TS` are one lock. */
 function norm(p: string): string {
-  return p.replace(/[\\/]+$/, ""); // strip trailing separators
+  const s = p.replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? s.toLowerCase() : s;
 }
 
 const SEP = /[\\/]/;

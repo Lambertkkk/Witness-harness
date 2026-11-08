@@ -85,15 +85,18 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       const cwd = ctx.cwd;
       const timeout = cfg.toolTimeoutMs;
       const isWin = process.platform === "win32";
-      // Node (harness runtime) is always present. Python: `py` on Windows,
-      // `python3` elsewhere.
-      const nodeBin = process.execPath;
-      const pyBin = isWin ? "py" : "python3";
-      const prog = isPy ? pyBin : nodeBin;
-      const progArgs = isPy ? [file] : [file];
+      // Node (harness runtime) is always present. Python: prefer `python` on
+      // Windows (venvs / Anaconda ship python.exe but often no `py` launcher);
+      // on ENOENT retry once with `py`. POSIX uses python3.
+      const prog = isPy ? (isWin ? "python" : "python3") : process.execPath;
+      const pyFallback = isPy && isWin ? "py" : null;
+      // Honor `args`: the model may pass CLI arguments the script reads via
+      // process.argv / sys.argv. These used to be silently dropped.
+      const progArgs = [file];
+      if (a.args?.trim()) progArgs.push(...a.args.trim().split(/\s+/));
 
       return new Promise((resolve) => {
-        const child = spawn(prog, progArgs, {
+        let child = spawn(prog, progArgs, {
           cwd,
           timeout,
           signal: ctx.signal,
@@ -102,39 +105,63 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         let stdout = "";
         let stderr = "";
         let killed = false;
-        const timer = setTimeout(() => {
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+
+        const wire = (c: typeof child, allowFallback: boolean): void => {
+          c.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+          c.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+          c.on("error", (err: NodeJS.ErrnoException) => {
+            if (settled) return;
+            if (allowFallback && pyFallback && err.code === "ENOENT") {
+              // Interpreter not on PATH -> retry once with the fallback binary.
+              stdout = "";
+              stderr = "";
+              child = spawn(pyFallback, progArgs, {
+                cwd,
+                timeout,
+                signal: ctx.signal,
+                stdio: ["ignore", "pipe", "pipe"],
+              });
+              wire(child, false);
+              return;
+            }
+            settled = true;
+            if (timer) clearTimeout(timer);
+            const out = `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`;
+            resolve(finalizeResult(out, cfg, true, "run_script"));
+          });
+          c.on("close", (code, signal) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            const out = [
+              `$ run_script(${a.language})`,
+              stdout && `\n--- stdout ---\n${stdout}`,
+              stderr && `\n--- stderr ---\n${stderr}`,
+              killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
+              signal && `\n[killed by signal: ${signal}]`,
+              !signal && `\n[exit code: ${code ?? "null"}]`,
+            ]
+              .filter(Boolean)
+              .join("");
+            const failed = (code ?? 1) !== 0 || killed || !!signal;
+            resolve(
+              out.length > cfg.bashMaxChars
+                ? finalizeResult(out, cfg, failed, "run_script")
+                : { content: out, isError: failed || undefined },
+            );
+          });
+        };
+
+        timer = setTimeout(() => {
           killed = true;
           if (isWin && child.pid) {
             spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
           } else child.kill("SIGTERM");
         }, timeout);
 
-        child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-        child.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
-        child.on("error", (err) => {
-          clearTimeout(timer);
-          const out = `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`;
-          resolve(finalizeResult(out, cfg, true, "run_script"));
-        });
-        child.on("close", (code, signal) => {
-          clearTimeout(timer);
-          const out = [
-            `$ run_script(${a.language})`,
-            stdout && `\n--- stdout ---\n${stdout}`,
-            stderr && `\n--- stderr ---\n${stderr}`,
-            killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
-            signal && `\n[killed by signal: ${signal}]`,
-            !signal && `\n[exit code: ${code ?? "null"}]`,
-          ]
-            .filter(Boolean)
-            .join("");
-          const failed = (code ?? 1) !== 0 || killed || !!signal;
-          resolve(
-            out.length > cfg.bashMaxChars
-              ? finalizeResult(out, cfg, failed, "run_script")
-              : { content: out, isError: failed || undefined },
-          );
-        });
+        wire(child, pyFallback !== null);
       });
     },
   };

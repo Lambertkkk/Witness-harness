@@ -288,6 +288,16 @@ describe("Bash Windows separator rewriting (REG)", () => {
     expect(splitShellSegments("echo a | head")).toEqual(["echo a", "head"]);
     expect(splitShellSegments("a;b&&c")).toEqual(["a", "b", "c"]);
   });
+  it("REGRESSION: escaped quotes do not close the string early", () => {
+    // The inner \" must NOT terminate the quoted region, so the `;` stays inside.
+    expect(rewriteWindowsSeparators('echo "He said \\"hi\\"; next"')).toBe(
+      'echo "He said \\"hi\\"; next"',
+    );
+    expect(splitShellSegments('echo "He said \\"a|b\\"" | head')).toEqual([
+      'echo "He said \\"a|b\\""',
+      "head",
+    ]);
+  });
 });
 
 describe("MCP tool naming (Regular expression Bug 1)", () => {
@@ -380,6 +390,14 @@ describe("pathlock: path-scoped mutation queue (P3)", () => {
     });
     await Promise.all([write, read]);
     expect(order).toEqual(["write-start", "write-end", "read"]);
+  });
+
+  it("REGRESSION: case-insensitive path identity on Windows", () => {
+    // Windows FS is case-insensitive: differing drive-letter/segment case must
+    // still be treated as the SAME lock, or writes bypass the mutex.
+    const a = { path: "C:\\Proj\\Foo.ts", isDir: false };
+    const b = { path: "c:\\proj\\foo.ts", isDir: false };
+    expect(overlap(a, b)).toBe(process.platform === "win32");
   });
 });
 
@@ -775,5 +793,24 @@ describe("Tool execution smoke (no API key needed)", () => {
     );
     expect(asked).toBe(true); // dangerous op triggered approval
     expect(r.content).toContain("ok");
+  });
+
+  it("REGRESSION: run_script forwards `args` to the script (not dropped)", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const r = await byName["run_script"]!.execute(
+      {
+        language: "js",
+        code: `console.log(process.argv.slice(2).join(','))`,
+        args: "--dry-run src/a.ts",
+      },
+      ctx,
+    );
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain("--dry-run,src/a.ts");
   });
 });

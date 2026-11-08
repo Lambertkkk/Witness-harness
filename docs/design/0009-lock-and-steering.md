@@ -26,6 +26,8 @@
 - **写工具**（`write_file` / `edit_file`）持**独占锁**：写与任何重叠锁互斥。
 - **目录作用域**：目录上的锁覆盖其后代（`overlap()` 同时比较相等与祖先关系），
   所以 `glob` 扫一个目录时，其内文件不会被并发写坏。
+- **大小写归一**：Windows 文件系统大小写不敏感，`norm()` 在 win32 下 `toLowerCase()`，
+  否则 `c:\a\b.ts` 与 `C:\a\b.ts` 会被当成两把锁而绕过互斥（2026-11-08 复审补修）。
 - **模块级单例**：队列跨批次、跨 turn、跨 parallel chunk 持久，天然排队。
 - 工具 `execute` 因此可以是异步（`ToolResult | Promise<ToolResult>`）——`loop.ts`
   本来就用 `Promise.resolve(tool.execute(...))` 包了，无需改动调度。
@@ -38,8 +40,8 @@
 
 ### 测试
 
-`overlap` 判定（同路径 / 目录含后代 / 兄弟文件不冲突）、三并发写串行（maxActive=1）、
-三并发读并行（maxActive>1）、写阻塞重叠读的顺序断言。
+`overlap` 判定（同路径 / 目录含后代 / 兄弟文件不冲突 / **Windows 大小写同一性**）、
+三并发写串行（maxActive=1）、三并发读并行（maxActive>1）、写阻塞重叠读的顺序断言。
 
 ## P2：CLI 实时插话（Live Steering，D32）
 
@@ -57,6 +59,11 @@
   现在**同轮内也生效**——这是「全程可插话」的核心。
 - CLI 侧：运行中不再 `rl.pause()` 阻塞；非 `/` 的输入行进 `InteractiveState.pushSteer()`，
   并在屏幕上回显 `⚠ 已注入矫正：…`。`/` 开头仍按斜杠命令处理（可随时切模型/思考）。
+  - ⚠️ **落地踩坑（2026-11-08 复审发现）**：第一版虽然写了「不再 pause」，但 `rl.pause()`
+    实际残留未删。`rl.pause()` 会停止消费 stdin，`'line'` 事件直到 run 结束才触发，此时
+    `state.running` 已被 `finally` 置空 → 插话被当成**下一轮全新 prompt**，P2 完全失效。
+    已删除 pause/resume，并补 **真实交互回归测试**（慢响应 mock + 运行中打字），
+    反向验证：恢复 `rl.pause()` 该测试立刻失败。
 
 ### 语义边界
 
@@ -68,6 +75,10 @@
 
 集成测试 `steer` 场景：step1 请求工具 → 插话 → 断言**第 2 次请求**的 messages 里
 同时含 `tool` 结果与含矫正文本的 `user` 消息，且总请求数恰为 2。
+
+**端到端交互测试**（2026-11-08 复审后补）：慢响应 mock server + 真实 CLI 子进程，
+运行中经 stdin 打入插话 → 断言输出出现 `已注入矫正` 且模型继续完成 `STEER-ACK`。
+这条测试**能真正抓住 `rl.pause()` 残留**：临时恢复 pause 后该测试立即失败。
 
 ## 不改变
 

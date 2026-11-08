@@ -86,10 +86,10 @@ src/
   tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        43 个单元测试（含 provider 切换、能力表、工具数、路径锁）
+  core.test.ts        46 个单元测试（含 provider 切换、能力表、工具数、路径锁）
   integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
-  interactive.test.ts 7 个交互 TUI 端到端
+  interactive.test.ts 8 个交互 TUI 端到端（含运行中插话）
 docs/
   design/0001..0009   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
@@ -101,7 +101,7 @@ docs/
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
-- ✅ `pnpm test` **64/64**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **68/68**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -122,6 +122,15 @@ docs/
 4. **并行工具调用压缩孤儿**：截断点落在并行组中间会留下无主的 `role:"tool"`。改为按 assistant 整组遮蔽。
 5. **headless 缺 skills/MCP**：抽 `initExtensions()` 双模式共用。
 6. **（自查）`SkillRegistry.create()` 用 `require()`**：ESM 下运行时必崩。改用 `writeFileSync` 导入。
+
+### 第四轮复审修复（2 个关键 + 3 个边界）
+1. **`rl.pause()` 残留击穿 P2**：pause 后 stdin 不再被消费，插话要等 run 结束才被读到，
+   而那时 `state.running` 已是 null → 插话变成新一轮 prompt，Live Steering 完全失效。
+   已删除 pause/resume，并补**真实交互回归测试**（反向验证：恢复 pause 该测试立即失败）。
+2. **`run_script` 的 `args` 静默丢弃**：schema 声明了但没拼进 argv。已修复 + 回归测试。
+3. **pathlock 大小写**：Windows 大小写不敏感，`norm()` 补 `toLowerCase()`，否则同一文件可绕过互斥。
+4. **转义引号**：`splitOnSeparators` 未识别 `\"`，`echo "a \"b; c\""` 会被误拆。已加 `\` 逃逸状态。
+5. **Windows Python**：优先 `python`（venv/Anaconda 常见），ENOENT 时回退 `py`。
 
 ## 已知小问题
 

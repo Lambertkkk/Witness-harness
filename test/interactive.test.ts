@@ -25,9 +25,11 @@ const cli = resolve(root, "src", "cli.ts");
 const tsxCli = resolve(root, "node_modules", "tsx", "dist", "cli.mjs");
 let BASE = "";
 let BASE_APPROVAL = "";
+let BASE_SLOW = "";
 
 let mock: ChildProcess | undefined;
 let approvalMock: ChildProcess | undefined;
+let slowMock: ChildProcess | undefined;
 
 /** Plain-answer server for /think etc. */
 const mockSource = `
@@ -62,6 +64,34 @@ http.createServer((req,res)=>{
       res.write(c({},'tool_calls')); res.end('data: [DONE]\\n\\n'); return;
     }
     res.write(c({content:'done'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
+  });
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
+`;
+
+/** Slow server: turn 1 issues a read-only tool call, then DELAYS ~2.5s before
+ *  the follow-up request is answered. That delay window is where the test types
+ *  an interjection. Turn 2 (after the tool result) answers immediately. */
+const slowSource = `
+const http=require('http');
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  let raw=''; req.on('data',c=>raw+=c); req.on('end',()=>{
+    const body=JSON.parse(raw||'{}');
+    const msgs=body.messages||[];
+    const toolResults=msgs.filter(m=>m.role==='tool').length;
+    const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+    const send=()=>{
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      if(toolResults<1){
+        res.write(c({tool_calls:[{index:0,id:'call_1',type:'function',function:{name:'list_dir',arguments:'{}'}}]}));
+        res.write(c({},'tool_calls'));
+      } else {
+        res.write(c({content:'STEER-ACK'})); res.write(c({},'stop'));
+      }
+      res.end('data: [DONE]\\n\\n');
+    };
+    // Slow the FIRST decision so the user has time to type mid-run.
+    if(toolResults<1) setTimeout(send, 2500); else send();
   });
 }).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
 `;
@@ -116,13 +146,18 @@ beforeAll(async () => {
   const a = await startServer(approvalSource, "approval");
   approvalMock = a.proc;
   BASE_APPROVAL = `http://127.0.0.1:${a.port}`;
+  const sl = await startServer(slowSource, "slow");
+  slowMock = sl.proc;
+  BASE_SLOW = `http://127.0.0.1:${sl.port}`;
   await waitPort(BASE);
   await waitPort(BASE_APPROVAL);
+  await waitPort(BASE_SLOW);
 });
 
 afterAll(() => {
   mock?.kill();
   approvalMock?.kill();
+  slowMock?.kill();
 });
 
 function runInteractive(
@@ -162,6 +197,7 @@ function runInteractivePaced(
   lines: string[],
   cwd: string,
   base = BASE,
+  delays?: number[],
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, [tsxCli, cli], {
@@ -196,9 +232,10 @@ function runInteractivePaced(
         p.stdin.end();
         return;
       }
+      const wait = delays?.[i] ?? delays?.[delays.length - 1] ?? 1500;
       p.stdin.write(lines[i] + "\n");
       i++;
-      setTimeout(send, 1500); // give async bash time to complete
+      setTimeout(send, wait); // default: give async tool work time to complete
     };
     send();
     const timer = setTimeout(() => {
@@ -291,4 +328,24 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(out).toContain("本会话已允许，自动放行");
     expect(out).toContain("done");
   }, 25_000);
+
+  it("REGRESSION: readline stays live mid-run so interjections really steer (ADR 0009)", async () => {
+    // P2's promise: typing while the model is working injects a next-step
+    // correction. That is ONLY possible if readline is NOT paused during the
+    // run. A paused readline buffers the line until the run ends, at which
+    // point `state.running` is already null and it becomes a fresh prompt.
+    const out = await runInteractivePaced(
+      ["先看一下目录", "改成只看 src 目录", "/exit"],
+      dir,
+      BASE_SLOW,
+      // Give the steered turn time to finish before /exit closes the process:
+      // the second line lands at ~1.5s, the slow mock answers at ~2.5s, and the
+      // follow-up request needs a moment too.
+      [1500, 4000],
+    );
+    // The interjection must have been accepted WHILE running.
+    expect(out).toContain("已注入矫正");
+    // And the model continued to completion after the steer landed.
+    expect(out).toContain("STEER-ACK");
+  }, 30_000);
 });

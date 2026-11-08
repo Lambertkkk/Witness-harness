@@ -43,9 +43,22 @@ function splitOnSeparators(
   const parts: string[] = [];
   let cur = "";
   let quote: string | null = null;
+  let escaped = false;
   const chars = [...command];
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i]!;
+    // A backslash escapes the NEXT character (both inside and outside quotes),
+    // so `"He said \"hello\"; next"` must not close the string at the inner `"`.
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
     if (quote) {
       cur += ch;
       if (ch === quote) quote = null;
