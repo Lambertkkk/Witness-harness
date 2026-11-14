@@ -435,4 +435,10 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(existsSync(join(home, "AGENTS.md"))).toBe(false);
     expect(existsSync(join(dir, "AGENTS.md"))).toBe(false);
   }, 30_000);
+
+  it("/undo reports when no checkpoint exists instead of crashing", () => {
+    // Fresh session, no turns have run -> there is no snapshot to restore.
+    const out = runInteractive("/undo\n/exit\n", dir).stdout;
+    expect(out).toContain("没有可回滚的检查点");
+  });
 });

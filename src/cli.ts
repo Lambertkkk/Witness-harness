@@ -33,6 +33,7 @@ import {
   loadInstructionSources,
   globalInstructionsFile,
 } from "./core/prompt.js";
+import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 
@@ -567,6 +568,7 @@ function printHelp(): void {
     ["/mcp", "MCP server 状态"],
     ["/memory", "查看生效的长期记忆"],
     ["/remember [g|p] 文本", "写入记忆（需确认；g=全局 p=项目）"],
+    ["/undo", "撤销上一轮：对话与工作区一起回滚"],
     ["/new", "新会话"],
     ["/cleanup", "清理旧会话"],
     ["/help", "显示帮助"],
@@ -754,6 +756,34 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
           );
         }
         output.write("");
+      }
+      rl.prompt();
+      return;
+    }
+
+    if (text === "/undo") {
+      if (!session) {
+        output.write(pc.yellow("  没有活动会话\n"));
+        rl.prompt();
+        return;
+      }
+      const repo = new ShadowRepo(cfg.workspaceRoot);
+      const r = undoLastTurn(session, repo);
+      if (!r.ok) {
+        const msg =
+          r.reason === "no-checkpoint"
+            ? "  没有可回滚的检查点（本会话还没有带快照的回合）\n"
+            : r.reason === "git-unavailable"
+              ? "  git 不可用，无法回滚工作区\n"
+              : "  工作区回滚失败，对话未改动（保持一致）\n";
+        output.write(pc.yellow(msg));
+      } else {
+        output.write(
+          pc.green(
+            `  ↩ 已撤销上一轮：对话回到检查点，工作区还原到 ${r.commit.slice(0, 8)}（${r.files} 文件）\n`,
+          ),
+        );
+        output.write(pc.dim("  可继续输入新指令，或再按 /undo 往前撤\n"));
       }
       rl.prompt();
       return;

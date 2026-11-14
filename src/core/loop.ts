@@ -16,6 +16,7 @@ import { ContextManager, LoopDetector } from "./compression.js";
 import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
 import { makeToolContext, finalizeResult } from "../tools/helpers.js";
+import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 
 export type RunInput = {
   /** User prompt for this run. */
@@ -49,6 +50,8 @@ export class AgentLoop {
   private context: ContextManager;
   private loopDetector: LoopDetector;
   readonly usage = new UsageTracker();
+  /** Shadow git repo for /undo workspace restore (ADR 0013). */
+  readonly shadow: ShadowRepo;
   /** Files newly created by write_file in the current run (visibility only). */
   private createdFiles = new Set<string>();
 
@@ -72,6 +75,8 @@ export class AgentLoop {
         : "");
     this.context = new ContextManager(cfg);
     this.loopDetector = new LoopDetector(cfg);
+    this.shadow = new ShadowRepo(cfg.workspaceRoot);
+    writeShadowMarker(cfg.workspaceRoot);
   }
 
   private currentInput: RunInput | undefined;
@@ -125,10 +130,15 @@ export class AgentLoop {
         }
 
         const turnId = this.session.newTurnId();
+        // Snapshot the workspace BEFORE the turn runs. This is the restore
+        // point /undo uses to keep disk state in sync with the conversation.
+        const workspaceCommit =
+          this.shadow.snapshot(`turn ${turnId}`) ?? undefined;
         this.session.append({
           type: "turn/start",
           turnId,
           trigger: prompt === input.prompt ? "user" : "steer",
+          ...(workspaceCommit ? { workspaceCommit } : {}),
         } as Omit<Event, "seq"> as Event);
         this.session.append({
           type: "item/user",

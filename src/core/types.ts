@@ -63,6 +63,8 @@ export type Event =
       type: "turn/start";
       turnId: TurnId;
       trigger: "user" | "resume" | "steer";
+      /** Shadow-git commit hash of the workspace BEFORE this turn (ADR 0013). */
+      workspaceCommit?: string;
     }
   | {
       seq: Seq;
@@ -121,6 +123,16 @@ export type Event =
       endSeq: Seq;
       by: "compaction" | "prune";
       summary: string;
+    }
+  /** Time-travel rollback: events AFTER `atSeq` are hidden from the projection.
+   *  Append-only invariant preserved; workspace files are restored separately
+   *  by the shadow git repo (ADR 0013). */
+  | {
+      seq: Seq;
+      type: "thread/rollback";
+      atSeq: Seq;
+      toTurnId: TurnId;
+      workspaceCommit: string;
     }
   | {
       seq: Seq;

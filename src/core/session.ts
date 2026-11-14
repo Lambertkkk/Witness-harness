@@ -174,7 +174,20 @@ export class Session {
       )
       .sort((a, b) => (a.startSeq as number) - (b.startSeq as number));
 
+    // A thread/rollback hides EVERYTHING after `atSeq` (append-only log keeps
+    // the events for audit, but the model must not see them). Only the LAST
+    // rollback is active, so repeated /undo keeps walking further back.
+    const rollbacks = this.events.filter(
+      (e): e is Extract<Event, { type: "thread/rollback" }> =>
+        e.type === "thread/rollback",
+    );
+    const activeRollback = rollbacks.at(-1);
+    const cutoff = activeRollback
+      ? (activeRollback.atSeq as number)
+      : Number.POSITIVE_INFINITY;
+
     const isMasked = (seq: Seq): boolean =>
+      (seq as number) > cutoff ||
       masks.some(
         (m) =>
           (seq as number) >= (m.startSeq as number) &&
@@ -183,6 +196,7 @@ export class Session {
 
     const out: Message[] = [];
     for (const e of this.events) {
+      if ((e.seq as number) > cutoff) continue; // rolled back
       if ((e.seq as number) <= 1) continue; // thread/meta
       if (
         e.type === "turn/start" ||
@@ -190,7 +204,8 @@ export class Session {
         e.type === "request/header" ||
         e.type === "approval/request" ||
         e.type === "approval/decision" ||
-        e.type === "inbox/splice"
+        e.type === "inbox/splice" ||
+        e.type === "thread/rollback"
       )
         continue;
       if (e.type === "surface/replace") {

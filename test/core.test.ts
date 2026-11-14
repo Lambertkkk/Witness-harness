@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Config } from "../src/core/types.js";
+import type { Config, Event } from "../src/core/types.js";
 import { loadConfig } from "../src/core/config.js";
 import { Session } from "../src/core/session.js";
 import {
@@ -37,6 +37,7 @@ import { sanitizeMcpName } from "../src/core/mcp.js";
 import { withFileLock, overlap } from "../src/core/pathlock.js";
 import { renderMarkdown, displayWidth } from "../src/tools/markdown.js";
 import { cleanChildEnv, redactSecrets } from "../src/tools/env.js";
+import { ShadowRepo, undoLastTurn } from "../src/core/checkpoint.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
@@ -1160,5 +1161,131 @@ describe("Child-process env hygiene + output redaction (security)", () => {
       else process.env[k] = prev;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
+  let dir: string;
+  let cfg: Config;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "lh-undo-"));
+    cfg = makeCfg(dir);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("restores file content AND deletes files added after the checkpoint", () => {
+    writeFileSync(join(dir, "a.txt"), "v1");
+    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "junk.js"), "junk");
+    const repo = new ShadowRepo(dir);
+    const c1 = repo.snapshot("t1");
+    expect(c1).toBeTruthy();
+
+    writeFileSync(join(dir, "a.txt"), "v2");
+    writeFileSync(join(dir, "added.txt"), "new");
+    repo.snapshot("t2");
+
+    expect(repo.restore(c1!)).toBe(true);
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("v1");
+    expect(existsSync(join(dir, "added.txt"))).toBe(false);
+    // Excluded dirs are never touched.
+    expect(existsSync(join(dir, "node_modules", "junk.js"))).toBe(true);
+    // No .git created in the user's workspace.
+    expect(existsSync(join(dir, ".git"))).toBe(false);
+  });
+
+  it("REGRESSION: conversation and disk roll back together (no desync)", () => {
+    writeFileSync(join(dir, "code.ts"), "original");
+    const repo = new ShadowRepo(dir);
+    const s = Session.create(cfg);
+
+    // Turn 1: user + assistant + a file change.
+    const t1 = s.newTurnId();
+    const c1 = repo.snapshot("turn 1")!;
+    s.append({
+      type: "turn/start",
+      turnId: t1,
+      trigger: "user",
+      workspaceCommit: c1,
+    } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t1, content: "改文件" } as Omit<
+      Event,
+      "seq"
+    > as Event);
+    writeFileSync(join(dir, "code.ts"), "changed-by-agent");
+    s.append({ type: "item/assistant", turnId: t1, content: "已改" } as Omit<
+      Event,
+      "seq"
+    > as Event);
+    s.append({ type: "turn/end", turnId: t1, reason: "completed" } as Omit<
+      Event,
+      "seq"
+    > as Event);
+
+    // Turn 2 also gets a checkpoint.
+    const t2 = s.newTurnId();
+    const c2 = repo.snapshot("turn 2")!;
+    s.append({
+      type: "turn/start",
+      turnId: t2,
+      trigger: "user",
+      workspaceCommit: c2,
+    } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t2, content: "再改" } as Omit<
+      Event,
+      "seq"
+    > as Event);
+    s.append({ type: "item/assistant", turnId: t2, content: "又改了" } as Omit<
+      Event,
+      "seq"
+    > as Event);
+
+    const before = s.deriveMessages().length;
+    expect(before).toBeGreaterThanOrEqual(4);
+
+    const r = undoLastTurn(s, repo);
+    expect(r.ok).toBe(true);
+    // Disk restored to before turn 2 (i.e. "changed-by-agent", not original).
+    expect(readFileSync(join(dir, "code.ts"), "utf8")).toBe("changed-by-agent");
+    // Conversation no longer contains turn-2 messages.
+    const msgs = s.deriveMessages();
+    expect(
+      msgs.some((m) => typeof m.content === "string" && m.content === "再改"),
+    ).toBe(false);
+    expect(
+      msgs.some((m) => typeof m.content === "string" && m.content === "改文件"),
+    ).toBe(true);
+    // Log still has the events (append-only), plus a rollback marker.
+    expect(s.all.some((e) => e.type === "thread/rollback")).toBe(true);
+  });
+
+  it("repeated /undo walks further back", () => {
+    writeFileSync(join(dir, "f.txt"), "0");
+    const repo = new ShadowRepo(dir);
+    const s = Session.create(cfg);
+    for (let i = 1; i <= 3; i++) {
+      const t = s.newTurnId();
+      const c = repo.snapshot(`turn ${i}`)!;
+      s.append({
+        type: "turn/start",
+        turnId: t,
+        trigger: "user",
+        workspaceCommit: c,
+      } as Omit<Event, "seq"> as Event);
+      s.append({ type: "item/user", turnId: t, content: `msg${i}` } as Omit<
+        Event,
+        "seq"
+      > as Event);
+      writeFileSync(join(dir, "f.txt"), String(i));
+    }
+    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("2");
+    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("1");
+    // Third undo walks back to the very first checkpoint (state "0").
+    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("0");
+    // No checkpoint left before that one -> fail closed.
+    expect(undoLastTurn(s, repo).ok).toBe(false);
   });
 });

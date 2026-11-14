@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md)。
 
 ## 快速开始
 
@@ -33,12 +33,12 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 
 > **默认工作区**（[ADR 0011](docs/design/0011-default-workplace.md)）：无论从哪个目录启动，witness 都在安装根 `.env` 的 `HARNESS_DEFAULT_CWD` 指向的目录干活；`.env` / `AGENTS.md` / 会话日志都落在该工作区。临时换目录用 `witness --cwd <路径>`。
 >
-> 交互模式（TUI 状态栏型）：`/model 切换模型` · `/think on|off 切换思考` · `/remember g|p <文本> 写长期记忆` · `/memory 查看记忆` · `a` 让某条敏感命令本会话不再问 · `Ctrl+R 展开思维链` · `Ctrl+C 中断（连按两次退出）` · `/new 新会话` · `/help 看全部命令` · `/status 查看状态`
+> 交互模式（TUI 状态栏型）：`/model 切换模型` · `/think on|off 切换思考` · `/remember g|p <文本> 写长期记忆` · `/memory 查看记忆` · `/undo 撤销上一轮（对话+磁盘）` · `a` 让某条敏感命令本会话不再问 · `Ctrl+R 展开思维链` · `Ctrl+C 中断（连按两次退出）` · `/new 新会话` · `/help 看全部命令` · `/status 查看状态`
 
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（45 个测试，不需要 API key）
+pnpm test          # vitest（95 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -70,6 +70,7 @@ pnpm test          # vitest（45 个测试，不需要 API key）
 | PTC | [ADR 0008](docs/design/0008-ptc.md)：`run_script` 直接跑 JS/Py 小脚本，批量编码省 80% 往返；危险特征继承 bash 审批 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 | 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
+| 回滚 | [ADR 0013](docs/design/0013-undo-checkpoint.md)：`/undo` 用影子 Git 仓库让**对话与磁盘一起回退**到上一轮，不碰用户真实 git、工作区不产生 `.git` |
 | 长期记忆 | [ADR 0010](docs/design/0010-long-term-memory.md)：全局 `~/.witness-harness/AGENTS.md` + 项目 `AGENTS.md` 双级；`/remember` 写入需确认、`/memory` 查看 |
 
 ## 目录
@@ -87,12 +88,12 @@ src/
   tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        66 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区、环境安全）
+  core.test.ts        69 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区、环境安全、/undo）
   integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
-  interactive.test.ts 11 个交互 TUI 端到端（含运行中插话、记忆写入确认）
+  interactive.test.ts 12 个交互 TUI 端到端（含运行中插话、记忆写入确认、/undo）
 docs/
-  design/0001..0012   已确认决策与验证记录
+  design/0001..0013   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -102,7 +103,8 @@ docs/
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
-- ✅ `pnpm test` **91/91**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
+- ✅ `pnpm test` **95/95**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -144,6 +146,12 @@ docs/
   导致 dotenv 注入的 `DEEPSEEK_API_KEY`/`LONGCAT_API_KEY` 全量进入子进程。探针实测
   `console.log(process.env)` 可直接读出。现用 [ADR 0012](docs/design/0012-child-process-env-hygiene.md)
   的双层防护：黑名单剥凭据（保留工具链）+ 输出遮罩（含流式 `onUpdate`）。
+
+### 第七轮：/undo 一致性回滚（评审「上下文与磁盘失步」）
+- 评审指出 Event Sourcing 只记对话、不记文件系统状态，只回滚对话会让模型上下文与
+  真实工作区彻底失步。现用 [ADR 0013](docs/design/0013-undo-checkpoint.md) 的影子 Git
+  仓库在每轮 `turn/start` 打快照，`/undo` **先还原磁盘、再遮蔽对话**（失败则两者都不动），
+  append-only 日志不截断。真实 CLI 端到端验证：模型改文件 → `/undo` → 内容精确还原。
 
 ## 已知小问题
 
