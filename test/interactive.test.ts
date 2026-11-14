@@ -33,10 +33,28 @@ const tsxCli = resolve(root, "node_modules", "tsx", "dist", "cli.mjs");
 let BASE = "";
 let BASE_APPROVAL = "";
 let BASE_SLOW = "";
+let BASE_FLAKY = "";
 
 let mock: ChildProcess | undefined;
 let approvalMock: ChildProcess | undefined;
 let slowMock: ChildProcess | undefined;
+let flakyMock: ChildProcess | undefined;
+
+/** Fails the FIRST request with 401, then answers normally -> tests /retry. */
+const flakySource = `
+const http=require('http');
+let n=0;
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  let raw=''; req.on('data',c=>raw+=c); req.on('end',()=>{
+    n++;
+    if(n===1){ res.writeHead(401,{'Content-Type':'application/json'}); res.end(JSON.stringify({error:{message:'Invalid API key'}})); return; }
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+    res.write(c({content:'RETRY-OK'})); res.write(c({},'stop')); res.end('data: [DONE]\\n\\n');
+  });
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
+`;
 
 /** Plain-answer server for /think etc. */
 const mockSource = `
@@ -156,15 +174,20 @@ beforeAll(async () => {
   const sl = await startServer(slowSource, "slow");
   slowMock = sl.proc;
   BASE_SLOW = `http://127.0.0.1:${sl.port}`;
+  const fl = await startServer(flakySource, "flaky");
+  flakyMock = fl.proc;
+  BASE_FLAKY = `http://127.0.0.1:${fl.port}`;
   await waitPort(BASE);
   await waitPort(BASE_APPROVAL);
   await waitPort(BASE_SLOW);
+  await waitPort(BASE_FLAKY);
 });
 
 afterAll(() => {
   mock?.kill();
   approvalMock?.kill();
   slowMock?.kill();
+  flakyMock?.kill();
 });
 
 function runInteractive(
@@ -440,5 +463,25 @@ describe("Interactive UX (ADR 0006)", () => {
     // Fresh session, no turns have run -> there is no snapshot to restore.
     const out = runInteractive("/undo\n/exit\n", dir).stdout;
     expect(out).toContain("没有可回滚的检查点");
+  });
+
+  it("REGRESSION: /retry re-runs the failed prompt and succeeds (ADR 0014)", async () => {
+    const out = await runInteractivePaced(
+      ["做一件事", "/retry", "/exit"],
+      dir,
+      BASE_FLAKY,
+      [2500, 3500],
+    );
+    // First attempt fails and advertises the retry path.
+    expect(out).toContain("运行失败（auth）");
+    expect(out).toContain("/retry");
+    // Second attempt hits the (now successful) mock.
+    expect(out).toContain("↻ 重试（上次 auth）");
+    expect(out).toContain("RETRY-OK");
+  }, 30_000);
+
+  it("/retry without a prior failure is a friendly no-op", () => {
+    const out = runInteractive("/retry\n/exit\n", dir).stdout;
+    expect(out).toContain("没有失败的指令可重试");
   });
 });

@@ -156,6 +156,13 @@ class InteractiveState {
   popSteer(): string | undefined {
     return this.steerQueue.shift();
   }
+  /** Last run that failed, so /retry can re-run the identical prompt. */
+  lastFailure: {
+    prompt: string;
+    kind: string;
+    message: string;
+    advice: string;
+  } | null = null;
   signature(name: string, reason: string): string {
     return `${name}\0${reason}`;
   }
@@ -174,6 +181,8 @@ class Renderer {
   private stepNum = 0;
   private heartbeatActive = false;
   private hasFailureDetail = false;
+  /** Prompt of the run being rendered (for /retry bookkeeping). */
+  currentPrompt = "";
   usageTracker: UsageTracker | undefined;
 
   constructor(private cfg: Config) {
@@ -379,9 +388,17 @@ class Renderer {
 
       case "failure":
         this.hasFailureDetail = true;
+        // Remember it so the user can hit /retry instead of retyping.
+        state.lastFailure = {
+          prompt: this.currentPrompt,
+          kind: e.kind,
+          message: e.message,
+          advice: e.advice,
+        };
         this.line(
           pc.red(`\n  ✗ 运行失败（${e.kind}）：${truncate(e.message, 160)}\n`) +
-            pc.yellow(`    → ${e.advice}\n`),
+            pc.yellow(`    → ${e.advice}\n`) +
+            pc.dim(`    · 输入 /retry 用相同指令重试\n`),
         );
         break;
 
@@ -402,6 +419,7 @@ class Renderer {
 
       case "agent_end":
         this.clearHeartbeat();
+        if (e.reason === "completed") state.lastFailure = null; // nothing to retry
         if (e.reason === "aborted")
           this.line(pc.yellow("[已中断，会话已保留]\n"));
         if (e.reason === "error" && !this.hasFailureDetail)
@@ -481,8 +499,10 @@ async function runOnce(
   session: Session,
   prompt: string,
   mode: Mode,
+  opts: { resumeLastUserTurn?: boolean } = {},
 ): Promise<void> {
   const renderer = mode === "interactive" ? new Renderer(cfg) : undefined;
+  if (renderer) renderer.currentPrompt = prompt;
   const sink =
     mode === "json"
       ? jsonSink()
@@ -515,6 +535,7 @@ async function runOnce(
       steering: mode === "interactive" ? () => state.popSteer() : undefined,
       onEvent: sink,
       onTodos: (t) => renderer?.onTodos(t),
+      resumeLastUserTurn: opts.resumeLastUserTurn,
     });
   } finally {
     if (state.running === controller) state.running = null;
@@ -637,6 +658,7 @@ function printHelp(): void {
     ["/memory", "查看生效的长期记忆"],
     ["/remember [g|p] 文本", "写入记忆（需确认；g=全局 p=项目）"],
     ["/undo", "撤销上一轮：对话与工作区一起回滚"],
+    ["/retry", "重试上一次失败的指令"],
     ["/new", "新会话"],
     ["/cleanup", "清理旧会话"],
     ["/help", "显示帮助"],
@@ -826,6 +848,31 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         output.write("");
       }
       rl.prompt();
+      return;
+    }
+
+    if (text === "/retry") {
+      const f = state.lastFailure;
+      if (!f) {
+        output.write(pc.dim("  没有失败的指令可重试\n"));
+        rl.prompt();
+        return;
+      }
+      output.write(
+        pc.dim(`  ↻ 重试（上次 ${f.kind}）：${truncate(f.prompt, 60)}\n`),
+      );
+      // Keep the failure record until the retry actually succeeds, so a second
+      // /retry still works if this attempt fails again.
+      // NOTE: readline stays live (ADR 0009) — never rl.pause() here.
+      try {
+        // The prompt is already in the log from the failed attempt; reuse it
+        // instead of appending a duplicate user message.
+        await runOnce(cfg, session!, f.prompt, "interactive", {
+          resumeLastUserTurn: true,
+        });
+      } finally {
+        rl.prompt();
+      }
       return;
     }
 

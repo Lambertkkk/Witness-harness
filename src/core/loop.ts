@@ -36,6 +36,12 @@ export type RunInput = {
   /** Injected after each tool batch (used by --json consumers if needed). */
   onEvent?: (e: StreamEvent) => void;
   onTodos?: (todos: { content: string; status: string }[]) => void;
+  /**
+   * Retry mode: the SAME prompt is already in the log (an earlier attempt
+   * failed). Do NOT append a duplicate `item/user` — just continue the last
+   * user turn, so the model doesn't see the question twice.
+   */
+  resumeLastUserTurn?: boolean;
 };
 
 export type RunResult = {
@@ -124,6 +130,8 @@ export class AgentLoop {
 
     let prompt: string | undefined = input.prompt;
     let finalReason: RunResult["reason"] = "completed";
+    // On a retry the prompt already exists in the log; skip re-appending it.
+    let skipUserAppend = input.resumeLastUserTurn === true;
 
     try {
       while (prompt !== undefined) {
@@ -143,11 +151,15 @@ export class AgentLoop {
           trigger: prompt === input.prompt ? "user" : "steer",
           ...(workspaceCommit ? { workspaceCommit } : {}),
         } as Omit<Event, "seq"> as Event);
-        this.session.append({
-          type: "item/user",
-          turnId,
-          content: prompt,
-        } as Omit<Event, "seq"> as Event);
+        if (skipUserAppend) {
+          skipUserAppend = false; // only the first turn reuses the old message
+        } else {
+          this.session.append({
+            type: "item/user",
+            turnId,
+            content: prompt,
+          } as Omit<Event, "seq"> as Event);
+        }
         this.emit({ type: "turn_start", turnId });
 
         const turn = await this.runTurn(turnId, signal);

@@ -33,12 +33,12 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 
 > **默认工作区**（[ADR 0011](docs/design/0011-default-workplace.md)）：无论从哪个目录启动，witness 都在安装根 `.env` 的 `HARNESS_DEFAULT_CWD` 指向的目录干活；`.env` / `AGENTS.md` / 会话日志都落在该工作区。临时换目录用 `witness --cwd <路径>`。
 >
-> 交互模式（TUI 状态栏型）：`/model 切换模型` · `/think on|off 切换思考` · `/remember g|p <文本> 写长期记忆` · `/memory 查看记忆` · `/undo 撤销上一轮（对话+磁盘）` · `a` 让某条敏感命令本会话不再问 · `Ctrl+R 展开思维链` · `Ctrl+C 中断（连按两次退出）` · `/new 新会话` · `/help 看全部命令` · `/status 查看状态`
+> 交互模式（TUI 状态栏型）：`/model 切换模型` · `/think on|off 切换思考` · `/remember g|p <文本> 写长期记忆` · `/memory 查看记忆` · `/undo 撤销上一轮（对话+磁盘）` · `/retry 重试上次失败的指令` · `a` 让某条敏感命令本会话不再问 · `Ctrl+R 展开思维链` · `Ctrl+C 中断（连按两次退出）` · `/new 新会话` · `/help 看全部命令` · `/status 查看状态`
 
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（105 个测试，不需要 API key）
+pnpm test          # vitest（108 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -90,9 +90,9 @@ src/
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
   core.test.ts        69 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区、环境安全、/undo）
-  integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
+  integration.test.ts 11 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
-  interactive.test.ts 12 个交互 TUI 端到端（含运行中插话、记忆写入确认、/undo）
+  interactive.test.ts 14 个交互 TUI 端到端（含运行中插话、记忆、/undo、/retry）
   reliability.test.ts 10 个可靠性测试（失败分类、空闲超时看门狗、逐行刷新）
 docs/
   design/0001..0014   已确认决策与验证记录
@@ -106,7 +106,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **105/105**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **108/108**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -164,6 +164,9 @@ docs/
 - **重试静默**：退避期间显示 `↻ 请求失败（HTTP 503），2.0s 后重试 1/3`。
 - **流式憋一段**：`text_delta` 原来只在 `\n` 时 flush。现按句读/逗号/半屏宽度及时切分，
   中文长段落也能渐进输出（实测增长采样点 18 个）；心跳改为 `\r\x1b[2K` 单行原地重绘，无残影。
+- **失败后一键重试**：失败提示追加 `· 输入 /retry`，`/retry` 用相同指令重跑，
+  且**不重复插入 user 消息**（`resumeLastUserTurn`）；与 adapter 内部自动重试分层——
+  503 等瞬时故障被自动消化，401 等不可重试错误才需要 `/retry`。
 
 ## 已知小问题
 

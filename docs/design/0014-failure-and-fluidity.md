@@ -47,13 +47,28 @@
 `DeepSeekAdapter.onRetry` 回调接到 loop 的 emit，TUI 显示
 `↻ 请求失败（HTTP 503），2.0s 后重试 1/3`。退避不再静默。
 
-### 4. 心跳（`StreamEvent.waiting`）
+### 4. `/retry` — 失败后一键重试（D44 跟进）
 
+失败时 TUI 除打印分类+建议外，额外提示 `· 输入 /retry 用相同指令重试`；
+`/retry` 用**完全相同**的 prompt 重跑。
+
+**关键正确性**：不能重复插入 `item/user`，否则模型会看到两次同样的问题。
+实现为 `RunInput.resumeLastUserTurn`：为 true 时该 turn **只写 `turn/start`，
+不再追加 `item/user`**（话题已在失败那次写进日志），后续 turn 恢复正常追加。
+
+**与自动重试的分层**（实测厘清）：
+- **自动重试**（adapter 内部，3 次指数退避）：处理 429/5xx 等**瞬时**故障。
+  503 常被这一层直接消化，用户甚至看不到失败——这是期望行为。
+- **手动 `/retry`**：只在自动重试**耗尽**（或 401 这类**不可重试**错误）后出现。
+
+失败记录 `state.lastFailure` 只在成功完成时清空，所以连续 `/retry` 始终可用。
+
+### 5. 心跳（`StreamEvent.waiting`）
 `runTurn` 内 2s 间隔发 `waiting`（phase: stream/tool，带已等待秒数）。
 TUI 用 `\r\x1b[2K` **单行原地重绘**，不写换行 → 不刷屏。
 任何实质输出前 `clearHeartbeat()`，杜绝残影。
 
-### 5. 流式逐行刷新
+### 6. 流式逐行刷新
 
 `findFlushPoint(buf, cols)`（`src/tools/text.ts`，CJK 宽度感知）：
 优先换行，其次句读/逗号/空格，超出宽度预算则硬切。
@@ -72,13 +87,19 @@ TUI 用 `\r\x1b[2K` **单行原地重绘**，不写换行 → 不刷屏。
 
 - `reliability.test.ts`（10 条）：失败分类 8 类 + 每条 advice 非空；
   看门狗正常/超时/慢而不断三种情形；flush 断点与硬切。
+- **重试正确性**：`resumeLastUserTurn` 不重复插入 `item/user`——
+  单测断言日志里 user 消息数不变、模型侧问题只有 1 份。
+- 交互：401 失败 → 显示 `/retry` 提示 → `/retry` → 成功（mock 首次失败后成功）；
+  无失败时 `/retry` 是友好 no-op。
 - **真实端到端**（mock server，非单测）：
   - 401 → `kind=auth`，`--print` stderr 打出可操作建议。
   - 只发 1 个 chunk 后静默 → **4.9s 内自动中断**（配置 1.5s 空闲超时），
     `kind=hang`，给出「重试 / 换模型 / /undo」建议。**验证前会永久挂住**。
   - 长中文段落（无换行）分 3 字/15ms 流入 → 输出增长采样点 18 个，文本早期即渐进到达。
+  - **`/retry` 全链路**：401 失败 → `· 输入 /retry 用相同指令重试` → `/retry` →
+    成功返回；**服务端确认重试请求里该问题只出现 1 次**（无重复 user 消息）。
 
-105/105 测试通过（新增 10 条）。
+108/108 测试通过（新增 13 条）。
 
 ## 仍待讨论（不擅自定）
 

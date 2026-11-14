@@ -299,6 +299,33 @@ describe("E2E against mock DeepSeek SSE", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it("REGRESSION: resumeLastUserTurn retries WITHOUT duplicating the user message", async () => {
+    scenario = "simple";
+    const s = Session.create(cfg);
+    // First attempt (as if a previous run failed after logging the user msg).
+    await run(cfg, s, "同一个问题");
+    const userCountBefore = s.all.filter((e) => e.type === "item/user").length;
+    expect(userCountBefore).toBe(1);
+
+    // Retry with the same prompt.
+    const loop = new AgentLoop(cfg, s);
+    await loop.run({
+      prompt: "同一个问题",
+      signal: new AbortController().signal,
+      askApproval: async () => "accept",
+      onEvent: () => {},
+      resumeLastUserTurn: true,
+    });
+    const userCountAfter = s.all.filter((e) => e.type === "item/user").length;
+    // The prompt must NOT be appended a second time.
+    expect(userCountAfter).toBe(1);
+    // ...but a new turn still ran.
+    expect(s.all.filter((e) => e.type === "turn/start").length).toBe(2);
+    // And the model-facing history still has exactly one copy of the question.
+    const msgs = s.deriveMessages().filter((m) => m.role === "user");
+    expect(msgs.filter((m) => m.content === "同一个问题")).toHaveLength(1);
+  });
+
   it("simple turn: streams text, emits agent_start/agent_end, persists JSONL", async () => {
     scenario = "simple";
     const s = Session.create(cfg);
