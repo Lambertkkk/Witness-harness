@@ -36,6 +36,7 @@ import { SkillRegistry } from "../src/core/skills.js";
 import { sanitizeMcpName } from "../src/core/mcp.js";
 import { withFileLock, overlap } from "../src/core/pathlock.js";
 import { renderMarkdown, displayWidth } from "../src/tools/markdown.js";
+import { cleanChildEnv, redactSecrets } from "../src/tools/env.js";
 
 function makeCfg(dir: string): Config {
   return loadConfig({
@@ -1074,5 +1075,90 @@ describe("Tool execution smoke (no API key needed)", () => {
       ctx,
     );
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe("Child-process env hygiene + output redaction (security)", () => {
+  it("cleanChildEnv drops credential-shaped var NAMES but keeps PATH", () => {
+    const prev: Record<string, string | undefined> = {};
+    const vars: Record<string, string> = {
+      DEEPSEEK_API_KEY: "sk-secret",
+      LONGCAT_API_KEY: "ak_secret",
+      MY_APP_API_KEY: "abc",
+      AWS_SECRET_ACCESS_KEY: "xyz",
+      GITHUB_TOKEN: "ghp_abc",
+      WITNESS_SAFE_VAR: "keep-me",
+    };
+    for (const [k, v] of Object.entries(vars)) {
+      prev[k] = process.env[k];
+      process.env[k] = v;
+    }
+    try {
+      const env = cleanChildEnv();
+      expect(env.PATH).toBe(process.env.PATH);
+      expect(env.WITNESS_SAFE_VAR).toBe("keep-me");
+      expect(env.DEEPSEEK_API_KEY).toBeUndefined();
+      expect(env.LONGCAT_API_KEY).toBeUndefined();
+      expect(env.MY_APP_API_KEY).toBeUndefined();
+      expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(env.GITHUB_TOKEN).toBeUndefined();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("cleanChildEnv drops innocuously-NAMED vars holding a credential VALUE", () => {
+    const k = "WITNESS_INNOCENT_LOOKING";
+    const prev = process.env[k];
+    process.env[k] = "prefix sk-410dc4b7d2d14e869ceb72f28a07f3e4 suffix";
+    try {
+      expect(cleanChildEnv()[k]).toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env[k];
+      else process.env[k] = prev;
+    }
+  });
+
+  it("redactSecrets masks key-shaped substrings in tool output", () => {
+    const out = redactSecrets(
+      "stdout: sk-410dc4b7d2d14e869ceb72f28a07f3e4 and ak_2e46pw9Gc80B0Uj0aA69a4uZ4Dl1d",
+    );
+    expect(out).not.toContain("sk-410dc4");
+    expect(out).not.toContain("ak_2e46");
+    expect(out.match(/\[REDACTED\]/g)).toHaveLength(2);
+    // Normal text is untouched.
+    expect(redactSecrets("hello 123 world")).toBe("hello 123 world");
+  });
+
+  it("REGRESSION: run_script cannot read API keys from process.env", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lh-env-"));
+    const cfg = makeCfg(dir);
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => true,
+    );
+    const k = "WITNESS_CANARY_SECRET";
+    const prev = process.env[k];
+    process.env[k] = "LEAKED-CANARY-12345";
+    try {
+      const r = await byName["run_script"]!.execute(
+        {
+          language: "js",
+          code: `console.log('C=' + (process.env.WITNESS_CANARY_SECRET ?? 'MISSING'))`,
+        },
+        ctx,
+      );
+      expect(String(r.content)).toContain("C=MISSING");
+      expect(String(r.content)).not.toContain("LEAKED-CANARY");
+    } finally {
+      if (prev === undefined) delete process.env[k];
+      else process.env[k] = prev;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

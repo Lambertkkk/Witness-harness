@@ -9,6 +9,7 @@ import type {
   ToolResult,
 } from "../core/types.js";
 import { finalizeResult } from "./helpers.js";
+import { cleanChildEnv, redactSecrets } from "./env.js";
 
 const runScriptSchema = z.object({
   language: z
@@ -113,6 +114,9 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           cwd,
           timeout,
           signal: ctx.signal,
+          // A model-generated script must NOT inherit API keys / tokens that
+          // dotenv injected into process.env. Deny-list keeps toolchains intact.
+          env: cleanChildEnv(),
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "";
@@ -134,6 +138,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
                 cwd,
                 timeout,
                 signal: ctx.signal,
+                env: cleanChildEnv(),
                 stdio: ["ignore", "pipe", "pipe"],
               });
               wire(child, false);
@@ -142,7 +147,9 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             settled = true;
             if (timer) clearTimeout(timer);
             cleanup();
-            const out = `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`;
+            const out = redactSecrets(
+              `$ run_script(${a.language})\n--- error ---\n${err.message}\n[exit code: null]`,
+            );
             resolve(finalizeResult(out, cfg, true, "run_script"));
           });
           c.on("close", (code, signal) => {
@@ -150,16 +157,18 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             settled = true;
             if (timer) clearTimeout(timer);
             cleanup();
-            const out = [
-              `$ run_script(${a.language})`,
-              stdout && `\n--- stdout ---\n${stdout}`,
-              stderr && `\n--- stderr ---\n${stderr}`,
-              killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
-              signal && `\n[killed by signal: ${signal}]`,
-              !signal && `\n[exit code: ${code ?? "null"}]`,
-            ]
-              .filter(Boolean)
-              .join("");
+            const out = redactSecrets(
+              [
+                `$ run_script(${a.language})`,
+                stdout && `\n--- stdout ---\n${stdout}`,
+                stderr && `\n--- stderr ---\n${stderr}`,
+                killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
+                signal && `\n[killed by signal: ${signal}]`,
+                !signal && `\n[exit code: ${code ?? "null"}]`,
+              ]
+                .filter(Boolean)
+                .join(""),
+            );
             const failed = (code ?? 1) !== 0 || killed || !!signal;
             resolve(
               out.length > cfg.bashMaxChars

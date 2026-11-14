@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md)。
 
 ## 快速开始
 
@@ -87,12 +87,12 @@ src/
   tools/            工具 + 路径约束 + 结果落盘/裁剪 + bash 分类
   cli.ts            交互 TUI / --json / --print / --resume / --sessions / --provider
 test/
-  core.test.ts        62 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区）
+  core.test.ts        66 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区、环境安全）
   integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
   interactive.test.ts 11 个交互 TUI 端到端（含运行中插话、记忆写入确认）
 docs/
-  design/0001..0011   已确认决策与验证记录
+  design/0001..0012   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -102,7 +102,7 @@ docs/
 
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
-- ✅ `pnpm test` **87/87**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **91/91**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -138,6 +138,12 @@ docs/
    `files_created` 事件，TUI 打印「⚑ 本轮新建 N 个文件（未自动清理）」；**只提示，绝不自动删**。
 2. **LongCat 提示词指向不存在的工具**：`supportsWebTools=false` 时仍写「用 web_search/web_fetch
    查证」。已按能力条件化，无 web 工具时改为「如实告知或用 bash 本地确认，不要写联网爬虫脚本」。
+
+### 第六轮：子进程环境安全（实测漏洞）
+- **API key 对模型可读**：`run_script` 的 `spawn` 未传 `env`、`bash` 显式 `...process.env`，
+  导致 dotenv 注入的 `DEEPSEEK_API_KEY`/`LONGCAT_API_KEY` 全量进入子进程。探针实测
+  `console.log(process.env)` 可直接读出。现用 [ADR 0012](docs/design/0012-child-process-env-hygiene.md)
+  的双层防护：黑名单剥凭据（保留工具链）+ 输出遮罩（含流式 `onUpdate`）。
 
 ## 已知小问题
 

@@ -7,6 +7,7 @@ import type {
   ToolResult,
 } from "../core/types.js";
 import { finalizeResult } from "./helpers.js";
+import { cleanChildEnv, redactSecrets } from "./env.js";
 
 const bashSchema = z.object({
   command: z.string().describe("要执行的命令"),
@@ -169,10 +170,9 @@ export function buildBashTool(cfg: Config): ToolDef {
           cwd,
           timeout,
           signal: ctx.signal,
-          env: {
-            ...process.env,
-            ...(isWin ? { PYTHONIOENCODING: "utf-8", CHCP: "65001" } : {}),
-          },
+          env: cleanChildEnv(
+            isWin ? { PYTHONIOENCODING: "utf-8", CHCP: "65001" } : {},
+          ),
           stdio: ["ignore", "pipe", "pipe"],
         });
 
@@ -183,8 +183,9 @@ export function buildBashTool(cfg: Config): ToolDef {
         child.stdout?.on("data", (d: Buffer) => {
           const s = d.toString("utf8");
           stdout += s;
-          // Stream partial output for long-running commands
-          if (stdout.length > 5000) ctx.onUpdate?.(stdout.slice(-500));
+          // Stream partial output for long-running commands (redacted too).
+          if (stdout.length > 5000)
+            ctx.onUpdate?.(redactSecrets(stdout.slice(-500)));
         });
         child.stderr?.on("data", (d: Buffer) => {
           stderr += d.toString("utf8");
@@ -202,22 +203,26 @@ export function buildBashTool(cfg: Config): ToolDef {
 
         child.on("error", (err) => {
           clearTimeout(timer);
-          const out = `$ ${a.command}\n--- error ---\n${err.message}\n[exit code: null]`;
+          const out = redactSecrets(
+            `$ ${a.command}\n--- error ---\n${err.message}\n[exit code: null]`,
+          );
           resolve(finalizeResult(out, cfg, true, "bash"));
         });
 
         child.on("close", (code, signal) => {
           clearTimeout(timer);
-          const out = [
-            `$ ${a.command}`,
-            stdout && `\n--- stdout ---\n${stdout}`,
-            stderr && `\n--- stderr ---\n${stderr}`,
-            killed && `\n--- error ---\n命令超时（${timeout}ms），已终止`,
-            signal && `\n[killed by signal: ${signal}]`,
-            !signal && `\n[exit code: ${code ?? "null"}]`,
-          ]
-            .filter(Boolean)
-            .join("");
+          const out = redactSecrets(
+            [
+              `$ ${a.command}`,
+              stdout && `\n--- stdout ---\n${stdout}`,
+              stderr && `\n--- stderr ---\n${stderr}`,
+              killed && `\n--- error ---\n命令超时（${timeout}ms），已终止`,
+              signal && `\n[killed by signal: ${signal}]`,
+              !signal && `\n[exit code: ${code ?? "null"}]`,
+            ]
+              .filter(Boolean)
+              .join(""),
+          );
 
           const failed = (code ?? 1) !== 0 || killed || !!signal;
           resolve(
