@@ -17,6 +17,7 @@ import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
 import { makeToolContext, finalizeResult } from "../tools/helpers.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
+import { classifyFailure } from "./failure.js";
 
 export type RunInput = {
   /** User prompt for this run. */
@@ -62,6 +63,8 @@ export class AgentLoop {
     extraPromptSections: string[] = [],
   ) {
     this.adapter = new DeepSeekAdapter(cfg);
+    this.adapter.onRetry = (attempt, maxRetries, delayMs, status) =>
+      this.emit({ type: "retry", attempt, maxRetries, delayMs, status });
     this.tools = [
       ...buildTools(cfg, {
         onTodos: (t) => this.currentInput?.onTodos?.(t),
@@ -174,6 +177,13 @@ export class AgentLoop {
     } catch (e) {
       finalReason = "error";
       this.emit({ type: "error", message: (e as Error).message });
+      const info = classifyFailure(e);
+      this.emit({
+        type: "failure",
+        kind: info.kind,
+        message: info.message,
+        advice: info.advice,
+      });
       this.emitFilesCreated();
       this.emit({
         type: "agent_end",
@@ -215,136 +225,163 @@ export class AgentLoop {
     let step = 0;
     const MAX_STEPS = 100; // hard ceiling; no built-in turn budget per ADR
 
-    while (step++ < MAX_STEPS) {
-      if (signal.aborted) return "aborted";
+    // Soft heartbeat: a single-line "still working" indicator so a slow model
+    // or a long tool doesn't look like a frozen TUI. Emits `waiting` every 2s;
+    // the renderer redraws ONE line with \r (no log spam).
+    let phaseStart = Date.now();
+    let phase: "stream" | "tool" = "stream";
+    const heartbeat = setInterval(() => {
+      this.emit({
+        type: "waiting",
+        waitedMs: Date.now() - phaseStart,
+        phase,
+      });
+    }, 2000);
+    const markPhase = (p: "stream" | "tool") => {
+      phase = p;
+      phaseStart = Date.now();
+    };
+    const stopHeartbeat = () => clearInterval(heartbeat);
 
-      // Zero-LLM-cost compaction before each model request.
-      if (this.context.shouldCompact(this.session)) {
-        this.context.compact(this.session);
-      }
+    try {
+      while (step++ < MAX_STEPS) {
+        if (signal.aborted) return "aborted";
 
-      const stream = this.adapter.stream(this.messages(), this.tools, signal);
-      let done: Awaited<ReturnType<typeof stream.next>> | undefined;
-      let content = "";
-      let reasoning: string | undefined;
-      let toolCalls: { id: string; name: string; arguments: string }[] = [];
-
-      let truncated = false;
-      while (true) {
-        const next = await stream.next();
-        if (next.done) {
-          done = next;
-          break;
+        // Zero-LLM-cost compaction before each model request.
+        if (this.context.shouldCompact(this.session)) {
+          this.context.compact(this.session);
         }
-        const chunk = next.value;
-        switch (chunk.type) {
-          case "text":
-            content += chunk.delta;
-            this.emit({ type: "text_delta", delta: chunk.delta });
+
+        markPhase("stream");
+        const stream = this.adapter.stream(this.messages(), this.tools, signal);
+        let done: Awaited<ReturnType<typeof stream.next>> | undefined;
+        let content = "";
+        let reasoning: string | undefined;
+        let toolCalls: { id: string; name: string; arguments: string }[] = [];
+
+        let truncated = false;
+        while (true) {
+          const next = await stream.next();
+          if (next.done) {
+            done = next;
             break;
-          case "reasoning":
-            reasoning = (reasoning ?? "") + chunk.delta;
-            this.emit({ type: "reasoning_delta", delta: chunk.delta });
-            break;
-          case "tool_calls":
-            toolCalls = chunk.calls;
-            break;
-          case "truncated":
-            truncated = true;
-            this.emit({ type: "truncated", finishReason: chunk.finishReason });
-            break;
-          case "done":
-            break;
+          }
+          const chunk = next.value;
+          switch (chunk.type) {
+            case "text":
+              content += chunk.delta;
+              this.emit({ type: "text_delta", delta: chunk.delta });
+              break;
+            case "reasoning":
+              reasoning = (reasoning ?? "") + chunk.delta;
+              this.emit({ type: "reasoning_delta", delta: chunk.delta });
+              break;
+            case "tool_calls":
+              toolCalls = chunk.calls;
+              break;
+            case "truncated":
+              truncated = true;
+              this.emit({
+                type: "truncated",
+                finishReason: chunk.finishReason,
+              });
+              break;
+            case "done":
+              break;
+          }
         }
-      }
-      const result = done?.value;
-      if (result) {
-        content = result.content ?? content;
-        reasoning = result.reasoningContent ?? reasoning;
-        toolCalls = result.toolCalls.length ? result.toolCalls : toolCalls;
-        // Record token usage
-        if (result.usage) {
-          this.usage.record(
-            this.cfg.model,
-            result.usage.prompt_tokens ?? 0,
-            result.usage.completion_tokens ?? 0,
-            result.usage.prompt_tokens_details?.cached_tokens ?? 0,
-          );
+        const result = done?.value;
+        if (result) {
+          content = result.content ?? content;
+          reasoning = result.reasoningContent ?? reasoning;
+          toolCalls = result.toolCalls.length ? result.toolCalls : toolCalls;
+          // Record token usage
+          if (result.usage) {
+            this.usage.record(
+              this.cfg.model,
+              result.usage.prompt_tokens ?? 0,
+              result.usage.completion_tokens ?? 0,
+              result.usage.prompt_tokens_details?.cached_tokens ?? 0,
+            );
+          }
         }
-      }
 
-      // Persist the assistant message. reasoning_content MUST be stored verbatim.
-      // The adapter already returns flat {id,name,arguments}; do NOT pass through
-      // toToolCalls() (which expects OpenAI's nested function shape) — that would
-      // silently produce name:"" and make LongCat reject the follow-up with
-      // "Cannot resolve tool name for tool_call_id".
-      const internalCalls = toolCalls.map((c) => ({
-        id: asCallId(c.id || `call_${Math.random().toString(36).slice(2)}`),
-        name: c.name,
-        arguments: c.arguments || "{}",
-      }));
-      this.session.append({
-        type: "item/assistant",
-        turnId,
-        content: content || null,
-        ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
-        ...(internalCalls?.length ? { tool_calls: internalCalls } : {}),
-        ...(truncated ? { truncated: true } : {}),
-      } as Omit<Event, "seq"> as Event);
-
-      if (!toolCalls.length) return signal.aborted ? "aborted" : "completed";
-
-      // Log started (two-phase: crash recovery depends on it).
-      for (const c of toolCalls) {
-        this.session.append({
-          type: "item/toolCall",
-          turnId,
-          callId: asCallId(c.id),
+        // Persist the assistant message. reasoning_content MUST be stored verbatim.
+        // The adapter already returns flat {id,name,arguments}; do NOT pass through
+        // toToolCalls() (which expects OpenAI's nested function shape) — that would
+        // silently produce name:"" and make LongCat reject the follow-up with
+        // "Cannot resolve tool name for tool_call_id".
+        const internalCalls = toolCalls.map((c) => ({
+          id: asCallId(c.id || `call_${Math.random().toString(36).slice(2)}`),
           name: c.name,
-          args: c.arguments,
-          started: true,
-        } as Omit<Event, "seq"> as Event);
-      }
-
-      const batch = await this.executeBatch(toolCalls, turnId, signal);
-      for (const r of batch) {
+          arguments: c.arguments || "{}",
+        }));
         this.session.append({
-          type: "item/toolResult",
+          type: "item/assistant",
           turnId,
-          callId: r.callId,
-          ok: r.ok,
-          content: r.content,
-          ...(r.meta ? { meta: r.meta } : {}),
+          content: content || null,
+          ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
+          ...(internalCalls?.length ? { tool_calls: internalCalls } : {}),
+          ...(truncated ? { truncated: true } : {}),
         } as Omit<Event, "seq"> as Event);
-      }
 
-      if (signal.aborted) return "aborted";
-      if (batch.some((r) => r.loopDetected)) {
-        return "budget"; // run() will write turn/end
-      }
+        if (!toolCalls.length) return signal.aborted ? "aborted" : "completed";
 
-      // Live steering: before the next model request in the SAME turn, drain the
-      // steering buffer for a next-step correction. This is what lets the user
-      // type mid-run and have it injected immediately (P2), instead of only after
-      // the whole turn completes.
-      const live = this.currentInput?.steering?.();
-      if (live) {
-        this.session.append({
-          type: "inbox/splice",
-          target: "next-step",
-          content: live,
-        } as Omit<Event, "seq"> as Event);
-        // Push the correction into the model-facing history so the next request
-        // in this turn sees it.
-        this.session.append({
-          type: "item/user",
-          turnId,
-          content: live,
-        } as Omit<Event, "seq"> as Event);
+        // Log started (two-phase: crash recovery depends on it).
+        for (const c of toolCalls) {
+          this.session.append({
+            type: "item/toolCall",
+            turnId,
+            callId: asCallId(c.id),
+            name: c.name,
+            args: c.arguments,
+            started: true,
+          } as Omit<Event, "seq"> as Event);
+        }
+
+        markPhase("tool");
+        const batch = await this.executeBatch(toolCalls, turnId, signal);
+        for (const r of batch) {
+          this.session.append({
+            type: "item/toolResult",
+            turnId,
+            callId: r.callId,
+            ok: r.ok,
+            content: r.content,
+            ...(r.meta ? { meta: r.meta } : {}),
+          } as Omit<Event, "seq"> as Event);
+        }
+
+        if (signal.aborted) return "aborted";
+        if (batch.some((r) => r.loopDetected)) {
+          return "budget"; // run() will write turn/end
+        }
+
+        // Live steering: before the next model request in the SAME turn, drain the
+        // steering buffer for a next-step correction. This is what lets the user
+        // type mid-run and have it injected immediately (P2), instead of only after
+        // the whole turn completes.
+        const live = this.currentInput?.steering?.();
+        if (live) {
+          this.session.append({
+            type: "inbox/splice",
+            target: "next-step",
+            content: live,
+          } as Omit<Event, "seq"> as Event);
+          // Push the correction into the model-facing history so the next request
+          // in this turn sees it.
+          this.session.append({
+            type: "item/user",
+            turnId,
+            content: live,
+          } as Omit<Event, "seq"> as Event);
+        }
+        // else: loop continues -> next model request with tool results in history
       }
-      // else: loop continues -> next model request with tool results in history
+      return "budget";
+    } finally {
+      stopHeartbeat();
     }
-    return "budget";
   }
 
   private async executeBatch(

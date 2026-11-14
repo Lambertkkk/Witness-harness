@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（95 个测试，不需要 API key）
+pnpm test          # vitest（105 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -71,6 +71,7 @@ pnpm test          # vitest（95 个测试，不需要 API key）
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 | 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
 | 回滚 | [ADR 0013](docs/design/0013-undo-checkpoint.md)：`/undo` 用影子 Git 仓库让**对话与磁盘一起回退**到上一轮，不碰用户真实 git、工作区不产生 `.git` |
+| 可靠性 | [ADR 0014](docs/design/0014-failure-and-fluidity.md)：**空闲超时自动中断**（默认 60s 无响应即 abort，不永久挂住）+ 失败分类与可操作建议 + 流式逐行刷新 |
 | 长期记忆 | [ADR 0010](docs/design/0010-long-term-memory.md)：全局 `~/.witness-harness/AGENTS.md` + 项目 `AGENTS.md` 双级；`/remember` 写入需确认、`/memory` 查看 |
 
 ## 目录
@@ -92,8 +93,9 @@ test/
   integration.test.ts 10 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
   interactive.test.ts 12 个交互 TUI 端到端（含运行中插话、记忆写入确认、/undo）
+  reliability.test.ts 10 个可靠性测试（失败分类、空闲超时看门狗、逐行刷新）
 docs/
-  design/0001..0013   已确认决策与验证记录
+  design/0001..0014   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -104,7 +106,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **95/95**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **105/105**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -152,6 +154,16 @@ docs/
   真实工作区彻底失步。现用 [ADR 0013](docs/design/0013-undo-checkpoint.md) 的影子 Git
   仓库在每轮 `turn/start` 打快照，`/undo` **先还原磁盘、再遮蔽对话**（失败则两者都不动），
   append-only 日志不截断。真实 CLI 端到端验证：模型改文件 → `/undo` → 内容精确还原。
+
+### 第八轮：失败处理与 TUI 流畅度
+- **流式请求无空闲超时**（网络挂住即永久冻结 TUI）。现用
+  [ADR 0014](docs/design/0014-failure-and-fluidity.md) 的看门狗：默认 60s 无 chunk 即
+  abort 并真正断开连接；超时不重试（否则 4 分钟更难受）。实测 1.5s 配置下 4.9s 内中断。
+- **失败无信息量**：原来只打 `[出错，详见上方]`。现按 8 类（鉴权/限流/网络/卡死/繁忙/
+  请求错误/中断/未知）分类，每类给可操作建议；`--print` 走 stderr 不污染答案。
+- **重试静默**：退避期间显示 `↻ 请求失败（HTTP 503），2.0s 后重试 1/3`。
+- **流式憋一段**：`text_delta` 原来只在 `\n` 时 flush。现按句读/逗号/半屏宽度及时切分，
+  中文长段落也能渐进输出（实测增长采样点 18 个）；心跳改为 `\r\x1b[2K` 单行原地重绘，无残影。
 
 ## 已知小问题
 

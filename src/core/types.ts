@@ -185,6 +185,18 @@ export type StreamEvent =
   /** Files newly created by write_file during this run. Visibility only —
    *  the harness never auto-deletes user/workspace files. */
   | { type: "files_created"; paths: string[] }
+  /** The provider stream is backing off after a retryable error. */
+  | {
+      type: "retry";
+      attempt: number;
+      maxRetries: number;
+      delayMs: number;
+      status?: number;
+    }
+  /** No chunk arrived for a while: a soft "still working" heartbeat. */
+  | { type: "waiting"; waitedMs: number; phase: "stream" | "tool" }
+  /** An error classified with actionable advice. */
+  | { type: "failure"; kind: string; message: string; advice: string }
   | { type: "error"; message: string };
 
 // ---------- Tool definition ----------
@@ -262,6 +274,8 @@ export type Config = {
   maxParallelToolCalls: number;
   /** Tool timeout in ms. */
   toolTimeoutMs: number;
+  /** Abort a stream if no chunk arrives for this long (hang detection). */
+  streamIdleTimeoutMs: number;
   /** Loop-detection window / repeat threshold. */
   loopWindow: number;
   loopMaxRepeats: number;

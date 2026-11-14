@@ -205,6 +205,11 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
         process.env.HARNESS_TOOL_TIMEOUT_MS,
       300_000,
     ),
+    streamIdleTimeoutMs: num(
+      overrides.streamIdleTimeoutMs?.toString() ??
+        process.env.HARNESS_STREAM_IDLE_TIMEOUT_MS,
+      60_000,
+    ),
     loopWindow: num(
       overrides.loopWindow?.toString() ?? process.env.HARNESS_LOOP_WINDOW,
       10,

@@ -36,6 +36,7 @@ import {
 import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
+import { findFlushPoint } from "./tools/text.js";
 
 type Mode = "interactive" | "json" | "print";
 
@@ -96,6 +97,14 @@ function displayWidth(s: string): number {
   return w;
 }
 
+/** Erase the current terminal line so a heartbeat can redraw in place. */
+const CLEAR_LINE = "\r\x1b[2K";
+
+/** Single-line, in-place status. Never writes a newline -> no log spam. */
+function writeHeartbeat(text: string): void {
+  output.write(CLEAR_LINE + text);
+}
+
 // ---------- Headless sinks ----------
 
 function jsonSink(): (e: StreamEvent) => void {
@@ -112,6 +121,14 @@ function printSink(): (e: StreamEvent) => void {
       output.write("\n");
       open = false;
     } else if (e.type === "error") output.write(`Error: ${e.message}\n`);
+    else if (e.type === "failure")
+      process.stderr.write(
+        `✗ 运行失败（${e.kind}）：${e.message}\n  → ${e.advice}\n`,
+      );
+    else if (e.type === "retry")
+      process.stderr.write(
+        `↻ 重试 ${e.attempt}/${e.maxRetries}（${(e.delayMs / 1000).toFixed(1)}s）\n`,
+      );
     else if (e.type === "truncated")
       process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}）\n`);
   };
@@ -155,14 +172,30 @@ class Renderer {
   private toolStarts = new Map<string, number>();
   private turnStart = 0;
   private stepNum = 0;
+  private heartbeatActive = false;
+  private hasFailureDetail = false;
   usageTracker: UsageTracker | undefined;
 
   constructor(private cfg: Config) {
     state.renderer = this;
   }
 
+  /** Clear a heartbeat before any real output, so lines never collide. */
+  private clearHeartbeat(): void {
+    if (!this.heartbeatActive) return;
+    output.write(CLEAR_LINE);
+    this.heartbeatActive = false;
+  }
+
+  /** Any substantive line must be preceded by clearing the heartbeat. */
+  private line(s: string): void {
+    this.clearHeartbeat();
+    output.write(s);
+  }
+
   /** Ctrl+R: expand full reasoning. */
   toggleReasoning(): void {
+    this.clearHeartbeat();
     if (!this.reasoningBuf) {
       output.write(pc.dim("[本轮还没有思维链]\n"));
       return;
@@ -250,39 +283,43 @@ class Renderer {
       case "reasoning_delta":
         this.reasoningBuf += e.delta;
         if (!this.cfg.foldReasoning) {
+          this.clearHeartbeat();
           output.write(pc.dim(e.delta));
         } else {
-          if (!this.reasoningStarted) {
-            this.reasoningStarted = true;
-          }
+          if (!this.reasoningStarted) this.reasoningStarted = true;
           const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
           const spin =
             spinChars[Math.floor(Date.now() / 120) % spinChars.length];
-          output.write(
-            `\r  ${pc.yellow(spin)} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}` +
-              " ".repeat(15),
+          // In-place single-line redraw: no trailing spaces, no newline.
+          writeHeartbeat(
+            `  ${pc.yellow(spin)} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}`,
           );
+          this.heartbeatActive = true;
         }
         break;
 
       case "text_delta":
-        // Clear thinking indicator, show summary
+        // Clear thinking indicator, show summary.
         if (this.reasoningStarted && !this.responseStarted) {
+          this.clearHeartbeat();
           output.write(
-            `\r  ${pc.yellow("◈")} ${pc.dim(`思考 ${this.reasoningBuf.length} 字`)}\n\n`,
+            `  ${pc.yellow("◈")} ${pc.dim(`思考 ${this.reasoningBuf.length} 字`)}\n\n`,
           );
           this.reasoningStarted = false;
         }
-        if (!this.responseStarted) {
-          this.responseStarted = true;
-        }
+        if (!this.responseStarted) this.responseStarted = true;
         this.textBuf += e.delta;
-        if (this.textBuf.includes("\n")) {
-          const idx = this.textBuf.lastIndexOf("\n");
-          const complete = this.textBuf.slice(0, idx);
-          this.textBuf = this.textBuf.slice(idx + 1);
-          for (const line of complete.split("\n")) {
-            output.write(renderMarkdown(line) + "\n");
+        // Flush at newlines OR natural breakpoints/width, so a long paragraph
+        // streams progressively instead of appearing all at once at the end.
+        // Budget is HALF the line so a single long CJK sentence (few punctuation
+        // marks, double-width glyphs) still gets cut into quick visible pieces.
+        const cols = Math.max(24, Math.floor((TERM_COLS() - 8) / 2));
+        let cut: number;
+        while ((cut = findFlushPoint(this.textBuf, cols)) > 0) {
+          const chunk = this.textBuf.slice(0, cut);
+          this.textBuf = this.textBuf.slice(cut);
+          for (const ln of chunk.replace(/\n$/, "").split("\n")) {
+            this.line(renderMarkdown(ln) + "\n");
           }
         }
         break;
@@ -291,7 +328,7 @@ class Renderer {
         this.stepNum++;
         this.toolStarts.set(e.callId as string, Date.now());
         // Clean numbered step: "  1. tool_name(args)"
-        output.write(
+        this.line(
           `\n${pc.dim(`  ${this.stepNum}.`)} ${pc.bold(e.name)} ${pc.dim(truncate(e.args, 60))}\n`,
         );
         break;
@@ -302,14 +339,14 @@ class Renderer {
           Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
         this.toolStarts.delete(e.callId as string);
         const mark = e.ok ? pc.green("✓") : pc.red("✗");
-        output.write(
+        this.line(
           `     ${mark} ${pc.dim(truncate(e.summary, 70))} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)}\n`,
         );
         break;
       }
 
       case "truncated":
-        output.write(
+        this.line(
           pc.yellow(
             `\n  ⚠ 输出被截断（finish_reason=${e.finishReason}），内容可能不完整\n`,
           ),
@@ -317,10 +354,39 @@ class Renderer {
         break;
 
       case "approval_request":
-        output.write("\n" + pc.yellow(`  ⚡ ${pc.bold(e.reason)}`) + "\n");
+        this.line("\n" + pc.yellow(`  ⚡ ${pc.bold(e.reason)}`) + "\n");
+        break;
+
+      case "retry":
+        // Backoff is silent otherwise; surface it as a single status line.
+        this.line(
+          pc.yellow(
+            `  ↻ 请求失败${e.status ? `（HTTP ${e.status}）` : ""}，${(e.delayMs / 1000).toFixed(1)}s 后重试 ${e.attempt}/${e.maxRetries}\n`,
+          ),
+        );
+        break;
+
+      case "waiting": {
+        const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
+        const label = e.phase === "tool" ? "工具执行中" : "等待模型响应";
+        writeHeartbeat(
+          `  ${pc.cyan(spin)} ${pc.dim(`${label}… ${(e.waitedMs / 1000).toFixed(0)}s`)}`,
+        );
+        this.heartbeatActive = true;
+        break;
+      }
+
+      case "failure":
+        this.hasFailureDetail = true;
+        this.line(
+          pc.red(`\n  ✗ 运行失败（${e.kind}）：${truncate(e.message, 160)}\n`) +
+            pc.yellow(`    → ${e.advice}\n`),
+        );
         break;
 
       case "turn_end": {
+        this.clearHeartbeat();
         if (this.textBuf) {
           output.write(renderMarkdown(this.textBuf) + "\n");
           this.textBuf = "";
@@ -335,34 +401,36 @@ class Renderer {
       }
 
       case "agent_end":
+        this.clearHeartbeat();
         if (e.reason === "aborted")
-          output.write(pc.yellow("[已中断，会话已保留]\n"));
-        if (e.reason === "error") output.write(pc.red("[出错，详见上方]\n"));
+          this.line(pc.yellow("[已中断，会话已保留]\n"));
+        if (e.reason === "error" && !this.hasFailureDetail)
+          this.line(pc.red("[出错，详见上方]\n"));
         if (e.reason === "budget")
-          output.write(pc.yellow("[检测到重复循环，已停止]\n"));
+          this.line(pc.yellow("[检测到重复循环，已停止]\n"));
+        this.hasFailureDetail = false;
         output.write("\n");
         break;
 
       case "files_created":
         // Visibility only: never auto-delete user/workspace files.
-        output.write(
+        this.line(
           pc.dim(`  ⚑ 本轮新建 ${e.paths.length} 个文件（未自动清理）：\n`),
         );
-        for (const p of e.paths.slice(0, 8))
-          output.write(pc.dim(`     · ${p}\n`));
+        for (const p of e.paths.slice(0, 8)) this.line(pc.dim(`     · ${p}\n`));
         if (e.paths.length > 8)
-          output.write(pc.dim(`     · …另有 ${e.paths.length - 8} 个\n`));
+          this.line(pc.dim(`     · …另有 ${e.paths.length - 8} 个\n`));
         break;
 
       case "error":
-        output.write(pc.red(`\n  ✗ ${e.message}\n`));
+        this.line(pc.red(`\n  ✗ ${e.message}\n`));
         break;
     }
   }
 
   onTodos(todos: { content: string; status: string }[]): void {
     const done = todos.filter((t) => t.status === "completed").length;
-    output.write(pc.dim(`  ☑ 任务 ${done}/${todos.length}`) + "\n");
+    this.line(pc.dim(`  ☑ 任务 ${done}/${todos.length}`) + "\n");
   }
 }
 

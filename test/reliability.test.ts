@@ -1,0 +1,115 @@
+import { describe, it, expect } from "vitest";
+import { classifyFailure } from "../src/core/failure.js";
+import {
+  withIdleTimeout,
+  StreamIdleTimeoutError,
+} from "../src/llm/stream-watchdog.js";
+import { findFlushPoint } from "../src/tools/text.js";
+
+describe("Failure classification (ADR 0014)", () => {
+  it("classifies auth / rate-limit / overloaded with actionable advice", () => {
+    expect(classifyFailure({ status: 401, message: "Unauthorized" }).kind).toBe(
+      "auth",
+    );
+    expect(classifyFailure({ status: 429, message: "rate limit" }).kind).toBe(
+      "rate-limit",
+    );
+    expect(classifyFailure({ status: 503, message: "overloaded" }).kind).toBe(
+      "overloaded",
+    );
+    for (const e of [
+      { status: 401, message: "x" },
+      { status: 429, message: "x" },
+      { status: 503, message: "x" },
+    ]) {
+      expect(classifyFailure(e).advice.length).toBeGreaterThan(10);
+    }
+  });
+
+  it("classifies idle timeout as 'hang' and advises abort+undo", () => {
+    const err = new StreamIdleTimeoutError(60000);
+    const info = classifyFailure(err);
+    expect(info.kind).toBe("hang");
+    expect(info.advice).toContain("/undo");
+  });
+
+  it("classifies network / bad-request / unknown", () => {
+    expect(classifyFailure({ code: "ECONNRESET", message: "reset" }).kind).toBe(
+      "network",
+    );
+    expect(classifyFailure({ status: 400, message: "bad" }).kind).toBe(
+      "bad-request",
+    );
+    expect(classifyFailure(new Error("something weird")).kind).toBe("unknown");
+    // Every failure has non-empty advice (never a dead end).
+    expect(classifyFailure(new Error("x")).advice.length).toBeGreaterThan(10);
+  });
+});
+
+describe("Stream idle watchdog (ADR 0014)", () => {
+  it("yields chunks normally when they arrive in time", async () => {
+    async function* src() {
+      yield 1;
+      yield 2;
+      yield 3;
+    }
+    const out: number[] = [];
+    for await (const n of withIdleTimeout(src(), 1000)) out.push(n);
+    expect(out).toEqual([1, 2, 3]);
+  });
+
+  it("throws StreamIdleTimeoutError when the source stalls", async () => {
+    let onIdleCalled = false;
+    async function* stalled() {
+      yield 1;
+      await new Promise((r) => setTimeout(r, 5000)); // never resolves in time
+    }
+    const got: number[] = [];
+    await expect(
+      (async () => {
+        for await (const n of withIdleTimeout(
+          stalled(),
+          50,
+          () => (onIdleCalled = true),
+        ))
+          got.push(n);
+      })(),
+    ).rejects.toBeInstanceOf(StreamIdleTimeoutError);
+    expect(got).toEqual([1]);
+    expect(onIdleCalled).toBe(true);
+  });
+
+  it("resets the timer on every chunk (slow-but-steady stream survives)", async () => {
+    async function* slow() {
+      for (let i = 0; i < 3; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        yield i;
+      }
+    }
+    const out: number[] = [];
+    for await (const n of withIdleTimeout(slow(), 100)) out.push(n);
+    expect(out).toEqual([0, 1, 2]);
+  });
+});
+
+describe("Progressive line flush (TUI fluidity)", () => {
+  it("flushes at a newline", () => {
+    expect(findFlushPoint("hello\nworld", 80)).toBe(6);
+  });
+  it("flushes at a natural breakpoint within width", () => {
+    const s = "这是一段很长的话，后面还有内容但是没换行";
+    // Width 40 leaves room for the comma (中文双宽), so the last breakpoint wins.
+    const p = findFlushPoint(s, 40);
+    expect(p).toBeGreaterThan(0);
+    expect(s.slice(0, p)).toContain("，");
+  });
+  it("cuts at width when no breakpoint fits", () => {
+    const s = "abcdefghijklmnopqrstuvwxyz";
+    const p = findFlushPoint(s, 10);
+    expect(p).toBe(10);
+    expect(s.slice(0, p)).toBe("abcdefghij");
+  });
+  it("returns -1 when nothing to flush yet", () => {
+    expect(findFlushPoint("短", 80)).toBe(-1);
+  });
+});

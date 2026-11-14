@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import type { Config, Message, ToolDef } from "../core/types.js";
 import { requireApiKey } from "../core/config.js";
+import { withIdleTimeout, StreamIdleTimeoutError } from "./stream-watchdog.js";
 
 export type LLMChunk =
   | { type: "text"; delta: string }
@@ -37,6 +38,13 @@ export type LLMDone = {
  */
 export class DeepSeekAdapter {
   private client: OpenAI;
+  /** Optional hook for retry progress (wired by AgentLoop to the TUI). */
+  onRetry?: (
+    attempt: number,
+    maxRetries: number,
+    delayMs: number,
+    status?: number,
+  ) => void;
 
   constructor(private cfg: Config) {
     requireApiKey(cfg);
@@ -131,6 +139,9 @@ export class DeepSeekAdapter {
         return yield* this.streamOnce(messages, tools, signal);
       } catch (err: any) {
         lastErr = err;
+        // An idle timeout already means "the connection is dead" — retrying it
+        // would just multiply the wait (60s x4). Fail fast with a clear signal.
+        if (err instanceof StreamIdleTimeoutError) throw err;
         const isRetryable =
           err?.status === 429 ||
           err?.status === 500 ||
@@ -143,6 +154,9 @@ export class DeepSeekAdapter {
           err?.message?.includes("rate limit");
         if (!isRetryable || attempt === maxRetries) throw err;
         const delay = Math.min(1000 * Math.pow(2, attempt), 8000);
+        // Tell the UI we're backing off, otherwise the TUI looks frozen for up
+        // to 8 seconds with no feedback.
+        this.onRetry?.(attempt + 1, maxRetries, delay, err?.status);
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -185,58 +199,76 @@ export class DeepSeekAdapter {
     let usage: LLMDone["usage"];
     const thinkingEnabled = this.cfg.thinking;
 
+    // Combine the caller's signal with an internal one the idle watchdog can
+    // abort, so a stalled SSE connection is actually torn down (not just
+    // reported). Without this the `for await` would hang forever.
+    const idleController = new AbortController();
+    const onCallerAbort = () => idleController.abort();
+    signal.addEventListener("abort", onCallerAbort, { once: true });
+    const combined = idleController.signal;
+
     const stream = await (
       this.client.chat.completions.create as unknown as (
         b: Record<string, unknown>,
         o: { signal: AbortSignal },
       ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
-    )(body, { signal });
+    )(body, { signal: combined });
 
-    for await (const chunk of stream) {
-      if (signal.aborted) break;
-      // Usage arrives on a FINAL chunk whose `choices` is an empty array
-      // (verified live on both DeepSeek and LongCat, with no stream_options).
-      // Read it BEFORE the choice guard or every number is silently lost.
-      const raw = chunk as any;
-      if (raw.usage) usage = raw.usage;
+    try {
+      const watched = withIdleTimeout(
+        stream as AsyncIterable<OpenAI.Chat.ChatCompletionChunk>,
+        this.cfg.streamIdleTimeoutMs,
+        () => idleController.abort(),
+      );
+      for await (const chunk of watched) {
+        if (combined.aborted) break;
+        // Usage arrives on a FINAL chunk whose `choices` is an empty array
+        // (verified live on both DeepSeek and LongCat, with no stream_options).
+        // Read it BEFORE the choice guard or every number is silently lost.
+        const raw = chunk as any;
+        if (raw.usage) usage = raw.usage;
 
-      const choice = chunk.choices?.[0];
-      if (!choice) continue;
-      const d = choice.delta as unknown as Record<string, unknown>;
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+        const d = choice.delta as unknown as Record<string, unknown>;
 
-      if (typeof d["content"] === "string" && d["content"]) {
-        content += d["content"];
-        yield { type: "text", delta: d["content"] };
-      }
-      if (
-        thinkingEnabled &&
-        typeof d["reasoning_content"] === "string" &&
-        d["reasoning_content"]
-      ) {
-        reasoning += d["reasoning_content"];
-        yield { type: "reasoning", delta: d["reasoning_content"] };
-      }
-      const tcs = d["tool_calls"] as
-        | {
-            index: number;
-            id?: string;
-            function?: { name?: string; arguments?: string };
-          }[]
-        | undefined;
-      if (tcs) {
-        for (const tc of tcs) {
-          const cur = callAcc.get(tc.index) ?? {
-            id: "",
-            name: "",
-            arguments: "",
-          };
-          if (tc.id) cur.id = tc.id;
-          if (tc.function?.name) cur.name += tc.function.name;
-          if (tc.function?.arguments) cur.arguments += tc.function.arguments;
-          callAcc.set(tc.index, cur);
+        if (typeof d["content"] === "string" && d["content"]) {
+          content += d["content"];
+          yield { type: "text", delta: d["content"] };
         }
+        if (
+          thinkingEnabled &&
+          typeof d["reasoning_content"] === "string" &&
+          d["reasoning_content"]
+        ) {
+          reasoning += d["reasoning_content"];
+          yield { type: "reasoning", delta: d["reasoning_content"] };
+        }
+        const tcs = d["tool_calls"] as
+          | {
+              index: number;
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }[]
+          | undefined;
+        if (tcs) {
+          for (const tc of tcs) {
+            const cur = callAcc.get(tc.index) ?? {
+              id: "",
+              name: "",
+              arguments: "",
+            };
+            if (tc.id) cur.id = tc.id;
+            if (tc.function?.name) cur.name += tc.function.name;
+            if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+            callAcc.set(tc.index, cur);
+          }
+        }
+        if (choice.finish_reason) finishReason = choice.finish_reason;
       }
-      if (choice.finish_reason) finishReason = choice.finish_reason;
+    } finally {
+      signal.removeEventListener("abort", onCallerAbort);
+      idleController.abort();
     }
 
     const calls = [...callAcc.entries()]
