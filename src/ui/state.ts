@@ -56,8 +56,16 @@ export class ViewState {
   userPrompt = "";
 
   thinking: ThinkingState | null = null;
-  /** Ctrl+O toggles global expansion of thought + tool bodies. */
+  /** Ctrl+R toggles global expansion of thought + tool bodies. */
   expanded = false;
+  /**
+   * ADR 0021: max WRAPPED lines of live reasoning before it folds itself.
+   * 0 = no line-based folding. Set by the CLI from `cfg.thinkingMaxLines`
+   * (or 0 when `cfg.foldReasoning` is off).
+   */
+  thinkingMaxLines = 6;
+  /** Master switch: when false, reasoning is never folded (ADR 0021). */
+  foldReasoning = true;
 
   tools: ToolRun[] = [];
   private toolIndex = new Map<string, ToolRun>();
@@ -86,7 +94,9 @@ export class ViewState {
     this.confirm = null;
     if (this.thinking) {
       this.thinking.durationMs = Date.now() - this.thinking.startedAt;
-      this.thinking.collapsed = true;
+      // HARNESS_FOLD_REASONING=off used to be a dead config: endTurn() folded
+      // unconditionally. Honour the master switch here (ADR 0021).
+      this.thinking.collapsed = this.foldReasoning;
     }
     for (const t of this.tools) {
       if (t.status === "running") {

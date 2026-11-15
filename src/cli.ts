@@ -232,6 +232,16 @@ class Renderer {
     this.view.provider = cfg.provider;
     this.view.contextWindow = cfg.contextWindow;
     this.view.permissionMode = cfg.permissionMode;
+    // ADR 0021: foldReasoning is the master switch; 0 disables line folding.
+    this.view.foldReasoning = cfg.foldReasoning;
+    this.view.thinkingMaxLines = cfg.foldReasoning ? cfg.thinkingMaxLines : 0;
+  }
+
+  /** Live `/fold` changes take effect without restarting the session. */
+  setThinkingMaxLines(n: number): void {
+    this.view.foldReasoning = n > 0;
+    this.view.thinkingMaxLines = n;
+    this.paint();
   }
 
   /** One animation frame: repaint the live region only (no clear, no flicker). */
@@ -767,6 +777,7 @@ function printHelp(): void {
   const rows: [string, string][] = [
     ["/model", "查看/切换模型"],
     ["/think [on|off]", "切换 thinking"],
+    ["/fold [n|off]", "思考链自动折叠行数（默认 6，off 关闭）"],
     ["/status", "当前状态"],
     ["/skill [name]", "查看/激活 skill"],
     ["/mcp", "MCP server 状态"],
@@ -908,7 +919,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       const usage = state.renderer?.usageTracker?.format() ?? "n/a";
       output.write(
         pc.dim(
-          `  ${cfg.provider}/${cfg.model} · ${cfg.permissionMode} · thinking=${cfg.thinking ? "on" : "off"} · ${humanTokens(tokens)}/${humanTokens(cfg.contextWindow)} · ${usage} · 会话 ${session.id.slice(0, 8)}\n`,
+          `  ${cfg.provider}/${cfg.model} · ${cfg.permissionMode} · thinking=${cfg.thinking ? "on" : "off"} · fold=${cfg.foldReasoning ? cfg.thinkingMaxLines : "off"} · ${humanTokens(tokens)}/${humanTokens(cfg.contextWindow)} · ${usage} · 会话 ${session.id.slice(0, 8)}\n`,
         ),
       );
       rl.prompt();
@@ -1170,6 +1181,34 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       return;
     }
 
+    // ADR 0021: live control over the reasoning auto-fold threshold.
+    if (text === "/fold" || text.startsWith("/fold ")) {
+      const arg = text.slice(5).trim().toLowerCase();
+      if (arg === "") {
+        output.write(
+          pc.dim(
+            `  思考链自动折叠：${cfg.foldReasoning ? `${cfg.thinkingMaxLines} 行` : "关闭"}（/fold <n> 设置，/fold off 关闭）\n`,
+          ),
+        );
+      } else if (arg === "off" || arg === "0") {
+        cfg.foldReasoning = false;
+        state.renderer?.setThinkingMaxLines(0);
+        output.write(pc.dim("  思考链自动折叠已关闭\n"));
+      } else if (/^\d+$/.test(arg)) {
+        const n = Math.min(Number(arg), 200);
+        cfg.thinkingMaxLines = n;
+        cfg.foldReasoning = n > 0;
+        state.renderer?.setThinkingMaxLines(n);
+        output.write(
+          pc.dim(`  思考链超过 ${n} 行自动折叠（Ctrl+R 展开全文）\n`),
+        );
+      } else {
+        output.write(pc.yellow("  用法：/fold [n|off]（n 为 0..200 的整数）\n"));
+      }
+      rl.prompt();
+      return;
+    }
+
     if (text === "/model" || text.startsWith("/model ")) {
       const arg = text.slice(6).trim().toLowerCase();
       if (!arg) {
@@ -1276,6 +1315,10 @@ program
   .option("--cwd <path>", "本次工作目录（覆盖默认 workplace）")
   .option("--no-thinking", "关闭 thinking 模式")
   .option("--effort <level>", "reasoning effort：low | high | max")
+  .option(
+    "--thinking-max-lines <n>",
+    "思考链超过 N 行自动折叠（默认 6，0 关闭；ADR 0021）",
+  )
   .action(
     async (
       promptArg: string | undefined,
@@ -1289,6 +1332,7 @@ program
         cwd?: string;
         thinking?: boolean;
         effort?: string;
+        thinkingMaxLines?: string;
       },
     ) => {
       try {
@@ -1301,6 +1345,11 @@ program
         if (opts.thinking === false) overrides.thinking = false;
         if (opts.effort)
           overrides.reasoningEffort = opts.effort as Config["reasoningEffort"];
+        if (opts.thinkingMaxLines !== undefined) {
+          const n = Number(opts.thinkingMaxLines);
+          overrides.thinkingMaxLines =
+            Number.isInteger(n) && n >= 0 && n <= 200 ? n : 6;
+        }
         const cfg = loadConfig(overrides);
 
         if (opts.sessions) {

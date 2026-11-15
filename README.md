@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（156 个测试，不需要 API key）
+pnpm test          # vitest（165 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -59,7 +59,7 @@ pnpm test          # vitest（156 个测试，不需要 API key）
 | 联网 | [ADR 0016](docs/design/0016-deepseek-app-api.md)：`HARNESS_WEB_MODE=builtin\|tools\|off`；builtin 用服务端工具，thinking 关闭时自动回退客户端 `web_search`/`web_fetch` |
 | 文件输入 | [ADR 0017](docs/design/0017-file-input.md)：**把文件拖进终端**或粘贴路径/URL 即可附加；文本类文免费上传，PDF/Office/图片按页解析 |
 | 权限 | `workspace-write` 三态 allow/ask/deny；敏感 bash / 危险脚本才问；静默 ≠ 批准 |
-| 输出 | 交互 TUI（思维链折叠）+ `--json` headless + `--print` 纯文本 |
+| 输出 | 交互 TUI（思维链按行数自动折叠，[ADR 0021](docs/design/0021-thinking-auto-fold.md)）+ `--json` headless + `--print` 纯文本 |
 | 会话 | append-only JSONL 事件日志 + 投影；`--resume` / 崩溃恢复 / eval 回放 |
 | 压缩 | 动态阈值 + 结果落盘 + 老结果头尾裁剪（暂不做 LLM 摘要） |
 | 项目约定 | 启动读 `AGENTS.md` / `HARNESS.md`，压缩后重注入 |
@@ -96,15 +96,15 @@ test/
   core.test.ts        69 个单元测试（含 provider 切换、能力表、工具数、路径锁、双级记忆、默认工作区、环境安全、/undo）
   integration.test.ts 11 个端到端（真实 AgentLoop 打本地 mock SSE 服务器）
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
-  interactive.test.ts 17 个交互 TUI 端到端（含运行中插话、记忆、/undo、/retry、HITL 确认）
+  interactive.test.ts 18 个交互 TUI 端到端（含运行中插话、记忆、/undo、/retry、HITL、/fold）
   reliability.test.ts 10 个可靠性测试（失败分类、空闲超时看门狗、逐行刷新）
   subagent.test.ts     6 个探索子 Agent 测试（只读隔离、摘要解析）
   webmode.test.ts      8 个联网模式测试（builtin/tools/off、thinking 回退、元信息）
   files.test.ts        9 个文件输入测试（purpose 判定、file 块、拖拽识别/引号剥离）
-  ui.test.ts          15 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap）
+  ui.test.ts          22 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap、折叠）
   welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0020   已确认决策与验证记录
+  design/0001..0021   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -116,7 +116,8 @@ docs/
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
 - ✅ **HITL 确认块可操作**（[ADR 0020](docs/design/0020-hitl-confirmation.md)）：单键 `y`/`n`/`a`、方向键/Tab 选择、Enter 确认，空回答不再被误判为拒绝
-- ✅ `pnpm test` **156/156**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ **思考链自动折叠**（[ADR 0021](docs/design/0021-thinking-auto-fold.md)）：按终端折行数超过 N 行（默认 6）自动收起，`/fold <n>`、`/fold off`、`--thinking-max-lines`、Ctrl+R 展开全文
+- ✅ `pnpm test` **165/165**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`

@@ -93,6 +93,17 @@ describe("Thinking trace", () => {
     expect(out).not.toContain("long deliberation");
   });
 
+  it("REGRESSION: foldReasoning=false keeps the trace open after endTurn (ADR 0021)", () => {
+    const v = new ViewState();
+    v.foldReasoning = false;
+    v.beginTurn("hi");
+    v.appendThinking("long deliberation");
+    v.endTurn();
+    const out = renderThinking(v, 0).map(strip).join("\n");
+    expect(out).toContain("long deliberation");
+    expect(out).not.toContain("thought for");
+  });
+
   it("Ctrl+O expansion reveals the full trace behind the ┆ rail", () => {
     const v = new ViewState();
     v.appendThinking("reasoning here");
@@ -108,6 +119,65 @@ describe("Thinking trace", () => {
     v.appendThinking("x");
     const a = strip(renderThinking(v, 0)[0]!);
     expect(a).toMatch(/[○◔◑◕●]/);
+  });
+
+  // ADR 0021: live reasoning must not flood the terminal.
+  const LONG = Array.from({ length: 12 }, (_, i) => `step ${i}`).join("\n");
+
+  it("REGRESSION: folds live reasoning past the line limit", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 4;
+    v.appendThinking(LONG);
+    const out = renderThinking(v, 0).map(strip);
+    expect(out.join("\n")).toContain("… 8 more lines");
+    expect(out.join("\n")).toContain("step 3"); // first 4 kept
+    expect(out.join("\n")).not.toContain("step 4"); // 5th hidden
+    expect(out.length).toBeLessThan(8); // head + 4 + hint + blank
+  });
+
+  it("does NOT fold at exactly the limit (off-by-one)", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 4;
+    v.appendThinking("a\nb\nc\nd");
+    const text = renderThinking(v, 0).map(strip).join("\n");
+    expect(text).toContain("d");
+    expect(text).not.toContain("more lines");
+  });
+
+  it("Ctrl+R expansion reveals the full long trace again", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 2;
+    v.appendThinking(LONG);
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("more lines");
+    v.toggleExpanded();
+    const text = renderThinking(v, 0).map(strip).join("\n");
+    expect(text).toContain("step 11");
+    expect(text).not.toContain("more lines");
+  });
+
+  it("limit 0 disables line folding", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 0;
+    v.appendThinking(LONG);
+    const text = renderThinking(v, 0).map(strip).join("\n");
+    expect(text).toContain("step 11");
+    expect(text).not.toContain("more lines");
+  });
+
+  it("counts WRAPPED lines, not raw newlines", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 2;
+    v.appendThinking("x".repeat(1000)); // one newline, many wrapped lines
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("more lines");
+  });
+
+  it("never emits trailing whitespace on folded lines", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 3;
+    v.appendThinking(LONG);
+    for (const l of renderThinking(v, 0)) {
+      expect(strip(l)).toBe(strip(l).replace(/\s+$/, ""));
+    }
   });
 });
 

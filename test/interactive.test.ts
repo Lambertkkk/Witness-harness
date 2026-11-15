@@ -401,6 +401,20 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(r.stdout).toContain("用法：/think");
   });
 
+  it("REGRESSION: /fold reports and changes the reasoning line limit (ADR 0021)", () => {
+    const out = runInteractive(
+      "/fold\n/fold 10\n/fold off\n/fold\n/fold 10\n/fold\n/exit\n",
+      dir,
+      BASE,
+      { HARNESS_FOLD_REASONING: "on" },
+    ).stdout;
+    expect(out).toContain("思考链自动折叠：6 行");
+    expect(out).toContain("思考链超过 10 行自动折叠");
+    expect(out).toContain("思考链自动折叠已关闭");
+    expect(out).toContain("思考链自动折叠：关闭");
+    expect(out).toContain("思考链自动折叠：10 行");
+  });
+
   it("unknown slash commands get a clear hint, session stays alive", () => {
     const r = runInteractive("/bogus\n/exit\n", dir);
     expect(r.stdout).toContain("未知命令 /bogus");

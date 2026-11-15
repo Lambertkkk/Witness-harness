@@ -94,6 +94,14 @@ function num(v: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** Non-negative integer, clamped. `0` is meaningful (disable folding). */
+function intOr(v: string | undefined, fallback: number, max = 200): number {
+  if (v === undefined || v.trim() === "") return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) return fallback;
+  return Math.min(n, max);
+}
+
 /** First non-empty env value (empty string means "not set"). */
 function envAny(...names: (string | undefined)[]): string | undefined {
   for (const n of names) {
@@ -259,6 +267,12 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     foldReasoning:
       overrides.foldReasoning ??
       (process.env.HARNESS_FOLD_REASONING ?? "on") !== "off",
+    // ADR 0021: default 6 wrapped lines. `off` above is the master switch.
+    thinkingMaxLines: intOr(
+      overrides.thinkingMaxLines?.toString() ??
+        process.env.HARNESS_THINKING_MAX_LINES,
+      6,
+    ),
   };
 }
 

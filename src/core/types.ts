@@ -335,8 +335,13 @@ export type Config = {
   instructionFiles: string[];
   /** Max bytes of instruction content. */
   instructionMaxBytes: number;
-  /** Fold reasoning in interactive TUI (full text still in JSONL + --json). */
+  /** Master switch for TUI reasoning folding (full text still in JSONL + --json). */
   foldReasoning: boolean;
+  /**
+   * Max WRAPPED lines of live reasoning shown before it folds itself (ADR 0021).
+   * 0 disables line-based folding. Only affects the TUI, never the event log.
+   */
+  thinkingMaxLines: number;
 };
 
 export type ApprovalDecision =

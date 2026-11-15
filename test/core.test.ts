@@ -875,6 +875,41 @@ describe("Default working directory (ADR 0010 follow-up)", () => {
     }
   };
 
+  it("REGRESSION: thinkingMaxLines defaults to 6 and accepts 0 / env / clamp (ADR 0021)", () => {
+    const withEnv = (k: string, v: string | undefined, fn: () => void) => {
+      const prev = process.env[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+      try {
+        fn();
+      } finally {
+        if (prev === undefined) delete process.env[k];
+        else process.env[k] = prev;
+      }
+    };
+    const read = () =>
+      loadConfig({ cwd: dir, workspaceRoot: dir }).thinkingMaxLines;
+
+    withEnv("HARNESS_THINKING_MAX_LINES", undefined, () => {
+      expect(read()).toBe(6);
+    });
+    withEnv("HARNESS_THINKING_MAX_LINES", "0", () => {
+      expect(read()).toBe(0); // 0 is meaningful, not "unset"
+    });
+    withEnv("HARNESS_THINKING_MAX_LINES", "12", () => {
+      expect(read()).toBe(12);
+    });
+    withEnv("HARNESS_THINKING_MAX_LINES", "garbage", () => {
+      expect(read()).toBe(6); // invalid falls back
+    });
+    withEnv("HARNESS_THINKING_MAX_LINES", "9999", () => {
+      expect(read()).toBe(200); // clamped
+    });
+    withEnv("HARNESS_THINKING_MAX_LINES", "12", () => {
+      expect(loadConfig({ cwd: dir, thinkingMaxLines: 3 }).thinkingMaxLines).toBe(3);
+    });
+  });
+
   it("HARNESS_DEFAULT_CWD wins over process.cwd()", () => {
     withEnv({ HARNESS_CWD: undefined, HARNESS_DEFAULT_CWD: dir }, () => {
       const cfg = loadConfig({});

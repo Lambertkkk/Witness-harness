@@ -185,7 +185,7 @@ export function renderThinking(v: ViewState, tick: number): string[] {
   const rail = MARGIN + T.muted(G.thoughtRail) + " ";
 
   // Collapsed -> a single quiet line.
-  if (t.collapsed && !v.expanded) {
+  if (v.foldReasoning && t.collapsed && !v.expanded) {
     const secs = ((t.durationMs ?? 0) / 1000).toFixed(1);
     return [rail + T.muted(`thought for ${secs}s`), ""];
   }
@@ -197,7 +197,21 @@ export function renderThinking(v: ViewState, tick: number): string[] {
   const b = budget(4);
   const lines = wrap(italic(T.muted(t.text)), b);
   const out = [head];
-  for (const l of lines) out.push(rail + l);
+
+  // ADR 0021: live reasoning used to stream unbounded until turn_end, flooding
+  // the terminal on long traces. Past the limit, keep the first N lines and
+  // fold the rest behind one hint line; Ctrl+R still reveals everything.
+  // `lines` are WRAPPED lines, so a single very long line counts correctly.
+  const limit = v.thinkingMaxLines;
+  if (limit > 0 && lines.length > limit && !v.expanded) {
+    for (const l of lines.slice(0, limit)) out.push(rail + l);
+    const hidden = lines.length - limit;
+    out.push(
+      rail + T.muted(`… ${hidden} more lines · ctrl+r expand · /fold <n>`),
+    );
+  } else {
+    for (const l of lines) out.push(rail + l);
+  }
   out.push("");
   return out;
 }
