@@ -129,22 +129,47 @@ export function classifyCommand(
   return "allow";
 }
 
-export function buildBashTool(cfg: Config): ToolDef {
+export function buildBashTool(
+  cfg: Config,
+  opts: { readOnly?: boolean } = {},
+): ToolDef {
+  const readOnly = opts.readOnly === true;
   return {
     name: "bash",
     label: "执行命令",
-    description:
-      "在终端执行一条命令并返回输出。" +
-      "用于跑测试、构建、git 状态查询等。" +
-      "删除文件、安装依赖、push、网络请求、命令组合（&&/||/管道）等操作会先向你确认。" +
-      "输出过大时会落盘并给出路径。",
+    description: readOnly
+      ? "执行一条**只读**命令（ls/git log/git diff/grep 等）并返回输出。" +
+        "写文件、删除、安装依赖、push、网络请求等一律被拒绝——本子 Agent 无写入权限。"
+      : "在终端执行一条命令并返回输出。" +
+        "用于跑测试、构建、git 状态查询等。" +
+        "删除文件、安装依赖、push、网络请求、命令组合（&&/||/管道）等操作会先向你确认。" +
+        "输出过大时会落盘并给出路径。",
     parameters: toJSONSchema(bashSchema),
     parallel: false, // exclusive: serializes with other writes
     category: "execute",
     async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
       const a = bashSchema.parse(args);
+
+      // ADR 0015: the explore sub-agent may only run read-only commands.
+      // Hard DENY (no approval path) — it has no user to ask.
+      if (readOnly) {
+        const segs = splitShellSegments(a.command.trim());
+        const allReadOnly =
+          segs.length > 0 &&
+          segs.every((s) => READ_ONLY.test(s) && !SENSITIVE.test(s));
+        if (!allReadOnly) {
+          return {
+            content:
+              `[只读子 Agent] 拒绝执行非只读命令：${a.command}\n` +
+              `允许的是 ls/cat/head/tail/grep/rg/find/git status|log|diff|show 等。` +
+              `需要改动请返回结论，让主 Agent 执行。`,
+            isError: true,
+          };
+        }
+      }
+
       const verdict = classifyCommand(a.command, ctx.permissionMode);
-      if (verdict === "ask") {
+      if (verdict === "ask" && !readOnly) {
         const ok = await ctx.askApproval(`执行命令：${a.command}`);
         if (!ok) return { content: "用户拒绝了此次命令执行。", isError: true };
       }

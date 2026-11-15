@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（108 个测试，不需要 API key）
+pnpm test          # vitest（114 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -72,6 +72,7 @@ pnpm test          # vitest（108 个测试，不需要 API key）
 | 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
 | 回滚 | [ADR 0013](docs/design/0013-undo-checkpoint.md)：`/undo` 用影子 Git 仓库让**对话与磁盘一起回退**到上一轮，不碰用户真实 git、工作区不产生 `.git` |
 | 可靠性 | [ADR 0014](docs/design/0014-failure-and-fluidity.md)：**空闲超时自动中断**（默认 60s 无响应即 abort，不永久挂住）+ 失败分类与可操作建议 + 流式逐行刷新 |
+| 子 Agent | [ADR 0015](docs/design/0015-explore-subagent.md)：`explore` 把读取密集的调研委派给**只读子 Agent**，独立上下文、只回结构化摘要，主上下文不被污染 |
 | 长期记忆 | [ADR 0010](docs/design/0010-long-term-memory.md)：全局 `~/.witness-harness/AGENTS.md` + 项目 `AGENTS.md` 双级；`/remember` 写入需确认、`/memory` 查看 |
 
 ## 目录
@@ -94,8 +95,9 @@ test/
   cli.test.ts         4 个 CLI 端到端（独立进程 mock server）
   interactive.test.ts 14 个交互 TUI 端到端（含运行中插话、记忆、/undo、/retry）
   reliability.test.ts 10 个可靠性测试（失败分类、空闲超时看门狗、逐行刷新）
+  subagent.test.ts     6 个探索子 Agent 测试（只读隔离、摘要解析）
 docs/
-  design/0001..0014   已确认决策与验证记录
+  design/0001..0015   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -106,7 +108,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **108/108**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **114/114**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -167,6 +169,15 @@ docs/
 - **失败后一键重试**：失败提示追加 `· 输入 /retry`，`/retry` 用相同指令重跑，
   且**不重复插入 user 消息**（`resumeLastUserTurn`）；与 adapter 内部自动重试分层——
   503 等瞬时故障被自动消化，401 等不可重试错误才需要 `/retry`。
+
+### 第九轮：只读探索子 Agent（Context Rot 治理）
+- **脏探索撑爆主上下文**：宽泛排查（「为什么这个请求 403」）逼主 Agent 在自己上下文里
+  翻几十个文件。现用 [ADR 0015](docs/design/0015-explore-subagent.md) 的 `explore` 工具：
+  子 Agent 用**独立 Session + 物理只读工具集**（无 write/edit/run_script）搜完，
+  只回结构化摘要。实测：子 Agent 跑 4 次请求读了多个大文件，主 Agent 只收到
+  **304 字符**摘要且**不含任何文件内容**。
+- 子 Agent **没有 `explore` 工具**（`allowSubagent: false`），结构上杜绝递归；
+  只读 bash 拒绝非只读命令且**不走审批**（它没有用户可问）。
 
 ## 已知小问题
 

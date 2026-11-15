@@ -339,10 +339,11 @@ describe("E2E against mock DeepSeek SSE", () => {
         .map((e) => (e as { delta: string }).delta)
         .join(""),
     ).toBe("你好，已完成。");
-    // The wire request carried top-level thinking + reasoning_effort and 11 tools.
+    // The wire request carried top-level thinking + reasoning_effort and 12 tools
+    // (11 from buildTools + the `explore` sub-agent tool, ADR 0015).
     expect(requests[0]?.thinking?.type).toBe("enabled");
     expect(requests[0]?.reasoning_effort).toBe("high");
-    expect(requests[0]?.tools).toHaveLength(11);
+    expect(requests[0]?.tools).toHaveLength(12);
     expect(requests[0]?.model).toBe("deepseek-flash");
     // JSONL has meta + turn/start + item/user + item/assistant + turn/end + header.
     const lines = readFileSync(s.file, "utf8")

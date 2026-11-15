@@ -197,6 +197,22 @@ export type StreamEvent =
   | { type: "waiting"; waitedMs: number; phase: "stream" | "tool" }
   /** An error classified with actionable advice. */
   | { type: "failure"; kind: string; message: string; advice: string }
+  /** Explore sub-agent heartbeat: one line in the TUI (ADR 0015). */
+  | {
+      type: "subagent_progress";
+      objective: string;
+      filesRead: number;
+      steps: number;
+    }
+  /** Explore sub-agent finished; `answer` is its structured conclusion. */
+  | {
+      type: "subagent_done";
+      objective: string;
+      answer: string;
+      filesRead: number;
+      steps: number;
+      ok: boolean;
+    }
   | { type: "error"; message: string };
 
 // ---------- Tool definition ----------
@@ -221,6 +237,10 @@ export type ToolContext = {
   askApproval: (reason: string) => Promise<boolean>;
   /** Report a NEW file created by write_file (for end-of-run visibility). */
   onFileCreated?: (path: string) => void;
+  /** Emit a UI-only stream event (e.g. sub-agent progress). */
+  emitEvent?: (e: StreamEvent) => void;
+  /** Current session (sub-agent needs a parent to nest under). */
+  session?: unknown;
   /** Resolve a path and confine it to the workspace. Throws on escape. */
   resolvePath: (p: string, opts?: { mustExist?: boolean }) => string;
 };

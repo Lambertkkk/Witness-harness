@@ -15,6 +15,7 @@ import { buildSystemPrompt } from "./prompt.js";
 import { ContextManager, LoopDetector } from "./compression.js";
 import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
+import { buildExploreSubagentTool } from "../tools/subagent.js";
 import { makeToolContext, finalizeResult } from "../tools/helpers.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 import { classifyFailure } from "./failure.js";
@@ -67,6 +68,7 @@ export class AgentLoop {
     private session: Session,
     extraTools: ToolDef[] = [],
     extraPromptSections: string[] = [],
+    opts: { allowSubagent?: boolean } = {},
   ) {
     this.adapter = new DeepSeekAdapter(cfg);
     this.adapter.onRetry = (attempt, maxRetries, delayMs, status) =>
@@ -75,6 +77,11 @@ export class AgentLoop {
       ...buildTools(cfg, {
         onTodos: (t) => this.currentInput?.onTodos?.(t),
       }),
+      // ADR 0015: only the TOP-level agent may dispatch sub-agents
+      // (allowSubagent defaults to true). Child loops pass false -> no recursion.
+      ...(opts.allowSubagent === false
+        ? []
+        : [buildExploreSubagentTool(cfg, session)]),
       ...extraTools,
     ];
     this.systemPrompt =
@@ -490,18 +497,24 @@ export class AgentLoop {
         askApproval,
         undefined,
         (path) => this.createdFiles.add(path),
+        (e) => this.emit(e),
       );
       let res: ToolResult;
       try {
+        // ADR 0015: `explore` runs a whole child loop (many steps), so the
+        // normal per-tool timeout would kill it mid-way. Its own inner tool
+        // calls are each governed by cfg.toolTimeoutMs, so a generous outer
+        // ceiling is enough to stop a truly run-away child.
+        const timeoutMs =
+          c.name === "explore"
+            ? Math.max(this.cfg.toolTimeoutMs, 10 * 60_000)
+            : this.cfg.toolTimeoutMs;
         // Fix: clearTimeout after race + unref to avoid holding event loop
         let timer: NodeJS.Timeout | undefined;
         const timeoutPromise = new Promise<ToolResult>((_, rej) => {
           timer = setTimeout(
-            () =>
-              rej(
-                new Error(`工具 ${c.name} 超时（${this.cfg.toolTimeoutMs}ms）`),
-              ),
-            this.cfg.toolTimeoutMs,
+            () => rej(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`)),
+            timeoutMs,
           );
           timer.unref();
         });

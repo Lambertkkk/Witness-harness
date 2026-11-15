@@ -24,6 +24,22 @@ export function buildTools(
   ];
 }
 
+/**
+ * ADR 0015 — read-only toolset for the explore sub-agent.
+ *
+ * Deliberately EXCLUDES every write/execute surface: no write_file, no
+ * edit_file, no run_script, no todo_write. `bash` is kept but wrapped in a
+ * read-only allowlist so git log/diff and similar inspection still work while
+ * `rm`, `git push`, installs and redirection are refused.
+ *
+ * Being physically incapable of mutation is what lets the sub-agent run without
+ * approval prompts and explore aggressively without endangering the workspace.
+ */
+export function buildExploreTools(cfg: Config): ToolDef[] {
+  const fs = buildFilesystemTools(cfg).filter((t) => t.category === "read");
+  return [...fs, buildBashTool(cfg, { readOnly: true })];
+}
+
 export function toolSummary(
   name: string,
   result: { content: string; isError?: boolean },

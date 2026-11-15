@@ -7,7 +7,12 @@ import {
 } from "node:fs";
 import { resolve, relative, isAbsolute, join, dirname } from "node:path";
 
-import type { Config, ToolContext, ToolResult } from "../core/types.js";
+import type {
+  Config,
+  StreamEvent,
+  ToolContext,
+  ToolResult,
+} from "../core/types.js";
 
 /** Canonicalize + confine a path to the workspace. Throws on escape. */
 export function confinePath(
@@ -41,6 +46,7 @@ export function makeToolContext(
   askApproval: (r: string) => Promise<boolean>,
   onUpdate?: (t: string) => void,
   onFileCreated?: (path: string) => void,
+  emitEvent?: (e: StreamEvent) => void,
 ): ToolContext {
   return {
     cwd: cfg.cwd,
@@ -50,6 +56,7 @@ export function makeToolContext(
     onUpdate,
     askApproval,
     onFileCreated,
+    emitEvent,
     resolvePath: (p, opts) => confinePath(p, cfg, opts),
   };
 }
