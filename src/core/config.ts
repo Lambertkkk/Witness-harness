@@ -73,6 +73,21 @@ function parseProvider(v: string | undefined): Provider {
   return v === "deepseek" ? "deepseek" : "longcat";
 }
 
+/**
+ * Web capability mode (ADR 0016).
+ * - Explicit HARNESS_WEB_MODE always wins (builtin | tools | off).
+ * - Unset: DeepSeek defaults to `builtin` (server-side tools + deep search);
+ *   LongCat defaults to `off` because it has no search endpoint at all.
+ */
+function parseWebMode(
+  v: string | undefined,
+  provider: Provider,
+): "builtin" | "tools" | "off" {
+  const s = (v ?? "").trim().toLowerCase();
+  if (s === "builtin" || s === "tools" || s === "off") return s;
+  return provider === "deepseek" ? "builtin" : "off";
+}
+
 function num(v: string | undefined, fallback: number): number {
   if (v === undefined || v.trim() === "") return fallback;
   const n = Number(v);
@@ -210,6 +225,18 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
         process.env.HARNESS_STREAM_IDLE_TIMEOUT_MS,
       60_000,
     ),
+    // ADR 0016. Default is "builtin" on DeepSeek (server-side web tools give the
+    // model autonomous multi-step deep search + citations); LongCat has no such
+    // endpoint, so it falls back to "tools" (which is also empty for LongCat).
+    webMode: parseWebMode(
+      overrides.webMode ?? process.env.HARNESS_WEB_MODE,
+      provider,
+    ),
+    requestTitle:
+      overrides.requestTitle ??
+      (process.env.HARNESS_REQUEST_TITLE ?? "off") === "on",
+    userMeta:
+      overrides.userMeta ?? (process.env.HARNESS_USER_META ?? "on") !== "off",
     loopWindow: num(
       overrides.loopWindow?.toString() ?? process.env.HARNESS_LOOP_WINDOW,
       10,

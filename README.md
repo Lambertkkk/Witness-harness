@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（114 个测试，不需要 API key）
+pnpm test          # vitest（122 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -46,16 +46,17 @@ pnpm test          # vitest（114 个测试，不需要 API key）
 | 项 | DeepSeek | LongCat-2.5 |
 |---|---|---|
 | 模型 | `deepseek-flash`（V4.1-Flash-1017，1M 上下文） | `LongCat-2.5`（1,048,576） |
-| 工具 | **11** 个（含官方 Search/Fetch） | **9** 个（无联网端点，实测 404） |
+| 工具 | **9** 个本地 + 服务端联网工具 | **9** 个（无联网端点） |
 | `reasoning_effort` | ✅ low / high / max | ❌ 官方不生效，故不发送 |
 | `thinking` / `reasoning_content` | ✅ 顶层字段、原样存日志并回传 | ✅ 完全同构 |
-| 联网 | ✅ `/v1/tools/search` + `/v1/tools/fetch` | ❌ 不注册 |
+| 联网 | ✅ **服务端** `deepseek_web_search` / `deepseek_read_url`（模型自主搜索、深度思考多步搜、带引用） | ❌ 不注册（默认 `webMode=off`） |
 
 共同部分：
 
 | 项 | 值 |
 |---|---|
-| 工具 | read/write/edit/bash/**run_script(PTC)**/glob/grep/list_dir/todo_write（+ DeepSeek 的 web_search/web_fetch） |
+| 工具 | read/write/edit/bash/**run_script(PTC)**/glob/grep/list_dir/todo_write（+ 联网见下） |
+| 联网 | [ADR 0016](docs/design/0016-deepseek-app-api.md)：`HARNESS_WEB_MODE=builtin\|tools\|off`；builtin 用服务端工具，thinking 关闭时自动回退客户端 `web_search`/`web_fetch` |
 | 权限 | `workspace-write` 三态 allow/ask/deny；敏感 bash / 危险脚本才问；静默 ≠ 批准 |
 | 输出 | 交互 TUI（思维链折叠）+ `--json` headless + `--print` 纯文本 |
 | 会话 | append-only JSONL 事件日志 + 投影；`--resume` / 崩溃恢复 / eval 回放 |
@@ -96,8 +97,9 @@ test/
   interactive.test.ts 14 个交互 TUI 端到端（含运行中插话、记忆、/undo、/retry）
   reliability.test.ts 10 个可靠性测试（失败分类、空闲超时看门狗、逐行刷新）
   subagent.test.ts     6 个探索子 Agent 测试（只读隔离、摘要解析）
+  webmode.test.ts      8 个联网模式测试（builtin/tools/off、thinking 回退、元信息）
 docs/
-  design/0001..0015   已确认决策与验证记录
+  design/0001..0016   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -108,7 +110,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **114/114**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **122/122**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -178,6 +180,17 @@ docs/
   **304 字符**摘要且**不含任何文件内容**。
 - 子 Agent **没有 `explore` 工具**（`allowSubagent: false`），结构上杜绝递归；
   只读 bash 拒绝非只读命令且**不走审批**（它没有用户可问）。
+
+### 第十轮：接入 DeepSeek 全家桶应用 API（2026-11-13 发布）
+- 官方把联网搜索/深度思考搜索/阅读链接/文件解析/内容安全/会话标题直接整合进 API，
+  服务端执行。witness 现支持 `HARNESS_WEB_MODE=builtin|tools|off`：
+  **DeepSeek 默认 builtin**（模型自主搜索，思考模式下可多步深度搜索并带引用），
+  旧 `/v1/tools/*` 仍可用（tools 模式）。
+- **实测发现文档没写的硬约束**：非思考模式下客户端 function 工具不能与服务端联网工具
+  同请求（400）。已实现自动回退——thinking 关闭时改注册客户端 `web_search`/`web_fetch`
+  并给一条警告，而不是让模型「想联网却无工具」。
+- 新增：服务端搜索进度一行展示、`usage.server_tool_use` 计费透明、
+  会话标题 `thread/title`、system prompt 注入当前日期/时区。
 
 ## 已知小问题
 

@@ -10,6 +10,14 @@ export type LLMChunk =
       type: "tool_calls";
       calls: { id: string; name: string; arguments: string }[];
     }
+  /** ADR 0016: a SERVER-side web tool step (search / open_page / find_in_page
+   *  / read_link). Purely informational for the UI — the server already ran it. */
+  | {
+      type: "server_tool";
+      kind: string;
+      action: string;
+      detail: string;
+    }
   /** finish_reason was 'length' (or 'incomplete'): output was truncated. */
   | { type: "truncated"; finishReason: string }
   | { type: "done"; finishReason: string | null };
@@ -24,6 +32,8 @@ export type LLMDone = {
     completion_tokens: number;
     prompt_tokens_details?: { cached_tokens?: number };
   };
+  /** Server-generated conversation title (ADR 0016, `title.enabled`). */
+  title?: string;
 };
 
 /**
@@ -45,6 +55,9 @@ export class DeepSeekAdapter {
     delayMs: number,
     status?: number,
   ) => void;
+  /** Called when webMode=builtin but thinking is off, so server tools can't be
+   *  declared (live-verified API constraint). Lets the UI warn once. */
+  onBuiltinUnavailable?: () => void;
 
   constructor(private cfg: Config) {
     requireApiKey(cfg);
@@ -174,6 +187,32 @@ export class DeepSeekAdapter {
       tools: this.toWireTools(tools),
       stream: true,
     };
+
+    // ADR 0016: in "builtin" mode declare DeepSeek's SERVER-SIDE web tools.
+    // The model decides when to search; the server executes it, so no client
+    // round-trip is needed.
+    //
+    // LIVE-VERIFIED CONSTRAINT (not in the docs): client function tools may
+    // ONLY be combined with `deepseek_web_search` in THINKING mode. With
+    // thinking disabled the API returns 400:
+    //   "tools: client tools can only be used together with
+    //    `deepseek_web_search`, ... in thinking mode"
+    // So in non-thinking mode we must NOT declare the server tools; witness
+    // still has its client-side tools, and webMode stays "tools" for those
+    // users. Handled here so a misconfiguration degrades instead of 400-ing.
+    const canUseBuiltin =
+      this.cfg.webMode === "builtin" &&
+      this.cfg.supportsWebTools &&
+      this.cfg.thinking;
+    if (canUseBuiltin) {
+      const wire = body["tools"] as unknown[];
+      wire.push({ type: "deepseek_web_search", name: "deepseek_web_search" });
+      wire.push({ type: "deepseek_read_url", name: "deepseek_read_url" });
+      if (this.cfg.requestTitle) body["title"] = { enabled: true };
+    } else if (this.cfg.webMode === "builtin" && !this.cfg.thinking) {
+      // Surface the downgrade once per request so it is never silent.
+      this.onBuiltinUnavailable?.();
+    }
     // `thinking` is a TOP-LEVEL field in the JS SDK (Python's `extra_body` is
     // not needed here). Both DeepSeek and LongCat-2.5 use this shape.
     // Verified: DeepSeek https://api-docs.deepseek.com/api/create-chat-completion
@@ -197,6 +236,7 @@ export class DeepSeekAdapter {
     >();
     let finishReason: string | null = null;
     let usage: LLMDone["usage"];
+    let conversationTitle: string | undefined;
     const thinkingEnabled = this.cfg.thinking;
 
     // Combine the caller's signal with an internal one the idle watchdog can
@@ -264,6 +304,48 @@ export class DeepSeekAdapter {
             callAcc.set(tc.index, cur);
           }
         }
+        // ADR 0016: server-side web tool steps. Shape (verified live):
+        //   delta.server_tool_calls[0].calls[] = { type, kind, action, sources }
+        const stc = d["server_tool_calls"] as
+          | {
+              calls?: {
+                type?: string;
+                kind?: string;
+                action?: {
+                  type?: string;
+                  queries?: string[];
+                  url?: string;
+                  pattern?: string;
+                };
+                sources?: { url?: string; title?: string }[];
+              }[];
+            }[]
+          | undefined;
+        if (stc) {
+          for (const grp of stc) {
+            for (const call of grp.calls ?? []) {
+              const kind = call.kind ?? "search";
+              const action = call.action?.type ?? "search";
+              const detail =
+                call.action?.queries?.join(" / ") ??
+                call.action?.url ??
+                call.action?.pattern ??
+                call.sources?.[0]?.url ??
+                "";
+              yield {
+                type: "server_tool",
+                kind,
+                action,
+                detail: String(detail).slice(0, 200),
+              };
+            }
+          }
+        }
+
+        // ADR 0016: conversation title (only when `title.enabled` was sent).
+        const t = (choice.delta as any)?.title ?? (choice as any).title;
+        if (typeof t === "string" && t.trim()) conversationTitle = t.trim();
+
         if (choice.finish_reason) finishReason = choice.finish_reason;
       }
     } finally {
@@ -297,6 +379,7 @@ export class DeepSeekAdapter {
       toolCalls: calls,
       finishReason,
       usage,
+      ...(conversationTitle ? { title: conversationTitle } : {}),
     };
   }
 }

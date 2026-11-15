@@ -73,6 +73,19 @@ export class AgentLoop {
     this.adapter = new DeepSeekAdapter(cfg);
     this.adapter.onRetry = (attempt, maxRetries, delayMs, status) =>
       this.emit({ type: "retry", attempt, maxRetries, delayMs, status });
+    // ADR 0016: server web tools require thinking mode (live-verified 400).
+    // Warn once instead of failing the request.
+    let warnedBuiltin = false;
+    this.adapter.onBuiltinUnavailable = () => {
+      if (warnedBuiltin) return;
+      warnedBuiltin = true;
+      this.emit({
+        type: "notice",
+        level: "warn",
+        message:
+          "内置联网工具需要思考模式，当前已关闭，本轮不会联网。用 /think on 开启后再试。",
+      });
+    };
     this.tools = [
       ...buildTools(cfg, {
         onTodos: (t) => this.currentInput?.onTodos?.(t),
@@ -298,6 +311,15 @@ export class AgentLoop {
             case "tool_calls":
               toolCalls = chunk.calls;
               break;
+            case "server_tool":
+              // Server already executed it; just surface progress (ADR 0016).
+              this.emit({
+                type: "server_tool",
+                kind: chunk.kind,
+                action: chunk.action,
+                detail: chunk.detail,
+              });
+              break;
             case "truncated":
               truncated = true;
               this.emit({
@@ -316,12 +338,34 @@ export class AgentLoop {
           toolCalls = result.toolCalls.length ? result.toolCalls : toolCalls;
           // Record token usage
           if (result.usage) {
+            // ADR 0016: server web tool usage is billed separately; surface it.
+            const stu = (
+              result.usage as { server_tool_use?: Record<string, number> }
+            ).server_tool_use;
+            if (stu && this.currentInput) {
+              const parts = Object.entries(stu)
+                .filter(([, v]) => typeof v === "number" && v > 0)
+                .map(([k, v]) => `${k}=${v}`);
+              if (parts.length)
+                this.emit({
+                  type: "notice",
+                  level: "info",
+                  message: `服务端工具用量：${parts.join(" · ")}`,
+                });
+            }
             this.usage.record(
               this.cfg.model,
               result.usage.prompt_tokens ?? 0,
               result.usage.completion_tokens ?? 0,
               result.usage.prompt_tokens_details?.cached_tokens ?? 0,
             );
+          }
+          // ADR 0016: persist the server-generated conversation title.
+          if (result.title) {
+            this.session.append({
+              type: "thread/title",
+              title: result.title,
+            } as Omit<Event, "seq"> as Event);
           }
         }
 

@@ -20,7 +20,14 @@ export function buildTools(
     buildBashTool(cfg), // 7
     buildRunScriptTool(cfg), // P1 PTC
     buildTodoTool(opts.onTodos),
-    ...(cfg.supportsWebTools ? buildWebTools(cfg) : []), // DeepSeek only
+    // ADR 0016: client-side web tools are registered when the mode is "tools",
+    // OR when it is "builtin" but thinking is OFF (server web tools require
+    // thinking mode, so we fall back to the client tools instead of leaving the
+    // model with no web capability at all).
+    ...(cfg.supportsWebTools &&
+    (cfg.webMode === "tools" || (cfg.webMode === "builtin" && !cfg.thinking))
+      ? buildWebTools(cfg)
+      : []),
   ];
 }
 

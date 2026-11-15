@@ -205,7 +205,8 @@ export class Session {
         e.type === "approval/request" ||
         e.type === "approval/decision" ||
         e.type === "inbox/splice" ||
-        e.type === "thread/rollback"
+        e.type === "thread/rollback" ||
+        e.type === "thread/title"
       )
         continue;
       if (e.type === "surface/replace") {

@@ -121,6 +121,17 @@ export function buildSystemPrompt(
 
   const toolList = tools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
 
+  // ADR 0016: user meta. The date answers "what year is it / what's最新" without
+  // the model guessing from training data. Kept in the system prompt (stable
+  // prefix), so it doesn't churn per request.
+  const now = new Date();
+  const metaLines = cfg.userMeta
+    ? [
+        `- 当前日期：${now.toISOString().slice(0, 10)}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`,
+        `- 用户语言/地区：中文 · ${process.env.LANG ?? process.env.LC_ALL ?? "zh-CN"}`,
+      ]
+    : [];
+
   const env = [
     "## 运行环境",
     `- 工作目录：${cfg.cwd}`,
@@ -128,6 +139,7 @@ export function buildSystemPrompt(
     `- 权限模式：${cfg.permissionMode}`,
     `- 模型：${cfg.model}（上下文 ${cfg.contextWindow} tokens）`,
     `- 平台：${process.platform}`,
+    ...metaLines,
   ].join("\n");
 
   const instructions = loadInstructions(cfg);

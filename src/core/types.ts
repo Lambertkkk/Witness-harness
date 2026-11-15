@@ -58,6 +58,12 @@ export type Event =
       model: string;
       contextWindow: number;
     }
+  /** Server-generated conversation title (ADR 0016). */
+  | {
+      seq: Seq;
+      type: "thread/title";
+      title: string;
+    }
   | {
       seq: Seq;
       type: "turn/start";
@@ -197,6 +203,15 @@ export type StreamEvent =
   | { type: "waiting"; waitedMs: number; phase: "stream" | "tool" }
   /** An error classified with actionable advice. */
   | { type: "failure"; kind: string; message: string; advice: string }
+  /** Server-side web tool step (ADR 0016). Display only — already executed. */
+  | {
+      type: "server_tool";
+      kind: string;
+      action: string;
+      detail: string;
+    }
+  /** Non-fatal informational notice (e.g. a capability was downgraded). */
+  | { type: "notice"; level: "info" | "warn"; message: string }
   /** Explore sub-agent heartbeat: one line in the TUI (ADR 0015). */
   | {
       type: "subagent_progress";
@@ -296,6 +311,18 @@ export type Config = {
   toolTimeoutMs: number;
   /** Abort a stream if no chunk arrives for this long (hang detection). */
   streamIdleTimeoutMs: number;
+  /**
+   * How web access works (ADR 0016).
+   *  - "builtin": declare DeepSeek server-side tools (`deepseek_web_search` /
+   *    `deepseek_read_url`); the MODEL decides when to search, server executes.
+   *  - "tools": the classic client-side `web_search` / `web_fetch` tools.
+   *  - "off": no web capability at all.
+   */
+  webMode: "builtin" | "tools" | "off";
+  /** Ask the server to return a short conversation title (builtin only). */
+  requestTitle: boolean;
+  /** Inject current date / locale as user meta so answers fit the user's world. */
+  userMeta: boolean;
   /** Loop-detection window / repeat threshold. */
   loopWindow: number;
   loopMaxRepeats: number;

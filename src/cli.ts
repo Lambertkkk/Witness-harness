@@ -129,6 +129,8 @@ function printSink(): (e: StreamEvent) => void {
       process.stderr.write(
         `↻ 重试 ${e.attempt}/${e.maxRetries}（${(e.delayMs / 1000).toFixed(1)}s）\n`,
       );
+    else if (e.type === "notice")
+      process.stderr.write(`${e.level === "warn" ? "⚠" : "·"} ${e.message}\n`);
     else if (e.type === "truncated")
       process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}）\n`);
   };
@@ -402,6 +404,32 @@ class Renderer {
           `  ${pc.cyan(spin)} ${pc.dim(`${label}… ${(e.waitedMs / 1000).toFixed(0)}s`)}`,
         );
         this.heartbeatActive = true;
+        break;
+      }
+
+      case "notice":
+        this.line(
+          e.level === "warn"
+            ? pc.yellow(`  ⚠ ${e.message}\n`)
+            : pc.dim(`  · ${e.message}\n`),
+        );
+        break;
+
+      case "server_tool": {
+        // ADR 0016: the model searched/read on the server. One compact line —
+        // the actual results feed the model directly, not the transcript.
+        const icon =
+          e.action === "read_link" || e.action === "open_page" ? "📄" : "🔍";
+        const label =
+          e.kind === "deep_search"
+            ? "深搜"
+            : e.kind === "read_link"
+              ? "阅读"
+              : "搜索";
+        this.clearHeartbeat();
+        this.line(
+          `     ${pc.cyan(icon)} ${pc.dim(label)} ${pc.dim(truncate(e.detail, 70))}\n`,
+        );
         break;
       }
 

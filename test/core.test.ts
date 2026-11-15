@@ -531,12 +531,15 @@ describe("System prompt", () => {
     }
   });
 
-  it("exposes exactly 11 tools for DeepSeek, 9 for LongCat (default)", () => {
-    expect(
-      buildTools({ ...cfg, provider: "deepseek", supportsWebTools: true }).map(
-        (t) => t.name,
-      ),
-    ).toEqual([
+  it("tool set depends on webMode (ADR 0016)", () => {
+    // builtin (new DeepSeek default): no client-side web tools.
+    const builtin = buildTools({
+      ...cfg,
+      provider: "deepseek",
+      supportsWebTools: true,
+      webMode: "builtin",
+    }).map((t) => t.name);
+    expect(builtin).toEqual([
       "read_file",
       "write_file",
       "edit_file",
@@ -546,9 +549,28 @@ describe("System prompt", () => {
       "bash",
       "run_script",
       "todo_write",
-      "web_search",
-      "web_fetch",
     ]);
+
+    // tools (legacy client-side): web_search + web_fetch come back.
+    const legacy = buildTools({
+      ...cfg,
+      provider: "deepseek",
+      supportsWebTools: true,
+      webMode: "tools",
+    }).map((t) => t.name);
+    expect(legacy).toContain("web_search");
+    expect(legacy).toContain("web_fetch");
+    expect(legacy).toHaveLength(11);
+
+    // off: no web capability at all.
+    const off = buildTools({
+      ...cfg,
+      provider: "deepseek",
+      supportsWebTools: true,
+      webMode: "off",
+    });
+    expect(off.map((t) => t.name)).not.toContain("web_search");
+
     expect(buildTools(cfg)).toHaveLength(9); // D27: LongCat is the default
   });
 });
@@ -744,7 +766,7 @@ describe("Provider switching (ADR 0004)", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("deepseek: 11 tools, reasoning_effort supported, deepseek defaults", () => {
+  it("deepseek: 9 local tools + builtin web mode by default (ADR 0016)", () => {
     const cfg = loadConfig({
       provider: "deepseek",
       apiKey: "sk-x",
@@ -757,7 +779,10 @@ describe("Provider switching (ADR 0004)", () => {
     expect(cfg.contextWindow).toBe(1_000_000);
     expect(cfg.supportsReasoningEffort).toBe(true);
     expect(cfg.supportsWebTools).toBe(true);
-    expect(buildTools(cfg)).toHaveLength(11);
+    // ADR 0016: DeepSeek defaults to server-side web tools, so the client-side
+    // web_search/web_fetch are NOT registered (9 instead of 11).
+    expect(cfg.webMode).toBe("builtin");
+    expect(buildTools(cfg)).toHaveLength(9);
   });
 
   it("longcat: 9 tools (no web), reasoning_effort unsupported, LongCat defaults", () => {
