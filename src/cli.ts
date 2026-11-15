@@ -183,6 +183,14 @@ class Renderer {
   private hasFailureDetail = false;
   /** Prompt of the run being rendered (for /retry bookkeeping). */
   currentPrompt = "";
+  /** Sub-agent progress shown in-place; cleared when it finishes. */
+  private lastSubagent: {
+    objective: string;
+    filesRead: number;
+    steps: number;
+  } | null = null;
+  /** Completed sub-agent answers, expandable via Ctrl+R. */
+  private subagentAnswers: { objective: string; answer: string }[] = [];
   usageTracker: UsageTracker | undefined;
 
   constructor(private cfg: Config) {
@@ -202,9 +210,20 @@ class Renderer {
     output.write(s);
   }
 
-  /** Ctrl+R: expand full reasoning. */
+  /** Ctrl+R: expand full reasoning (and any sub-agent answers). */
   toggleReasoning(): void {
     this.clearHeartbeat();
+    // Sub-agent reports are the most likely thing the user wants to re-read.
+    if (this.subagentAnswers.length) {
+      output.write("\n" + pc.magenta("  ◈ 子 Agent 报告") + "\n");
+      for (const a of this.subagentAnswers) {
+        output.write(pc.dim(`  ── ${truncate(a.objective, 60)}\n`));
+        for (const l of a.answer.split("\n"))
+          output.write(pc.dim(`     ${l}\n`));
+        output.write("\n");
+      }
+      return;
+    }
     if (!this.reasoningBuf) {
       output.write(pc.dim("[本轮还没有思维链]\n"));
       return;
@@ -383,6 +402,35 @@ class Renderer {
           `  ${pc.cyan(spin)} ${pc.dim(`${label}… ${(e.waitedMs / 1000).toFixed(0)}s`)}`,
         );
         this.heartbeatActive = true;
+        break;
+      }
+
+      case "subagent_progress": {
+        // One line, redrawn in place (like a heartbeat) so a long exploration
+        // doesn't spam the log. The final answer is printed on subagent_done.
+        const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
+        writeHeartbeat(
+          `  ${pc.magenta(spin)} ${pc.dim(
+            `子 Agent 探索中… ${truncate(e.objective, 40)} · 读 ${e.filesRead} 次 / ${e.steps} 步`,
+          )}`,
+        );
+        this.heartbeatActive = true;
+        this.lastSubagent = e;
+        break;
+      }
+
+      case "subagent_done": {
+        this.clearHeartbeat();
+        const mark = e.ok ? pc.green("✓") : pc.red("✗");
+        this.line(
+          `     ${mark} ${pc.magenta("explore")} ${pc.dim(
+            `读 ${e.filesRead} 次 / ${e.steps} 步`,
+          )}  ${pc.dim(truncate(e.objective, 50))}\n`,
+        );
+        // Keep the answer for Ctrl+R (expand), don't dump it by default.
+        this.subagentAnswers.push({ objective: e.objective, answer: e.answer });
+        this.lastSubagent = null;
         break;
       }
 
