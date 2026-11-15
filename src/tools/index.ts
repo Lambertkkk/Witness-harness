@@ -55,7 +55,7 @@ export function toolSummary(
   const oneLine = result.content.replace(/\s+/g, " ").trim();
   const max = 120;
   const short = oneLine.length > max ? oneLine.slice(0, max) + "…" : oneLine;
-  return `${result.isError ? "✗" : "✓"} ${name}: ${short}`;
+  return `${result.isError ? "x" : "+"} ${name}: ${short}`;
 }
 
 export type { StreamEvent };

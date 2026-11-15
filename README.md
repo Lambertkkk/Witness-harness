@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（131 个测试，不需要 API key）
+pnpm test          # vitest（146 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -68,7 +68,7 @@ pnpm test          # vitest（131 个测试，不需要 API key）
 | Skills | `.harness/skills/*.md` 或 `~/.witness-harness/skills/*.md`；`/skill` 查看/激活 |
 | MCP | `.harness/mcp.json` 配置 server；`/mcp` 查看状态；工具自动注册 |
 | 多行输入 | `\` 续行 |
-| TUI | [ADR 0007](docs/design/0007-tui-statusbar.md)：Hermes 状态栏型 — 横幅 + 持久状态栏（模型/token/进度条/时长/权限/thinking） + 工具带耗时 + `/model` 切换 |
+| TUI | [ADR 0018](docs/design/0018-swiss-minimal-tui.md)：瑞士排版极简 — **零 emoji、零封闭方框**、TrueColor 冷灰阶、左侧导轨 + 留白、inline diff、HITL 拦截块；`witness --demo` 离线预览 |
 | PTC | [ADR 0008](docs/design/0008-ptc.md)：`run_script` 直接跑 JS/Py 小脚本，批量编码省 80% 往返；危险特征继承 bash 审批 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 | 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
@@ -100,8 +100,9 @@ test/
   subagent.test.ts     6 个探索子 Agent 测试（只读隔离、摘要解析）
   webmode.test.ts      8 个联网模式测试（builtin/tools/off、thinking 回退、元信息）
   files.test.ts        9 个文件输入测试（purpose 判定、file 块、拖拽识别/引号剥离）
+  ui.test.ts          15 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap）
 docs/
-  design/0001..0017   已确认决策与验证记录
+  design/0001..0018   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -112,7 +113,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **131/131**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **146/146**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -201,6 +202,17 @@ docs/
   而不是 Messages API 的 `{type:"document", source:{...}}`（后者 422）。
   另确认 `purpose` 字段必须在 `file` 之前、上传是同步阻塞（解析完才返回）。
 - file 块**持久化进事件日志**，文档引用可回放/可审计。
+
+### 第十二轮：瑞士排版极简 TUI 重构
+- 按 Linear / Vercel / Claude Code 的终端美学重构视觉层，**三条铁律**：零 emoji、
+  零封闭方框（保护拖选复制）、克制冷灰阶。拆成 `theme / state / ui / events` 四模块。
+- 审计并清除了全部 emoji（`📎 🔍 📄 ⚑ ☑ ⚡ ◈ ▸`）与方框字符（`╭ ╮ ╰ ╯`）；
+  代码块改用 `│` 单导轨。渲染按列宽右对齐、**不输出任何行尾空格**。
+- 新增 `witness --demo`：离线回放「输入 → 思考折叠 → read → edit diff → confirm → 回复」，
+  不调 API 即可看完整视觉效果。
+- 顺带修掉一个真实工程问题：多个测试套件并行调用 `git`（/undo 影子仓库）会在 Windows
+  争抢索引锁，产生"单独跑过、并发就挂"的假失败。加 `vitest.config.ts`
+  （`fileParallelism: false`）后稳定 146/146。
 
 ## 已知小问题
 

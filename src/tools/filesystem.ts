@@ -369,7 +369,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         const lines = entries.map((e) => {
           const full = join(dir, e.name);
           const kind = e.isDirectory() ? "目录" : `${statSync(full).size} B`;
-          return `${e.isDirectory() ? "▸" : " "} ${e.name}  (${kind})`;
+          return `${e.isDirectory() ? "-" : " "} ${e.name}  (${kind})`;
         });
         return { content: lines.length ? lines.join("\n") : "（空目录）" };
       });

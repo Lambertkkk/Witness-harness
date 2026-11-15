@@ -36,6 +36,18 @@ import {
 import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
 import { uploadFile, fileBlock, detectAttachment } from "./core/files.js";
 import type { ContentBlock } from "./core/types.js";
+import { ViewState } from "./ui/state.js";
+import { T, MARGIN, setColorEnabled, bold } from "./ui/theme.js";
+import {
+  renderHeader,
+  renderUserInput,
+  renderThinking,
+  renderTools,
+  renderConfirm,
+  renderComposer,
+  renderFooter,
+} from "./ui/ui.js";
+import { runDemo } from "./ui/demo.js";
 import {
   writeFileSync,
   readFileSync,
@@ -47,6 +59,12 @@ import { join, dirname, resolve } from "node:path";
 import { findFlushPoint } from "./tools/text.js";
 
 type Mode = "interactive" | "json" | "print";
+
+// ADR 0018: TrueColor is on unless explicitly disabled. NO_COLOR / FORCE_COLOR=0
+// keep `--json` / `--print` / piped output plain text.
+setColorEnabled(
+  process.env.NO_COLOR === undefined && process.env.FORCE_COLOR !== "0",
+);
 
 const TERM_COLS = (): number => {
   // stdout.columns is undefined when not a TTY (pipes, CI, tests). Fall back to
@@ -137,16 +155,16 @@ function printSink(): (e: StreamEvent) => void {
     } else if (e.type === "error") output.write(`Error: ${e.message}\n`);
     else if (e.type === "failure")
       process.stderr.write(
-        `✗ 运行失败（${e.kind}）：${e.message}\n  → ${e.advice}\n`,
+        `x 运行失败（${e.kind}）：${e.message}\n  → ${e.advice}\n`,
       );
     else if (e.type === "retry")
       process.stderr.write(
-        `↻ 重试 ${e.attempt}/${e.maxRetries}（${(e.delayMs / 1000).toFixed(1)}s）\n`,
+        `~ 重试 ${e.attempt}/${e.maxRetries}（${(e.delayMs / 1000).toFixed(1)}s）\n`,
       );
     else if (e.type === "notice")
-      process.stderr.write(`${e.level === "warn" ? "⚠" : "·"} ${e.message}\n`);
+      process.stderr.write(`${e.level === "warn" ? "!" : "·"} ${e.message}\n`);
     else if (e.type === "truncated")
-      process.stderr.write(`⚠ 输出被截断（finish_reason=${e.finishReason}）\n`);
+      process.stderr.write(`! 输出被截断（finish_reason=${e.finishReason}）\n`);
   };
 }
 
@@ -197,357 +215,233 @@ const state = new InteractiveState();
 // ---------- Renderer: clean structured output ----------
 
 class Renderer {
-  private reasoningBuf = "";
-  private reasoningStarted = false;
-  private responseStarted = false;
-  private textBuf = "";
-  private toolStarts = new Map<string, number>();
-  private turnStart = 0;
-  private stepNum = 0;
-  private heartbeatActive = false;
+  readonly view = new ViewState();
+  private tick = 0;
+  private spinTimer: NodeJS.Timeout | undefined;
   private hasFailureDetail = false;
   /** Prompt of the run being rendered (for /retry bookkeeping). */
   currentPrompt = "";
-  /** Sub-agent progress shown in-place; cleared when it finishes. */
-  private lastSubagent: {
-    objective: string;
-    filesRead: number;
-    steps: number;
-  } | null = null;
-  /** Completed sub-agent answers, expandable via Ctrl+R. */
-  private subagentAnswers: { objective: string; answer: string }[] = [];
   usageTracker: UsageTracker | undefined;
 
   constructor(private cfg: Config) {
     state.renderer = this;
+    this.view.model = cfg.model;
+    this.view.provider = cfg.provider;
+    this.view.contextWindow = cfg.contextWindow;
+    this.view.permissionMode = cfg.permissionMode;
   }
 
-  /** Clear a heartbeat before any real output, so lines never collide. */
-  private clearHeartbeat(): void {
-    if (!this.heartbeatActive) return;
-    output.write(CLEAR_LINE);
-    this.heartbeatActive = false;
+  /** One animation frame: repaint the live region only (no clear, no flicker). */
+  private paintedLines = 0;
+  private paint(): void {
+    const cols = process.stdout.columns ?? 100;
+    const v = this.view;
+    const out: string[] = [];
+    out.push(...renderHeader(v, cols), "");
+    if (v.userPrompt) out.push(...renderUserInput(v.userPrompt));
+    out.push(...renderThinking(v, this.tick));
+    out.push(...renderTools(v, this.tick));
+    if (v.answer) {
+      for (const l of v.answer.split("\n")) out.push(MARGIN + T.primary(l));
+      out.push("");
+    }
+    if (v.confirm) out.push(...renderConfirm(v.confirm));
+    out.push(...renderComposer(v.expanded, cols));
+    out.push(renderFooter(v.permissionMode || "auto-edit"));
+
+    const lines = out;
+    const buf: string[] = [];
+    // Move to the first line of our region and rewrite it line by line.
+    // Scrollback above stays intact; trailing spaces are never emitted.
+    if (this.paintedLines > 0) buf.push(`\x1b[${this.paintedLines}A\r`);
+    for (const l of lines) buf.push("\x1b[2K" + l + "\n");
+    if (this.paintedLines > lines.length) buf.push("\x1b[J");
+    output.write(buf.join(""));
+    this.paintedLines = lines.length;
   }
 
-  /** Any substantive line must be preceded by clearing the heartbeat. */
-  private line(s: string): void {
-    this.clearHeartbeat();
-    output.write(s);
+  private startSpin(): void {
+    if (this.spinTimer) return;
+    this.spinTimer = setInterval(() => {
+      this.tick++;
+      this.paint();
+    }, 90);
+    this.spinTimer.unref();
   }
 
-  /** Ctrl+R: expand full reasoning (and any sub-agent answers). */
+  private stopSpin(): void {
+    if (!this.spinTimer) return;
+    clearInterval(this.spinTimer);
+    this.spinTimer = undefined;
+  }
+
+  /** Ctrl+O: expand/collapse thinking and tool bodies. */
   toggleReasoning(): void {
-    this.clearHeartbeat();
-    // Sub-agent reports are the most likely thing the user wants to re-read.
-    if (this.subagentAnswers.length) {
-      output.write("\n" + pc.magenta("  ◈ 子 Agent 报告") + "\n");
-      for (const a of this.subagentAnswers) {
-        output.write(pc.dim(`  ── ${truncate(a.objective, 60)}\n`));
-        for (const l of a.answer.split("\n"))
-          output.write(pc.dim(`     ${l}\n`));
-        output.write("\n");
-      }
-      return;
-    }
-    if (!this.reasoningBuf) {
-      output.write(pc.dim("[本轮还没有思维链]\n"));
-      return;
-    }
-    const w = Math.min(TERM_COLS() - 4, 72);
-    const inner = Math.max(8, w - 4);
-    output.write(
-      "\n" +
-        pc.dim("╭─ ") +
-        pc.yellow("◈ thinking") +
-        pc.dim(
-          ` ${this.reasoningBuf.length} 字 ` + "─".repeat(Math.max(0, w - 20)),
-        ) +
-        pc.dim("╮\n"),
-    );
-    const text = this.reasoningBuf;
-    // Wrap by DISPLAY width, not code units: CJK chars are 2 columns, so
-    // slicing at a fixed index would leave ragged right borders.
-    let cur = "";
-    const flush = () => {
-      output.write(
-        pc.dim("│ ") +
-          pc.dim(cur) +
-          " ".repeat(Math.max(0, inner - displayWidth(cur))) +
-          pc.dim(" │\n"),
-      );
-      cur = "";
-    };
-    for (const ch of text) {
-      if (ch === "\n" || displayWidth(cur + ch) > inner) {
-        flush();
-        if (ch === "\n") continue;
-      }
-      cur += ch;
-    }
-    if (cur) flush();
-    output.write(pc.dim("╰" + "─".repeat(w) + "╯\n"));
-  }
-
-  /** Clean status line at turn boundaries. */
-  private statusLine(): void {
-    const win = this.cfg.contextWindow;
-    const tokens = state.session
-      ? new ContextManager(this.cfg).estimateTokens(state.session)
-      : 0;
-    const pct = Math.min(100, Math.round((tokens / win) * 100));
-    const elapsed = humanDuration(Date.now() - this.turnStart);
-    const usage = this.usageTracker?.format() ?? "";
-    const cols = TERM_COLS();
-    const bar = pct < 50 ? pc.green : pct < 80 ? pc.yellow : pc.red;
-    // Degrade gracefully on narrow terminals (ADR 0007): drop optional fields
-    // before the line can wrap and break the visual rhythm.
-    const compact = cols < 72;
-    const barWidth = compact ? 10 : 20;
-    const filled = Math.round((pct / 100) * barWidth);
-    const barStr =
-      bar("█".repeat(filled)) + pc.dim("░".repeat(barWidth - filled));
-    const parts = compact
-      ? [`${this.cfg.provider}/${this.cfg.model}`, `${pct}%`, barStr, elapsed]
-      : [
-          `${this.cfg.provider}/${this.cfg.model}`,
-          `${humanTokens(tokens)}/${humanTokens(win)}`,
-          `${barStr} ${pct}%`,
-          elapsed,
-          ...(usage ? [usage] : []),
-        ];
-    output.write(
-      pc.dim("  ── ") + pc.dim(parts.join("  │  ")) + pc.dim(" ──\n"),
-    );
+    this.view.toggleExpanded();
+    this.paint();
   }
 
   handle(e: StreamEvent): void {
+    const v = this.view;
     switch (e.type) {
       case "agent_start":
-        this.turnStart = Date.now();
-        this.stepNum = 0;
-        output.write("\n");
+        this.startSpin();
         break;
 
       case "turn_start":
-        this.turnStart = Date.now();
-        this.stepNum = 0;
+        // Fresh turn: reset the live view but keep the header stats.
+        v.beginTurn(this.currentPrompt || v.userPrompt);
+        this.paint();
         break;
 
       case "reasoning_delta":
-        this.reasoningBuf += e.delta;
-        if (!this.cfg.foldReasoning) {
-          this.clearHeartbeat();
-          output.write(pc.dim(e.delta));
-        } else {
-          if (!this.reasoningStarted) this.reasoningStarted = true;
-          const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-          const spin =
-            spinChars[Math.floor(Date.now() / 120) % spinChars.length];
-          // In-place single-line redraw: no trailing spaces, no newline.
-          writeHeartbeat(
-            `  ${pc.yellow(spin)} ${pc.dim(`思考中… ${this.reasoningBuf.length} 字`)}`,
-          );
-          this.heartbeatActive = true;
-        }
+        v.appendThinking(e.delta);
+        this.paint();
         break;
 
       case "text_delta":
-        // Clear thinking indicator, show summary.
-        if (this.reasoningStarted && !this.responseStarted) {
-          this.clearHeartbeat();
-          output.write(
-            `  ${pc.yellow("◈")} ${pc.dim(`思考 ${this.reasoningBuf.length} 字`)}\n\n`,
-          );
-          this.reasoningStarted = false;
-        }
-        if (!this.responseStarted) this.responseStarted = true;
-        this.textBuf += e.delta;
-        // Flush at newlines OR natural breakpoints/width, so a long paragraph
-        // streams progressively instead of appearing all at once at the end.
-        // Budget is HALF the line so a single long CJK sentence (few punctuation
-        // marks, double-width glyphs) still gets cut into quick visible pieces.
-        const cols = Math.max(24, Math.floor((TERM_COLS() - 8) / 2));
-        let cut: number;
-        while ((cut = findFlushPoint(this.textBuf, cols)) > 0) {
-          const chunk = this.textBuf.slice(0, cut);
-          this.textBuf = this.textBuf.slice(cut);
-          for (const ln of chunk.replace(/\n$/, "").split("\n")) {
-            this.line(renderMarkdown(ln) + "\n");
-          }
-        }
+        v.appendAnswer(e.delta);
+        this.paint();
         break;
 
       case "tool_start": {
-        this.stepNum++;
-        this.toolStarts.set(e.callId as string, Date.now());
-        // Clean numbered step: "  1. tool_name(args)"
-        this.line(
-          `\n${pc.dim(`  ${this.stepNum}.`)} ${pc.bold(e.name)} ${pc.dim(truncate(e.args, 60))}\n`,
-        );
+        // Tool names are normalized to short lowercase verbs.
+        const short = SHORT_TOOL[e.name] ?? e.name;
+        const target = shortTarget(e.name, e.args);
+        v.startTool(e.callId as string, short, target);
+        this.paint();
         break;
       }
 
       case "tool_end": {
-        const ms =
-          Date.now() - (this.toolStarts.get(e.callId as string) ?? Date.now());
-        this.toolStarts.delete(e.callId as string);
-        const mark = e.ok ? pc.green("✓") : pc.red("✗");
-        this.line(
-          `     ${mark} ${pc.dim(truncate(e.summary, 70))} ${pc.dim(`(${(ms / 1000).toFixed(1)}s)`)}\n`,
-        );
+        const t = v.tool(e.callId as string);
+        v.finishTool(e.callId as string, e.ok ? "ok" : "error", {
+          body: t ? undefined : [e.summary],
+        });
+        this.paint();
         break;
       }
 
-      case "truncated":
-        this.line(
-          pc.yellow(
-            `\n  ⚠ 输出被截断（finish_reason=${e.finishReason}），内容可能不完整\n`,
-          ),
-        );
+      case "approval_request":
+        v.confirm = { summary: e.reason, selected: 0 };
+        this.paint();
         break;
 
-      case "approval_request":
-        this.line("\n" + pc.yellow(`  ⚡ ${pc.bold(e.reason)}`) + "\n");
+      case "truncated":
+        v.appendAnswer(`\n[output truncated: ${e.finishReason}]`);
+        this.paint();
         break;
 
       case "retry":
-        // Backoff is silent otherwise; surface it as a single status line.
-        this.line(
-          pc.yellow(
-            `  ↻ 请求失败${e.status ? `（HTTP ${e.status}）` : ""}，${(e.delayMs / 1000).toFixed(1)}s 后重试 ${e.attempt}/${e.maxRetries}\n`,
-          ),
+        v.appendAnswer(
+          `\n[retry ${e.attempt}/${e.maxRetries} in ${(e.delayMs / 1000).toFixed(1)}s]`,
         );
+        this.paint();
         break;
 
-      case "waiting": {
-        const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
-        const label = e.phase === "tool" ? "工具执行中" : "等待模型响应";
-        writeHeartbeat(
-          `  ${pc.cyan(spin)} ${pc.dim(`${label}… ${(e.waitedMs / 1000).toFixed(0)}s`)}`,
-        );
-        this.heartbeatActive = true;
+      case "server_tool":
         break;
-      }
+
+      case "waiting":
+        break;
 
       case "notice":
-        this.line(
-          e.level === "warn"
-            ? pc.yellow(`  ⚠ ${e.message}\n`)
-            : pc.dim(`  · ${e.message}\n`),
-        );
+        if (e.level === "warn") v.appendAnswer(`\n[${e.message}]`);
+        this.paint();
         break;
 
-      case "server_tool": {
-        // ADR 0016: the model searched/read on the server. One compact line —
-        // the actual results feed the model directly, not the transcript.
-        const icon =
-          e.action === "read_link" || e.action === "open_page" ? "📄" : "🔍";
-        const label =
-          e.kind === "deep_search"
-            ? "深搜"
-            : e.kind === "read_link"
-              ? "阅读"
-              : "搜索";
-        this.clearHeartbeat();
-        this.line(
-          `     ${pc.cyan(icon)} ${pc.dim(label)} ${pc.dim(truncate(e.detail, 70))}\n`,
-        );
+      case "subagent_progress":
         break;
-      }
 
-      case "subagent_progress": {
-        // One line, redrawn in place (like a heartbeat) so a long exploration
-        // doesn't spam the log. The final answer is printed on subagent_done.
-        const spinChars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        const spin = spinChars[Math.floor(Date.now() / 120) % spinChars.length];
-        writeHeartbeat(
-          `  ${pc.magenta(spin)} ${pc.dim(
-            `子 Agent 探索中… ${truncate(e.objective, 40)} · 读 ${e.filesRead} 次 / ${e.steps} 步`,
-          )}`,
-        );
-        this.heartbeatActive = true;
-        this.lastSubagent = e;
+      case "subagent_done":
+        v.appendAnswer(`\n[explore: ${e.answer.slice(0, 200)}]`);
+        this.paint();
         break;
-      }
 
-      case "subagent_done": {
-        this.clearHeartbeat();
-        const mark = e.ok ? pc.green("✓") : pc.red("✗");
-        this.line(
-          `     ${mark} ${pc.magenta("explore")} ${pc.dim(
-            `读 ${e.filesRead} 次 / ${e.steps} 步`,
-          )}  ${pc.dim(truncate(e.objective, 50))}\n`,
-        );
-        // Keep the answer for Ctrl+R (expand), don't dump it by default.
-        this.subagentAnswers.push({ objective: e.objective, answer: e.answer });
-        this.lastSubagent = null;
+      case "files_created":
+        if (e.paths.length) {
+          v.appendAnswer(
+            `\n[created ${e.paths.length} file(s): ${e.paths.slice(0, 5).join(", ")}]`,
+          );
+          this.paint();
+        }
         break;
-      }
 
       case "failure":
         this.hasFailureDetail = true;
-        // Remember it so the user can hit /retry instead of retyping.
         state.lastFailure = {
           prompt: this.currentPrompt,
           kind: e.kind,
           message: e.message,
           advice: e.advice,
         };
-        this.line(
-          pc.red(`\n  ✗ 运行失败（${e.kind}）：${truncate(e.message, 160)}\n`) +
-            pc.yellow(`    → ${e.advice}\n`) +
-            pc.dim(`    · 输入 /retry 用相同指令重试\n`),
+        v.appendAnswer(
+          `\n[failed: ${e.kind}] ${e.message}\n${e.advice}\n/retry to run it again`,
         );
+        this.paint();
         break;
 
-      case "turn_end": {
-        this.clearHeartbeat();
-        if (this.textBuf) {
-          output.write(renderMarkdown(this.textBuf) + "\n");
-          this.textBuf = "";
-        }
-        this.responseStarted = false;
-        this.reasoningStarted = false;
-        this.reasoningBuf = "";
-        output.write("\n");
-        this.statusLine();
-        output.write("\n");
+      case "turn_end":
+        v.tokens = state.session
+          ? new ContextManager(this.cfg).estimateTokens(state.session)
+          : v.tokens;
+        v.endTurn();
+        this.paint();
         break;
-      }
 
       case "agent_end":
-        this.clearHeartbeat();
-        if (e.reason === "completed") state.lastFailure = null; // nothing to retry
-        if (e.reason === "aborted")
-          this.line(pc.yellow("[已中断，会话已保留]\n"));
-        if (e.reason === "error" && !this.hasFailureDetail)
-          this.line(pc.red("[出错，详见上方]\n"));
-        if (e.reason === "budget")
-          this.line(pc.yellow("[检测到重复循环，已停止]\n"));
-        this.hasFailureDetail = false;
-        output.write("\n");
-        break;
-
-      case "files_created":
-        // Visibility only: never auto-delete user/workspace files.
-        this.line(
-          pc.dim(`  ⚑ 本轮新建 ${e.paths.length} 个文件（未自动清理）：\n`),
-        );
-        for (const p of e.paths.slice(0, 8)) this.line(pc.dim(`     · ${p}\n`));
-        if (e.paths.length > 8)
-          this.line(pc.dim(`     · …另有 ${e.paths.length - 8} 个\n`));
+        this.stopSpin();
+        if (e.reason === "completed") state.lastFailure = null;
+        this.paint();
         break;
 
       case "error":
-        this.line(pc.red(`\n  ✗ ${e.message}\n`));
+        v.appendAnswer(`\n[error] ${e.message}`);
+        this.paint();
         break;
     }
   }
 
   onTodos(todos: { content: string; status: string }[]): void {
     const done = todos.filter((t) => t.status === "completed").length;
-    this.line(pc.dim(`  ☑ 任务 ${done}/${todos.length}`) + "\n");
+    this.view.appendAnswer(`\n[todos ${done}/${todos.length}]`);
+    this.paint();
+  }
+}
+
+/** Map verbose tool names to the terse Swiss verbs. */
+const SHORT_TOOL: Record<string, string> = {
+  read_file: "read",
+  write_file: "write",
+  edit_file: "edit",
+  list_dir: "list",
+  grep: "search",
+  glob: "glob",
+  bash: "exec",
+  run_script: "script",
+  todo_write: "todo",
+  explore: "explore",
+  web_search: "search",
+  web_fetch: "fetch",
+};
+
+/** Best-effort short target for the tool header line. */
+function shortTarget(name: string, rawArgs: string): string {
+  try {
+    const a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+    const pick =
+      (a["path"] as string) ??
+      (a["command"] as string) ??
+      (a["pattern"] as string) ??
+      (a["url"] as string) ??
+      (a["objective"] as string) ??
+      "";
+    if (name === "edit_file" || name === "write_file") return String(pick);
+    if (name === "read_file" && a["offset"])
+      return `${pick}:${a["offset"]}${a["limit"] ? `-${Number(a["offset"]) + Number(a["limit"]) - 1}` : ""}`;
+    return String(pick);
+  } catch {
+    return rawArgs.slice(0, 60);
   }
 }
 
@@ -636,7 +530,7 @@ async function runOnce(
         effectivePrompt = `${effectivePrompt}\n\n参考链接：${p.ref}`;
         continue;
       }
-      output.write(pc.dim(`  ⇡ 上传中：${truncate(p.ref, 60)} …\n`));
+      output.write(pc.dim(`  ^ 上传中：${truncate(p.ref, 60)} …\n`));
       try {
         const up = await uploadFile({
           apiKey: cfg.apiKey,
@@ -647,11 +541,11 @@ async function runOnce(
         attachments.push(fileBlock(up));
         output.write(
           pc.green(
-            `  ✓ 已解析 ${up.filename}（${up.purpose}，${Math.round(up.bytes / 1024)}KB）\n`,
+            `  + 已解析 ${up.filename}（${up.purpose}，${Math.round(up.bytes / 1024)}KB）\n`,
           ),
         );
       } catch (e) {
-        output.write(pc.red(`  ✗ ${(e as Error).message}\n`));
+        output.write(pc.red(`  x ${(e as Error).message}\n`));
       }
     }
   }
@@ -680,81 +574,26 @@ async function runOnce(
 // ---------- Banner ----------
 
 function printBanner(cfg: Config, session: Session): void {
-  const tools = buildTools(cfg).length;
+  // ADR 0018: two lines only. Line 1 = identity + right-aligned context usage;
+  // line 2 = a single hairline. No box, no emoji, no trailing spaces.
   const cols = TERM_COLS();
-  const w = Math.min(cols - 4, 76);
-  // ADR 0007 promised a compact fallback for narrow terminals; without it the
-  // fixed-width rows overflow the frame and wrap, mangling the box.
-  const compact = w < 52;
-  const fit = (s: string, max: number): string =>
-    displayWidth(s) > max ? truncate(stripAnsi(s), max) : s;
-  const top = pc.cyan(`╭${"─".repeat(Math.max(0, w - 2))}╮`);
-  const bot = pc.cyan(`╰${"─".repeat(Math.max(0, w - 2))}╯`);
-  const row = (s: string) => {
-    const inner = Math.max(0, w - 4);
-    const clipped = fit(s, inner);
-    return (
-      pc.cyan("│ ") +
-      clipped +
-      " ".repeat(Math.max(0, inner - displayWidth(clipped))) +
-      pc.cyan(" │")
-    );
-  };
-  output.write(top + "\n");
+  const tools = buildTools(cfg).length;
+  const left = [
+    bold(pc.cyan("HARNESS")),
+    pc.gray(cfg.model),
+    pc.gray(`${tools} tools`),
+  ].join(pc.gray(" · "));
+  const ctxLabel =
+    cfg.contextWindow >= 1_000_000
+      ? `${(cfg.contextWindow / 1_000_000).toFixed(1)}m`
+      : `${Math.round(cfg.contextWindow / 1000)}k`;
+  const right = pc.dim(`0 / ${ctxLabel}`);
+  const gap = Math.max(1, cols - 2 - displayWidth(left) - displayWidth(right));
+  output.write("  " + left + " ".repeat(gap) + right + "\n");
+  output.write("  " + pc.gray("─".repeat(Math.max(0, cols - 2))) + "\n");
   output.write(
-    row(
-      compact
-        ? pc.bold(pc.cyan(" ▶ witness-harness"))
-        : pc.bold(pc.cyan(" ▶ witness-harness ")) +
-            pc.dim(" 我自己的 agent harness"),
-    ) + "\n",
-  );
-  output.write(
-    row(
-      pc.bold(pc.cyan(" 模型 ")) +
-        pc.yellow(cfg.provider) +
-        (compact ? "" : pc.cyan(` ${cfg.model}`)) +
-        pc.dim(` · ${tools} 工具`),
-    ) + "\n",
-  );
-  output.write(
-    row(
-      pc.bold(pc.green(" 工作区 ")) +
-        pc.dim(truncate(cfg.cwd, Math.max(8, w - 16))),
-    ) + "\n",
-  );
-  if (!compact) {
-    output.write(
-      row(
-        pc.bold(pc.blue(" 会话 ")) +
-          pc.cyan(session.id.slice(0, 8)) +
-          pc.dim(" · ") +
-          pc.yellow("/model") +
-          pc.dim(" 切模型 · ") +
-          pc.yellow("/help") +
-          pc.dim(" 命令"),
-      ) + "\n",
-    );
-  }
-  output.write(bot + "\n");
-  output.write(
-    compact
-      ? pc.dim("  ") +
-          pc.yellow("/help") +
-          pc.dim(" 命令  ·  ") +
-          pc.yellow("Ctrl+C") +
-          pc.dim(" 中断  ·  ") +
-          pc.yellow("Ctrl+D") +
-          pc.dim(" 退出\n\n")
-      : pc.dim("  ") +
-          pc.yellow("/think") +
-          pc.dim(" 思考  ·  ") +
-          pc.yellow("Ctrl+R") +
-          pc.dim(" 思维链  ·  ") +
-          pc.yellow("Ctrl+C") +
-          pc.dim(" 中断(两次退出)  ·  ") +
-          pc.yellow("Ctrl+D") +
-          pc.dim(" 退出\n\n"),
+    pc.gray(`  ${truncate(cfg.cwd, cols - 12)} · ${session.id.slice(0, 8)}`) +
+      "\n\n",
   );
 }
 
@@ -841,7 +680,7 @@ async function initExtensions(cfg: Config, verbose: boolean): Promise<void> {
   // mcp.json or a missing command, which the user needs to see.
   for (const s of mcpStatuses) {
     if (!s.connected && s.error)
-      process.stderr.write(`⚠ MCP server "${s.name}" 连接失败: ${s.error}\n`);
+      process.stderr.write(`! MCP server "${s.name}" 连接失败: ${s.error}\n`);
   }
 
   process.on("exit", () => state.mcp?.disconnect());
@@ -894,7 +733,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         state.pendingFiles.push({ kind: att.kind, ref: att.ref });
         const label = att.kind === "url" ? "链接" : "文件";
         output.write(
-          pc.green(`  📎 已附加${label}：${truncate(att.ref, 70)}`) +
+          pc.green(`  · 已附加${label}：${truncate(att.ref, 70)}`) +
             pc.dim(
               `（共 ${state.pendingFiles.length} 个，随下一条消息发送）\n`,
             ),
@@ -1013,7 +852,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         return;
       }
       output.write(
-        pc.dim(`  ↻ 重试（上次 ${f.kind}）：${truncate(f.prompt, 60)}\n`),
+        pc.dim(`  ~ 重试（上次 ${f.kind}）：${truncate(f.prompt, 60)}\n`),
       );
       // Keep the failure record until the retry actually succeeds, so a second
       // /retry still works if this attempt fails again.
@@ -1075,7 +914,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       } else {
         output.write(
           pc.green(
-            `  ↩ 已撤销上一轮：对话回到检查点，工作区还原到 ${r.commit.slice(0, 8)}（${r.files} 文件）\n`,
+            `  < 已撤销上一轮：对话回到检查点，工作区还原到 ${r.commit.slice(0, 8)}（${r.files} 文件）\n`,
           ),
         );
         output.write(pc.dim("  可继续输入新指令，或再按 /undo 往前撤\n"));
@@ -1244,7 +1083,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       // at the next step boundary), not slash commands that fight the loop.
       // We still honor the interrupter to avoid deadlock.
       state.pushSteer(text);
-      output.write(pc.dim(`  ⚠ 已注入矫正：${truncate(text, 60)}\n`));
+      output.write(pc.dim(`  ! 已注入矫正：${truncate(text, 60)}\n`));
       rl.prompt();
       return;
     }
@@ -1344,13 +1183,23 @@ program
           process.exit(0);
         } else await interactive(cfg, session);
       } catch (e) {
-        output.write(pc.red(`✗ ${(e as Error).message}\n`));
+        output.write(pc.red(`x ${(e as Error).message}\n`));
         process.exitCode = 1;
       }
     },
   );
 
+// ADR 0018: `--demo` renders the full state flow offline (no API key needed).
+// Handled BEFORE commander so it never touches config/key validation.
+if (process.argv.includes("--demo")) {
+  setColorEnabled(
+    process.env.NO_COLOR === undefined && process.env.FORCE_COLOR !== "0",
+  );
+  await runDemo();
+  process.exit(0);
+}
+
 program.parseAsync(process.argv).catch((e) => {
-  output.write(pc.red(`✗ ${(e as Error).message}\n`));
+  output.write(pc.red(`x ${(e as Error).message}\n`));
   process.exitCode = 1;
 });

@@ -318,23 +318,32 @@ describe("Markdown rendering (TUI width correctness)", () => {
     expect(displayWidth("a中b")).toBe(4);
   });
 
-  it("REGRESSION: code frame stays aligned with CJK content", () => {
+  it("REGRESSION: code blocks use a left rail and NO closed box (ADR 0018)", () => {
     const out = strip(
       renderMarkdown(["```js", "// 中文注释", "const x=1;", "```"].join("\n")),
     );
-    const lines = out.split("\n");
-    // Every row of the box must have the SAME display width.
-    const widths = lines.map((l) => displayWidth(l));
-    expect(new Set(widths).size).toBe(1);
+    // Closed box glyphs must never be emitted: they break drag-select copy.
+    for (const bad of ["╭", "╮", "╰", "╯", "┌", "┐", "└", "┘"]) {
+      expect(out).not.toContain(bad);
+    }
+    // Code body rows are led by the single rail; the language label (if any)
+    // uses the dashed thought-rail instead. Neither is a closed box.
+    const rows = out.split("\n").filter((l) => l.trim());
+    const bodyRows = rows.filter((l) => !l.startsWith("┆"));
+    expect(bodyRows.length).toBeGreaterThan(0);
+    expect(bodyRows.every((l) => l.startsWith("│ "))).toBe(true);
+    expect(out).toContain("中文注释");
   });
 
-  it("REGRESSION: an over-long code line is clipped, not spilling the border", () => {
+  it("REGRESSION: over-long code lines are clipped, never padded with trailing spaces", () => {
     const long = "const x = '" + "y".repeat(120) + "';";
     const out = strip(renderMarkdown(["```ts", long, "```"].join("\n")));
-    const lines = out.split("\n");
-    const widths = lines.map((l) => displayWidth(l));
-    expect(new Set(widths).size).toBe(1);
-    expect(out).toContain("…"); // clipped marker present
+    expect(out).toContain("…"); // clipped
+    // No trailing whitespace on any row — keeps native copy clean.
+    for (const l of out.split("\n")) expect(l).toBe(l.replace(/\s+$/, ""));
+    // And it must fit the frame budget.
+    const row = out.split("\n").find((l) => l.includes("const x"))!;
+    expect(displayWidth(row)).toBeLessThanOrEqual(72);
   });
 
   it("renders bold / inline code / lists without leaking markers", () => {

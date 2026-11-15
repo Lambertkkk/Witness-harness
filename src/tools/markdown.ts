@@ -57,28 +57,21 @@ function padToWidth(s: string, width: number): string {
 
 const MAX_FRAME = 68;
 
+/**
+ * ADR 0018: code blocks use a LEFT RAIL, never a closed box.
+ * A closed frame would break Windows Terminal's drag-select (the right border
+ * gets copied along with the code), so the right side stays fully open and no
+ * trailing spaces are emitted.
+ */
 function renderCodeFrame(codeBuf: string[], codeLang: string): string[] {
-  // Width from DISPLAY width (CJK double) not .length, and clamp the longest
-  // line into the frame instead of letting padEnd spill past the border.
-  const widest = codeBuf.reduce((m, c) => Math.max(m, displayWidth(c)), 0);
-  const w = Math.min(MAX_FRAME, Math.max(widest, 20) + 4);
-  // Data rows are "│ " + inner + " │" => 2 + inner + 2 columns. To make every
-  // row exactly w wide, inner must be w - 4 (top/bottom use w - 2 dashes).
-  const inner = w - 4;
-  const lang = codeLang ? `─ ${codeLang} ` : "─";
-  // Total display width must equal w: ╭ + [dashes + lang] + ╮, and the lang
-  // part may itself contain wide chars — so compute the dash count from
-  // DISPLAY width, not string length.
-  const headDashes = Math.max(0, w - 2 - displayWidth(lang));
-  const out = [pc.dim("╭" + lang + "─".repeat(headDashes) + "╮")];
+  const inner = MAX_FRAME;
+  const rail = pc.dim("│ ");
+  const out: string[] = [];
+  if (codeLang) out.push(pc.dim("┆ " + codeLang));
   for (const cl of codeBuf) {
-    out.push(
-      pc.dim("│ ") +
-        pc.cyan(padToWidth(clipToWidth(cl, inner), inner)) +
-        pc.dim(" │"),
-    );
+    // Clip only; do NOT pad — trailing spaces pollute copy/paste.
+    out.push(rail + clipToWidth(cl, inner));
   }
-  out.push(pc.dim("╰" + "─".repeat(w - 2) + "╯"));
   return out;
 }
 
