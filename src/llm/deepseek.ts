@@ -103,9 +103,12 @@ export class DeepSeekAdapter {
         case "user":
           return {
             role: "user",
-            content: m.content as
-              string | OpenAI.Chat.ChatCompletionContentPart[],
-          } as OpenAI.Chat.ChatCompletionUserMessageParam;
+            content: Array.isArray(m.content)
+              ? m.content.map((b) =>
+                  b.type === "file" ? { type: "file", file_id: b.file_id } : b,
+                )
+              : m.content,
+          } as unknown as OpenAI.Chat.ChatCompletionUserMessageParam;
         case "tool": {
           // LongCat requires the originating tool name on tool-result messages
           // (or it errors: "Cannot resolve tool name for tool_call_id").

@@ -19,7 +19,10 @@ export const asTurnId = (s: string): TurnId => s as TurnId;
 
 export type TextBlock = { type: "text"; text: string };
 export type ImageBlock = { type: "image"; data: string; mimeType: string };
-export type ContentBlock = TextBlock | ImageBlock;
+/** Reference an uploaded file (ADR 0017). Chat Completions wire shape:
+ *  `{ type: "file", file_id: "file-api-..." }` — live-verified. */
+export type FileBlock = { type: "file"; file_id: string };
+export type ContentBlock = TextBlock | ImageBlock | FileBlock;
 
 export type ToolCall = {
   id: CallId;

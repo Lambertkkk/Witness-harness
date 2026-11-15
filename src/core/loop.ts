@@ -1,5 +1,6 @@
 import type {
   Config,
+  ContentBlock,
   Event,
   StreamEvent,
   Message,
@@ -23,6 +24,9 @@ import { classifyFailure } from "./failure.js";
 export type RunInput = {
   /** User prompt for this run. */
   prompt: string;
+  /** Extra content blocks prepended to the FIRST user message (ADR 0017).
+   *  Currently used for `file` blocks referencing DeepSeek-uploaded documents. */
+  attachments?: ContentBlock[];
   /** Abort the whole run. */
   signal: AbortSignal;
   /** One-shot approval answerer. */
@@ -152,6 +156,8 @@ export class AgentLoop {
     let finalReason: RunResult["reason"] = "completed";
     // On a retry the prompt already exists in the log; skip re-appending it.
     let skipUserAppend = input.resumeLastUserTurn === true;
+    // Attachments ride on the first user message of this run only.
+    let useAttachments = true;
 
     try {
       while (prompt !== undefined) {
@@ -174,10 +180,16 @@ export class AgentLoop {
         if (skipUserAppend) {
           skipUserAppend = false; // only the first turn reuses the old message
         } else {
+          // ADR 0017: attach document/image blocks to the FIRST user message.
+          const withAttachments =
+            useAttachments && input.attachments?.length
+              ? [...input.attachments, { type: "text" as const, text: prompt }]
+              : prompt;
+          useAttachments = false; // only the first turn carries them
           this.session.append({
             type: "item/user",
             turnId,
-            content: prompt,
+            content: withAttachments,
           } as Omit<Event, "seq"> as Event);
         }
         this.emit({ type: "turn_start", turnId });

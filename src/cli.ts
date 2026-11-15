@@ -34,7 +34,15 @@ import {
   globalInstructionsFile,
 } from "./core/prompt.js";
 import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
-import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
+import { uploadFile, fileBlock, detectAttachment } from "./core/files.js";
+import type { ContentBlock } from "./core/types.js";
+import {
+  writeFileSync,
+  readFileSync,
+  mkdirSync,
+  existsSync,
+  statSync,
+} from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { findFlushPoint } from "./tools/text.js";
 
@@ -97,8 +105,14 @@ function displayWidth(s: string): number {
   return w;
 }
 
-/** Erase the current terminal line so a heartbeat can redraw in place. */
-const CLEAR_LINE = "\r\x1b[2K";
+/**
+ * ADR 0017 — recognize what the user just dropped/pasted (delegates to
+ * core/files so the logic is unit-testable without booting the CLI).
+ */
+export { detectAttachment } from "./core/files.js";
+
+/** Erase the current terminal line so a heartbeat can redraw in place. */ const CLEAR_LINE =
+  "\r\x1b[2K";
 
 /** Single-line, in-place status. Never writes a newline -> no log spam. */
 function writeHeartbeat(text: string): void {
@@ -165,6 +179,15 @@ class InteractiveState {
     message: string;
     advice: string;
   } | null = null;
+  /** Files/URLs attached to the NEXT message (ADR 0017). */
+  pendingFiles: {
+    kind: "file" | "url";
+    /** Local path (file) or URL (url). */
+    ref: string;
+    /** Resolved DeepSeek file id (filled at send time for local files). */
+    fileId?: string;
+    filename?: string;
+  }[] = [];
   signature(name: string, reason: string): string {
     return `${name}\0${reason}`;
   }
@@ -599,11 +622,47 @@ async function runOnce(
       ]
     : [];
 
+  // ADR 0017: resolve attachments BEFORE the run. Local files are uploaded and
+  // parsed (this blocks — parsing is synchronous server-side); URLs are left to
+  // deepseek_read_url, which the model invokes itself.
+  const attachments: ContentBlock[] = [];
+  let effectivePrompt = prompt;
+  if (mode === "interactive" && state.pendingFiles.length) {
+    const pending = [...state.pendingFiles];
+    state.pendingFiles = [];
+    for (const p of pending) {
+      if (p.kind === "url") {
+        // Append the URL to the prompt text; deepseek_read_url picks it up.
+        effectivePrompt = `${effectivePrompt}\n\n参考链接：${p.ref}`;
+        continue;
+      }
+      output.write(pc.dim(`  ⇡ 上传中：${truncate(p.ref, 60)} …\n`));
+      try {
+        const up = await uploadFile({
+          apiKey: cfg.apiKey,
+          baseURL: cfg.baseURL,
+          path: p.ref,
+          signal: controller.signal,
+        });
+        attachments.push(fileBlock(up));
+        output.write(
+          pc.green(
+            `  ✓ 已解析 ${up.filename}（${up.purpose}，${Math.round(up.bytes / 1024)}KB）\n`,
+          ),
+        );
+      } catch (e) {
+        output.write(pc.red(`  ✗ ${(e as Error).message}\n`));
+      }
+    }
+  }
+
   const loop = new AgentLoop(cfg, session, mcpTools, skillSections);
   if (renderer) renderer.usageTracker = loop.usage;
   try {
     await loop.run({
-      prompt,
+      prompt: effectivePrompt,
+      // ADR 0017: pending files become `file` blocks on the first user message.
+      ...(attachments.length ? { attachments } : {}),
       signal: controller.signal,
       askApproval: mode === "interactive" ? askInteractive : askJson,
       // P2 live steering: expose the interactive state's steering queue so the
@@ -733,6 +792,7 @@ function printHelp(): void {
     ["/mcp", "MCP server 状态"],
     ["/memory", "查看生效的长期记忆"],
     ["/remember [g|p] 文本", "写入记忆（需确认；g=全局 p=项目）"],
+    ["/attach", "查看/清空待发送附件"],
     ["/undo", "撤销上一轮：对话与工作区一起回滚"],
     ["/retry", "重试上一次失败的指令"],
     ["/new", "新会话"],
@@ -826,6 +886,24 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       rl.prompt();
       return;
     }
+    // ADR 0017: a dropped file path or a pasted URL becomes an attachment for
+    // the NEXT message instead of being sent as a prompt.
+    if (!text.startsWith("/")) {
+      const att = detectAttachment(text);
+      if (att) {
+        state.pendingFiles.push({ kind: att.kind, ref: att.ref });
+        const label = att.kind === "url" ? "链接" : "文件";
+        output.write(
+          pc.green(`  📎 已附加${label}：${truncate(att.ref, 70)}`) +
+            pc.dim(
+              `（共 ${state.pendingFiles.length} 个，随下一条消息发送）\n`,
+            ),
+        );
+        rl.prompt();
+        return;
+      }
+    }
+
     if (text === "/exit" || text === "/quit") {
       rl.close();
       return;
@@ -949,6 +1027,32 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       } finally {
         rl.prompt();
       }
+      return;
+    }
+
+    if (text === "/attach") {
+      if (!state.pendingFiles.length) {
+        output.write(
+          pc.dim(
+            "  没有待发送附件。把文件拖进终端，或粘贴文件路径 / URL 即可附加。\n",
+          ),
+        );
+      } else {
+        output.write(pc.bold("\n  待发送附件\n"));
+        for (const [i, p] of state.pendingFiles.entries())
+          output.write(
+            `  ${i + 1}. ${p.kind === "url" ? pc.cyan("链接") : pc.green("文件")} ${pc.dim(truncate(p.ref, 70))}\n`,
+          );
+        output.write(pc.dim("  /attach clear 清空\n\n"));
+      }
+      rl.prompt();
+      return;
+    }
+    if (text === "/attach clear") {
+      const n = state.pendingFiles.length;
+      state.pendingFiles = [];
+      output.write(pc.dim(`  已清空 ${n} 个附件\n`));
+      rl.prompt();
       return;
     }
 
