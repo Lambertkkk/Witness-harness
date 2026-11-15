@@ -30,6 +30,118 @@ function budget(rail: number): number {
 
 // ---------- A. Header ----------
 
+export type WelcomeInfo = {
+  model: string;
+  provider: string;
+  permissionMode: string;
+  thinking: boolean;
+  toolCount: number;
+  cwd: string;
+  sessionId: string;
+  /** Loaded skills, newest first. */
+  skills: string[];
+  /** Connected MCP servers (name → tool count). */
+  mcp: { name: string; tools: number }[];
+  /** Recent sessions, newest first (id + relative age). */
+  recent: { id: string; age: string }[];
+  webMode: "builtin" | "tools" | "off";
+};
+
+/**
+ * ADR 0019 — welcome screen.
+ *
+ * Answers three questions a blank prompt doesn't:
+ *   1. What am I?          -> brand + model + permission mode
+ *   2. What can I do?      -> capabilities actually loaded (tools/skills/mcp/web)
+ *   3. Where do I stand?   -> cwd, session, recent history, key shortcuts
+ *
+ * Still Swiss-minimal: left rail `│`, no boxes, no emoji, no trailing spaces.
+ */
+export function renderWelcome(w: WelcomeInfo, cols: number): string[] {
+  const out: string[] = [];
+  const rule = (ch = G.hairline) =>
+    out.push(MARGIN + T.gutter(ch.repeat(Math.max(0, cols - 2))));
+
+  // --- 1. Brand line -------------------------------------------------------
+  // Priority when space is tight: brand > model > permission > thinking.
+  const seg = (s: string) => T.muted(s);
+  const parts: string[] = [bold(T.primary("HARNESS"))];
+  const add = (s: string) => {
+    const candidate = parts.join(seg(`  ${G.mid}  `)) + seg(`  ${G.mid}  `) + s;
+    if (width(candidate) <= cols - 2) parts.push(s);
+  };
+  add(T.secondary(w.model));
+  add(T.muted(w.permissionMode));
+  if (w.thinking) add(T.muted("thinking"));
+  out.push(MARGIN + parts.join(seg(`  ${G.mid}  `)));
+  rule();
+
+  // --- 2. Compact capability inventory -------------------------------------
+  const rail = MARGIN + T.gutter(G.gutter) + " ";
+  const cap = (label: string, value: string) =>
+    out.push(rail + T.secondary(pad(label, 10)) + T.muted(value));
+
+  cap("tools", `${w.toolCount}`);
+  // Only show rows that carry information — an all-"none" block is noise.
+  if (w.skills.length) cap("skills", w.skills.slice(0, 4).join(", "));
+  if (w.mcp.length)
+    cap("mcp", w.mcp.map((s) => `${s.name}(${s.tools})`).join(", "));
+  // `off` would read like a user choice; say what's actually true.
+  cap("web", w.webMode === "off" ? "unavailable for this model" : w.webMode);
+
+  // --- 3. Where you are ----------------------------------------------------
+  out.push("");
+  const short = (p: string) =>
+    p.length > cols - 10 ? "…" + p.slice(-(cols - 11)) : p;
+  out.push(MARGIN + T.muted(short(w.cwd)));
+  out.push(
+    MARGIN +
+      T.muted(`session ${w.sessionId}`) +
+      (w.recent.length
+        ? T.muted(`  ${G.mid}  recent `) +
+          T.secondary(
+            w.recent
+              .slice(0, 3)
+              .map((r) => `${r.id} (${r.age})`)
+              .join(", "),
+          )
+        : ""),
+  );
+
+  // --- 4. What to type next -----------------------------------------------
+  out.push("");
+  const hints: [string, string][] = [
+    ["/help", "commands"],
+    ["/model", "switch provider"],
+    ["/undo", "revert turn"],
+    ["/memory", "notes"],
+    ["/attach", "add files"],
+    ["/new", "fresh session"],
+  ];
+  if (cols < 76) {
+    out.push(
+      MARGIN +
+        T.accent("/help") +
+        T.muted(` ${G.mid} /model ${G.mid} /undo ${G.mid} Ctrl+C exit`),
+    );
+  } else {
+    // Two columns, left-aligned and close together (a table, not a spread).
+    const KEY_W = 10;
+    const colW = Math.min(34, Math.floor((cols - 2) / 2));
+    const cell = (k: string, d: string) => T.accent(pad(k, KEY_W)) + T.muted(d);
+    for (let i = 0; i < hints.length; i += 2) {
+      const [ak, ad] = hints[i]!;
+      const left = cell(ak, ad);
+      const b = hints[i + 1];
+      const gap = b ? Math.max(2, colW - (KEY_W + width(ad))) : 0;
+      const right = b ? cell(b[0], b[1]) : "";
+      out.push((MARGIN + left + " ".repeat(gap) + right).trimEnd());
+    }
+  }
+  out.push("");
+  return out;
+}
+
 export function renderHeader(v: ViewState, cols: number): string[] {
   const left = [
     bold(T.primary("HARNESS")),

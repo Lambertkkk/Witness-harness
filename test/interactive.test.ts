@@ -298,17 +298,19 @@ describe("Interactive UX (ADR 0006)", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("startup banner is the minimalist 2-line header (ADR 0018)", () => {
+  it("startup welcome screen shows identity + capabilities (ADR 0019)", () => {
     const r = runInteractive("/exit\n", dir);
-    // Line 1: identity + model + tool count, right-aligned context usage.
+    // 1. What am I: brand + model + permission mode.
     expect(r.stdout).toContain("HARNESS");
-    expect(r.stdout).toMatch(/HARNESS . \S+ . \d+ tools/);
-    expect(r.stdout).toMatch(/0 \/ [\d.]+m/);
-    // Line 2: a single hairline rule — NOT a closed box.
-    expect(r.stdout).toContain("─");
+    expect(r.stdout).toMatch(/HARNESS {2}· {2}\S+/);
+    expect(r.stdout).toContain("workspace-write");
+    // 2. What can I do: a capability rail (tools always shown).
+    expect(r.stdout).toContain("│");
+    expect(r.stdout).toMatch(/│ tools\s+\d+/);
+    // 3. What next: commands.
+    expect(r.stdout).toContain("/help");
+    // Still zero boxes / emoji.
     expect(r.stdout).not.toMatch(/[╭╮╰╯]/);
-    // Zero EMOJI (pictographs), per the design rules. Note: geometric shapes
-    // and arrows like › · ─ are allowed; only pictographic emoji are banned.
     expect(r.stdout).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 

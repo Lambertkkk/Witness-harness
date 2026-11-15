@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（146 个测试，不需要 API key）
+pnpm test          # vitest（153 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -69,6 +69,7 @@ pnpm test          # vitest（146 个测试，不需要 API key）
 | MCP | `.harness/mcp.json` 配置 server；`/mcp` 查看状态；工具自动注册 |
 | 多行输入 | `\` 续行 |
 | TUI | [ADR 0018](docs/design/0018-swiss-minimal-tui.md)：瑞士排版极简 — **零 emoji、零封闭方框**、TrueColor 冷灰阶、左侧导轨 + 留白、inline diff、HITL 拦截块；`witness --demo` 离线预览 |
+| 欢迎页 | [ADR 0019](docs/design/0019-welcome-screen.md)：启动即展示**真实能力清单**（工具数 / skills / MCP / 联网）+ 工作区 + 近期会话 + 常用命令；窄屏自动降级 |
 | PTC | [ADR 0008](docs/design/0008-ptc.md)：`run_script` 直接跑 JS/Py 小脚本，批量编码省 80% 往返；危险特征继承 bash 审批 |
 | 交互 UX | [ADR 0006](docs/design/0006-interaction-ux.md)：`/think on\|off` 切换思考、`a`=本会话允许该命令、Ctrl+C 一次中断/两次退出、Ctrl+R 展开思维链 |
 | 稳定性 | [ADR 0009](docs/design/0009-lock-and-steering.md)：按路径读/写锁队列（并行不脏读）；运行中可实时插话，下一步生效 |
@@ -101,8 +102,9 @@ test/
   webmode.test.ts      8 个联网模式测试（builtin/tools/off、thinking 回退、元信息）
   files.test.ts        9 个文件输入测试（purpose 判定、file 块、拖拽识别/引号剥离）
   ui.test.ts          15 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap）
+  welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0018   已确认决策与验证记录
+  design/0001..0019   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -113,7 +115,7 @@ docs/
 - ✅ 双 provider、核心契约、事件日志、投影、流式 adapter、工具、权限、压缩、死循环检测、AgentLoop、CLI
 - ✅ **里程碑 P3/P2/P1**：路径读/写锁队列（[ADR 0009](docs/design/0009-lock-and-steering.md)）、运行中实时插话（[ADR 0009](docs/design/0009-lock-and-steering.md)）、`run_script` PTC 工具（[ADR 0008](docs/design/0008-ptc.md)）
 - ✅ **`/undo` 一致性回滚**（[ADR 0013](docs/design/0013-undo-checkpoint.md)）：影子 Git 检查点，对话与工作区一起回退
-- ✅ `pnpm test` **146/146**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ `pnpm test` **153/153**、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`
@@ -213,6 +215,13 @@ docs/
 - 顺带修掉一个真实工程问题：多个测试套件并行调用 `git`（/undo 影子仓库）会在 Windows
   争抢索引锁，产生"单独跑过、并发就挂"的假失败。加 `vitest.config.ts`
   （`fileParallelism: false`）后稳定 146/146。
+
+### 第十三轮：欢迎页
+- 启动页从「3 行横幅」升级为**能力清单**（[ADR 0019](docs/design/0019-welcome-screen.md)）：
+  回答「我是什么 / 我能干什么 / 下一步」。工具数、skills、MCP、联网模式都读**真实状态**，
+  空的行直接省略（不印 `none` 噪音），`web off` 改说 `unavailable for this model`。
+- 实测修掉一个溢出：60 列时品牌行达 61 列，改为按 brand > model > permission > thinking
+  优先级裁剪，现为 58 列。
 
 ## 已知小问题
 

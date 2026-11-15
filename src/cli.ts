@@ -46,6 +46,7 @@ import {
   renderConfirm,
   renderComposer,
   renderFooter,
+  renderWelcome,
 } from "./ui/ui.js";
 import { runDemo } from "./ui/demo.js";
 import {
@@ -571,30 +572,55 @@ async function runOnce(
   }
 }
 
-// ---------- Banner ----------
+// ---------- Welcome screen ----------
+
+/** Human-friendly age for the recent-sessions list. */
+function relAge(iso: string): string {
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return "now";
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
 
 function printBanner(cfg: Config, session: Session): void {
-  // ADR 0018: two lines only. Line 1 = identity + right-aligned context usage;
-  // line 2 = a single hairline. No box, no emoji, no trailing spaces.
+  // ADR 0019: welcome screen built from REAL state (tools/skills/mcp/history),
+  // so it tells the user what this session can actually do right now.
   const cols = TERM_COLS();
-  const tools = buildTools(cfg).length;
-  const left = [
-    bold(pc.cyan("HARNESS")),
-    pc.gray(cfg.model),
-    pc.gray(`${tools} tools`),
-  ].join(pc.gray(" · "));
-  const ctxLabel =
-    cfg.contextWindow >= 1_000_000
-      ? `${(cfg.contextWindow / 1_000_000).toFixed(1)}m`
-      : `${Math.round(cfg.contextWindow / 1000)}k`;
-  const right = pc.dim(`0 / ${ctxLabel}`);
-  const gap = Math.max(1, cols - 2 - displayWidth(left) - displayWidth(right));
-  output.write("  " + left + " ".repeat(gap) + right + "\n");
-  output.write("  " + pc.gray("─".repeat(Math.max(0, cols - 2))) + "\n");
+  const mcpStatuses = state.mcp?.getStatus() ?? [];
+  const skills = state.skills?.list() ?? [];
+  const recent = Session.list(cfg)
+    .filter((s) => (s.id as string) !== (session.id as string))
+    .slice(0, 3)
+    .map((s) => ({
+      id: (s.id as string).slice(0, 8),
+      age: relAge(s.createdAt),
+    }));
+
   output.write(
-    pc.gray(`  ${truncate(cfg.cwd, cols - 12)} · ${session.id.slice(0, 8)}`) +
-      "\n\n",
+    renderWelcome(
+      {
+        model: cfg.model,
+        provider: cfg.provider,
+        permissionMode: cfg.permissionMode,
+        thinking: cfg.thinking,
+        toolCount: buildTools(cfg).length + (state.mcp?.getTools().length ?? 0),
+        cwd: cfg.cwd,
+        sessionId: session.id.slice(0, 8),
+        skills: skills.map((s) => s.name),
+        mcp: mcpStatuses
+          .filter((s) => s.connected)
+          .map((s) => ({ name: s.name, tools: s.toolCount })),
+        recent,
+        webMode: cfg.webMode,
+      },
+      cols,
+    ).join("\n"),
   );
+  output.write("\n");
 }
 
 // ---------- Ctrl+C ----------
