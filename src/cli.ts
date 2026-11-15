@@ -173,6 +173,8 @@ function printSink(): (e: StreamEvent) => void {
 
 class InteractiveState {
   readonly sessionApprovals = new Set<string>();
+  /** Resolver for the HITL confirmation currently awaiting an answer. */
+  pendingConfirm: { resolve: (answer: string) => void } | null = null;
   running: AbortController | null = null;
   lastInterruptAt = 0;
   renderer: Renderer | null = null;
@@ -280,6 +282,35 @@ class Renderer {
   toggleReasoning(): void {
     this.view.toggleExpanded();
     this.paint();
+  }
+
+  /**
+   * HITL (ADR 0018): freeze the spinner while a confirmation is on screen.
+   * A 90ms repaint used to erase the approval prompt and the echoed key, which
+   * made the highlighted `[y] yes` option impossible to pick. The confirm
+   * block is now authoritative: navigation moves `selected`, Enter submits it.
+   */
+  beginConfirm(summary: string): void {
+    this.stopSpin();
+    this.view.confirm = { summary, selected: 0 };
+    this.paint();
+  }
+
+  moveConfirm(delta: number): void {
+    const c = this.view.confirm;
+    if (!c) return;
+    c.selected = ((((c.selected + delta) % 3) + 3) % 3) as 0 | 1 | 2;
+    this.paint();
+  }
+
+  confirmSelected(): 0 | 1 | 2 {
+    return this.view.confirm?.selected ?? 0;
+  }
+
+  endConfirm(): void {
+    this.view.confirm = null;
+    this.paint();
+    if (this.view.running) this.startSpin();
   }
 
   handle(e: StreamEvent): void {
@@ -448,6 +479,19 @@ function shortTarget(name: string, rawArgs: string): string {
 
 // ---------- Approval ----------
 
+/**
+ * HITL approval (ADR 0006 + ADR 0018).
+ *
+ * The TUI draws a selectable `[y] yes / [n] no / [a] always` block. It used to
+ * be decorative: the answer still came from `rl.question()` while the 90ms
+ * spinner repainted the live region, erasing the prompt and the echoed key.
+ * Worse, Enter on the highlighted `yes` produced an empty string, which the
+ * old parser mapped to "decline" — so `yes` could never be selected. Now:
+ *   - the spinner is frozen while the block is up (`beginConfirm`);
+ *   - y / n / a resolve immediately (single key, no Enter needed);
+ *   - Tab / arrows move the highlight, Enter submits the highlighted option;
+ *   - piped/headless stdin still works through the shared `line` handler.
+ */
 async function askInteractive(
   _callId: CallId,
   name: string,
@@ -460,26 +504,97 @@ async function askInteractive(
     output.write(pc.dim("  · 本会话已允许，自动放行\n"));
     return "accept_session";
   }
+
+  const renderer = state.renderer;
+  const tty = (input as unknown as { isTTY?: boolean }).isTTY === true;
+  renderer?.beginConfirm(reason);
+
+  // Piped stdin (tests / headless) emits no keypress events: keep the legacy
+  // `[y允许 ...]` text so it stays readable and greppable there.
+  output.write(
+    tty
+      ? pc.dim("  y 允许 · n 拒绝 · a 本会话允许 · ←/→ 或 Tab 选择 · Enter 确认\n")
+      : pc.bold(pc.yellow(`  ? ${reason} `)) +
+          pc.dim("[") +
+          pc.green("y") +
+          pc.dim("允许 / ") +
+          pc.cyan("a") +
+          pc.dim("本会话允许 / ") +
+          pc.red("n") +
+          pc.dim("拒绝] "),
+  );
+
+  let detachKeys: (() => void) | undefined;
   const answer = await new Promise<string>((resolve) => {
-    rl.question(
-      pc.bold(pc.yellow(`  ? ${reason} `)) +
-        pc.dim("[") +
-        pc.green("y") +
-        pc.dim("允许 / ") +
-        pc.cyan("a") +
-        pc.dim("本会话允许 / ") +
-        pc.red("n") +
-        pc.dim("拒绝] "),
-      resolve,
-    );
+    state.pendingConfirm = { resolve };
+
+    if (tty) {
+      const onKey = (
+        s: string | undefined,
+        key: { name?: string; shift?: boolean; ctrl?: boolean },
+      ) => {
+        if (state.pendingConfirm?.resolve !== resolve) return;
+        const k = key?.name;
+        const ch = (s ?? "").toLowerCase();
+
+        // Enter is handled by the `line` event: it submits the highlighted
+        // option. An empty answer no longer means "decline".
+        if (k === "return" || k === "enter" || key?.ctrl) return;
+
+        if (
+          k === "tab" ||
+          k === "left" ||
+          k === "right" ||
+          k === "up" ||
+          k === "down"
+        ) {
+          const back =
+            k === "left" || k === "up" || (k === "tab" && key?.shift);
+          renderer?.moveConfirm(back ? -1 : 1);
+          clearConfirmEcho(rl);
+          return;
+        }
+        clearConfirmEcho(rl);
+        if (ch === "y" || ch === "n" || ch === "a") resolve(ch);
+        else if (k === "escape") resolve("n");
+      };
+      input.on("keypress", onKey);
+      detachKeys = () => input.off("keypress", onKey);
+    }
   });
+
+  detachKeys?.();
+  state.pendingConfirm = null;
+  const selected = renderer?.confirmSelected() ?? 0;
+  renderer?.endConfirm();
+  rl.setPrompt(pc.cyan("❯ "));
+  rl.prompt();
+
   const a = answer.trim().toLowerCase();
-  if (a === "y" || a === "yes") return "accept";
-  if (a === "a" || a === "always") {
-    state.sessionApprovals.add(sig);
-    return "accept_session";
-  }
-  return "decline";
+  const decision: ApprovalDecision =
+    a === ""
+      ? selected === 0
+        ? "accept"
+        : selected === 1
+          ? "decline"
+          : "accept_session"
+      : a === "y" || a === "yes"
+        ? "accept"
+        : a === "a" || a === "always"
+          ? "accept_session"
+          : a === "c" || a === "cancel"
+            ? "cancel"
+            : "decline";
+  if (decision === "accept_session") state.sessionApprovals.add(sig);
+  return decision;
+}
+
+/** Erase the character readline echoed for a single-key confirmation. */
+function clearConfirmEcho(rl: RLInterface): void {
+  const edit = rl as unknown as { line: string; cursor: number };
+  edit.line = "";
+  edit.cursor = 0;
+  output.write("\r\x1b[2K");
 }
 
 function askJson(): Promise<ApprovalDecision> {
@@ -737,6 +852,14 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
   let multilineBuf = "";
 
   rl.on("line", async (line) => {
+    // A pending HITL confirmation owns stdin: hand the whole line to it
+    // instead of treating the answer as a new prompt / steering message.
+    const pending = state.pendingConfirm;
+    if (pending) {
+      state.pendingConfirm = null;
+      pending.resolve(line);
+      return;
+    }
     if (line.endsWith("\\") && !line.trimStart().startsWith("/")) {
       multilineBuf += line.slice(0, -1) + "\n";
       rl.setPrompt(pc.cyan("… "));
@@ -1025,7 +1148,8 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       const answer = await new Promise<string>((resolve) => {
         rl.question(pc.bold(pc.yellow("  确认写入？[y/n] ")), resolve);
       });
-      if (answer.trim().toLowerCase() !== "y") {
+      const a = answer.trim().toLowerCase();
+      if (a !== "y" && a !== "yes") {
         output.write(pc.dim("  已取消，未写入。\n"));
         rl.prompt();
         return;

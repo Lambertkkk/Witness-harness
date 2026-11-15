@@ -22,6 +22,7 @@ import {
   readFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,11 +35,13 @@ let BASE = "";
 let BASE_APPROVAL = "";
 let BASE_SLOW = "";
 let BASE_FLAKY = "";
+let BASE_SINGLE = "";
 
 let mock: ChildProcess | undefined;
 let approvalMock: ChildProcess | undefined;
 let slowMock: ChildProcess | undefined;
 let flakyMock: ChildProcess | undefined;
+let singleMock: ChildProcess | undefined;
 
 /** Fails the FIRST request with 401, then answers normally -> tests /retry. */
 const flakySource = `
@@ -121,6 +124,47 @@ http.createServer((req,res)=>{
 }).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
 `;
 
+/** One approval per session, stateless across sessions. `curl --version`
+ *  trips the SENSITIVE rule but is local and harmless when executed. */
+const singleApprovalSource = `
+const http=require('http');
+http.createServer((req,res)=>{
+  if(req.method!=='POST'||!(req.url||'').endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+  let raw=''; req.on('data',c=>raw+=c); req.on('end',()=>{
+    const msgs=(JSON.parse(raw||'{}').messages)||[];
+    const toolResults=msgs.filter(m=>m.role==='tool').length;
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const c=(d,f=null)=>'data: '+JSON.stringify({id:'m',object:'chat.completion.chunk',created:1,model:'deepseek-flash',choices:[{index:0,delta:d,finish_reason:f}]})+'\\n\\n';
+    if(toolResults===0){
+      res.write(c({tool_calls:[{index:0,id:'call_1',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'curl --version'})}}]}));
+      res.write(c({},'tool_calls'));
+    } else {
+      res.write(c({content:'done'})); res.write(c({},'stop'));
+    }
+    res.end('data: [DONE]\\n\\n');
+  });
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
+`;
+
+/** Every approval/decision recorded in this cwd's session logs. */
+function decisionsIn(dir: string): string[] {
+  const sd = join(dir, ".harness", "sessions");
+  if (!existsSync(sd)) return [];
+  const out: string[] = [];
+  for (const f of readdirSync(sd).filter((x) => x.endsWith(".jsonl"))) {
+    for (const l of readFileSync(join(sd, f), "utf8").split("\n")) {
+      if (!l.trim()) continue;
+      try {
+        const e = JSON.parse(l);
+        if (e.type === "approval/decision") out.push(e.decision);
+      } catch {
+        /* partial line */
+      }
+    }
+  }
+  return out;
+}
+
 async function startServer(
   source: string,
   name: string,
@@ -181,6 +225,10 @@ beforeAll(async () => {
   await waitPort(BASE_APPROVAL);
   await waitPort(BASE_SLOW);
   await waitPort(BASE_FLAKY);
+  const sg = await startServer(singleApprovalSource, "single");
+  singleMock = sg.proc;
+  BASE_SINGLE = `http://127.0.0.1:${sg.port}`;
+  await waitPort(BASE_SINGLE);
 });
 
 afterAll(() => {
@@ -188,6 +236,7 @@ afterAll(() => {
   approvalMock?.kill();
   slowMock?.kill();
   flakyMock?.kill();
+  singleMock?.kill();
 });
 
 function runInteractive(
@@ -399,6 +448,41 @@ describe("Interactive UX (ADR 0006)", () => {
     expect(prompts).toBe(1);
     expect(out).toContain("本会话已允许，自动放行");
     expect(out).toContain("done");
+  }, 25_000);
+
+  // The ADR 0018 TUI draws a highlighted `›[y] yes`. Clicking/Enter on it
+  // used to yield an empty answer, which the old parser treated as "decline" —
+  // so `yes` could never be selected. These three cases lock the fix down.
+  it("REGRESSION: Enter on the highlighted [y] yes ACCEPTS (empty answer is not a decline)", async () => {
+    const out = await runInteractivePaced(
+      ["run curl", "", "/exit"],
+      dir,
+      BASE_SINGLE,
+      [1500, 2500],
+    );
+    expect(out).toContain("[y允许"); // the confirmation actually appeared
+    expect(decisionsIn(dir)).toEqual(["accept"]);
+  }, 25_000);
+
+  it('REGRESSION: typing "y" accepts and "n" declines', async () => {
+    const yes = await runInteractivePaced(
+      ["run curl", "y", "/exit"],
+      dir,
+      BASE_SINGLE,
+      [1500, 2500],
+    );
+    expect(yes).toContain("[y允许");
+    expect(decisionsIn(dir)).toEqual(["accept"]);
+  }, 25_000);
+
+  it("REGRESSION: declining still fails closed", async () => {
+    await runInteractivePaced(
+      ["run curl", "n", "/exit"],
+      dir,
+      BASE_SINGLE,
+      [1500, 2500],
+    );
+    expect(decisionsIn(dir)).toEqual(["decline"]);
   }, 25_000);
 
   it("REGRESSION: readline stays live mid-run so interjections really steer (ADR 0009)", async () => {
