@@ -280,14 +280,29 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
  * Re-derive all provider-dependent fields on a live Config (D26 / `/model`).
  * Returns a NEW config object; the session/history is deliberately untouched.
  */
-export function switchProvider(cfg: Config, next: Provider): Config {
+export function switchProvider(
+  cfg: Config,
+  next: Provider,
+  model?: string,
+): Config {
   const preset = PROVIDERS[next];
+
+  // ADR 0022: picking ANOTHER MODEL on the SAME endpoint must keep the current
+  // key and baseURL. Re-reading env here would silently discard an explicit
+  // cfg.apiKey (overrides, /model, CI mocks) and reset a custom baseURL back
+  // to the public endpoint. Only the model id changes in that case.
+  if (next === cfg.provider) {
+    return { ...cfg, model: model || preset.defaultModel };
+  }
+
   const key = envAny(preset.keyEnv, "HARNESS_API_KEY") ?? "";
   return {
     ...cfg,
     provider: next,
     baseURL: preset.defaultBaseURL,
-    model: preset.defaultModel,
+    // An explicit model keeps the new provider's key/endpoint; falling back to
+    // the preset default preserves the old `/model <provider>` behaviour.
+    model: model || preset.defaultModel,
     contextWindow: preset.contextWindow,
     supportsReasoningEffort: preset.supportsReasoningEffort,
     supportsWebTools: preset.supportsWebTools,

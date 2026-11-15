@@ -20,6 +20,14 @@ import {
   PROVIDERS,
   switchProvider,
 } from "./core/config.js";
+import {
+  builtinModels,
+  defaultModelFor,
+  fetchModels,
+  resolveModel,
+  validModelId,
+  type ModelInfo,
+} from "./core/models.js";
 import { Session } from "./core/session.js";
 import { AgentLoop } from "./core/loop.js";
 import { ContextManager } from "./core/compression.js";
@@ -173,6 +181,8 @@ function printSink(): (e: StreamEvent) => void {
 
 class InteractiveState {
   readonly sessionApprovals = new Set<string>();
+  /** GET /models results from the last `/models` refresh (ADR 0022). */
+  discoveredModels: { id: string; provider: Provider }[] = [];
   /** Resolver for the HITL confirmation currently awaiting an answer. */
   pendingConfirm: { resolve: (answer: string) => void } | null = null;
   running: AbortController | null = null;
@@ -775,7 +785,8 @@ function handleSigint(rl: RLInterface): void {
 
 function printHelp(): void {
   const rows: [string, string][] = [
-    ["/model", "查看/切换模型"],
+    ["/model [id]", "选择模型（同一 key 下全系列可选）"],
+    ["/models", "从服务端刷新可用模型列表"],
     ["/think [on|off]", "切换 thinking"],
     ["/fold [n|off]", "思考链自动折叠行数（默认 6，off 关闭）"],
     ["/status", "当前状态"],
@@ -800,15 +811,50 @@ function printHelp(): void {
   output.write("\n");
 }
 
-function printModelList(cfg: Config): void {
-  output.write(pc.bold("\n  模型\n"));
-  for (const [id, p] of Object.entries(PROVIDERS)) {
-    const cur = id === cfg.provider ? pc.green(" ← 当前") : "";
+/**
+ * ADR 0022: one key unlocks EVERY model on its endpoint. Render a flat list
+ * (DeepSeek family first, then LongCat), marking the current id and the key
+ * each row uses. `extra` are ids discovered from GET /models.
+ */
+function printModelList(
+  cfg: Config,
+  extra: { id: string; provider: Provider }[] = [],
+): void {
+  const known = new Set(builtinModels().map((m) => m.id));
+  const rows: ModelInfo[] = builtinModels();
+  for (const e of extra) {
+    if (known.has(e.id)) continue;
+    known.add(e.id);
+    rows.push({
+      id: e.id,
+      label: "服务端发现",
+      provider: e.provider,
+      builtin: false,
+    });
+  }
+
+  output.write(pc.bold("\n  模型（同一 key 下可任选）\n"));
+  let last: Provider | "" = "";
+  for (const m of rows) {
+    if (m.provider !== last) {
+      last = m.provider;
+      output.write(pc.dim(`  ── ${PROVIDERS[m.provider].label} · ${PROVIDERS[m.provider].keyEnv}\n`));
+    }
+    const cur =
+      cfg.provider === m.provider && cfg.model === m.id
+        ? pc.green(" ← 当前")
+        : "";
     output.write(
-      `  ${pc.cyan(id.padEnd(10))} ${pc.dim(p.defaultModel.padEnd(18))} ${pc.dim(p.label)}${cur}\n`,
+      `    ${pc.cyan(m.id.padEnd(22))} ${pc.dim(m.label)}${cur}\n`,
     );
   }
-  output.write(pc.dim("  /model longcat | /model deepseek\n\n"));
+  output.write(
+    pc.dim(
+      "  /model <id|别名>  直接选模型（也接受 v4.1 / flash / pro / 任意官方 ID）\n" +
+        "  /model longcat | /model deepseek  切到该 provider 的默认模型\n" +
+        "  /models  从服务端刷新可用模型列表\n\n",
+    ),
+  );
 }
 
 // ---------- Extensions (skills + MCP): shared by interactive AND headless ----------
@@ -1209,34 +1255,53 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       return;
     }
 
+    // ADR 0022: dynamic model discovery from GET /models on the current key.
+    if (text === "/models") {
+      output.write(pc.dim("  · 正在查询可用模型…\n"));
+      const ids = await fetchModels(cfg.baseURL, cfg.apiKey);
+      state.discoveredModels = ids.map((id) => ({ id, provider: cfg.provider }));
+      if (!ids.length)
+        output.write(pc.yellow("  ! 服务端未返回模型列表（离线 / 不支持 / 鉴权失败）；仍可用 /model <id> 手动指定\n"));
+      else printModelList(cfg, state.discoveredModels);
+      rl.prompt();
+      return;
+    }
+
     if (text === "/model" || text.startsWith("/model ")) {
-      const arg = text.slice(6).trim().toLowerCase();
+      const arg = text.slice(6).trim();
       if (!arg) {
-        printModelList(cfg);
+        printModelList(cfg, state.discoveredModels);
         rl.prompt();
         return;
       }
-      if (arg !== "longcat" && arg !== "deepseek") {
-        output.write(pc.yellow(`  未知 provider「${arg}」\n`));
+      const { provider: next, model } = resolveModel(arg, cfg.provider);
+      if (!validModelId(model)) {
+        output.write(pc.yellow(`  无效的模型 ID「${arg}」\n`));
         rl.prompt();
         return;
       }
-      const next = arg as Provider;
-      if (next === cfg.provider) {
-        output.write(pc.dim(`  已经在用 ${next}\n`));
+      if (next === cfg.provider && model === cfg.model) {
+        output.write(pc.dim(`  已经在用 ${cfg.provider}/${cfg.model}\n`));
         rl.prompt();
         return;
       }
-      const switched = switchProvider(cfg, next);
+      // Same provider + same key: only the model id changes. Cross-provider:
+      // switchProvider re-derives endpoint/key/capabilities from the preset.
+      const switched = switchProvider(cfg, next, model);
       if (!switched.apiKey) {
         output.write(pc.red(`  缺少 ${PROVIDERS[next].keyEnv}，无法切换\n`));
         rl.prompt();
         return;
       }
       Object.assign(cfg, switched);
+      if (state.renderer) {
+        state.renderer.view.model = cfg.model;
+        state.renderer.view.provider = cfg.provider;
+        state.renderer.view.contextWindow = cfg.contextWindow;
+      }
       output.write(
         pc.green(
-          `  已切换到 ${cfg.provider}/${cfg.model}（${buildTools(cfg).length} 工具）\n`,
+          `  已切换到 ${cfg.provider}/${cfg.model}（${PROVIDERS[next].keyEnv} · ${buildTools(cfg).length} 工具）\n`,
         ),
       );
       rl.prompt();
@@ -1312,6 +1377,10 @@ program
   .option("-s, --sessions", "列出历史会话")
   .option("--mode <mode>", "权限模式")
   .option("--provider <name>", "模型供应商：longcat（默认）| deepseek")
+  .option(
+    "--model <id>",
+    "指定模型 ID（同一 key 下全系列可选；ADR 0022）",
+  )
   .option("--cwd <path>", "本次工作目录（覆盖默认 workplace）")
   .option("--no-thinking", "关闭 thinking 模式")
   .option("--effort <level>", "reasoning effort：low | high | max")
@@ -1329,6 +1398,7 @@ program
         sessions?: boolean;
         mode?: string;
         provider?: string;
+        model?: string;
         cwd?: string;
         thinking?: boolean;
         effort?: string;
@@ -1342,6 +1412,14 @@ program
         if (opts.provider)
           overrides.provider =
             opts.provider === "deepseek" ? "deepseek" : "longcat";
+        if (opts.model) {
+          const { provider, model } = resolveModel(
+            opts.model,
+            overrides.provider ?? "longcat",
+          );
+          overrides.provider = provider;
+          overrides.model = model;
+        }
         if (opts.thinking === false) overrides.thinking = false;
         if (opts.effort)
           overrides.reasoningEffort = opts.effort as Config["reasoningEffort"];

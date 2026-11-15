@@ -36,12 +36,14 @@ let BASE_APPROVAL = "";
 let BASE_SLOW = "";
 let BASE_FLAKY = "";
 let BASE_SINGLE = "";
+let BASE_MODELS = "";
 
 let mock: ChildProcess | undefined;
 let approvalMock: ChildProcess | undefined;
 let slowMock: ChildProcess | undefined;
 let flakyMock: ChildProcess | undefined;
 let singleMock: ChildProcess | undefined;
+let modelsMock: ChildProcess | undefined;
 
 /** Fails the FIRST request with 401, then answers normally -> tests /retry. */
 const flakySource = `
@@ -165,6 +167,20 @@ function decisionsIn(dir: string): string[] {
   return out;
 }
 
+
+/** GET /models endpoint returning a NOT-yet-in-catalog model id. */
+const modelsSource = `
+const http=require('http');
+http.createServer((req,res)=>{
+  if(req.method==='GET' && (req.url||'').endsWith('/models')){
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({data:[{id:'deepseek-flash'},{id:'deepseek-v5-preview'}]}));
+    return;
+  }
+  res.writeHead(404); res.end();
+}).listen(0,'127.0.0.1',function(){ console.log('MOCK_READY:'+this.address().port); });
+`;
+
 async function startServer(
   source: string,
   name: string,
@@ -229,6 +245,10 @@ beforeAll(async () => {
   singleMock = sg.proc;
   BASE_SINGLE = `http://127.0.0.1:${sg.port}`;
   await waitPort(BASE_SINGLE);
+  const md = await startServer(modelsSource, "models");
+  modelsMock = md.proc;
+  BASE_MODELS = `http://127.0.0.1:${md.port}`;
+  await waitPort(BASE_MODELS);
 });
 
 afterAll(() => {
@@ -237,6 +257,7 @@ afterAll(() => {
   slowMock?.kill();
   flakyMock?.kill();
   singleMock?.kill();
+  modelsMock?.kill();
 });
 
 function runInteractive(
@@ -424,6 +445,56 @@ describe("Interactive UX (ADR 0006)", () => {
   it("/new opens a fresh session and keeps the prompt alive", () => {
     const r = runInteractive("/new\n/exit\n", dir);
     expect(r.stdout).toContain("新会话");
+  });
+
+  it("REGRESSION: /model lists every model under BOTH keys (ADR 0022)", () => {
+    const out = runInteractive("/model\n/exit\n", dir).stdout;
+    expect(out).toContain("DEEPSEEK_API_KEY");
+    expect(out).toContain("LONGCAT_API_KEY");
+    for (const id of [
+      "deepseek-flash",
+      "deepseek-v4-pro",
+      "deepseek-chat",
+      "deepseek-reasoner",
+      "LongCat-2.5",
+    ])
+      expect(out).toContain(id);
+    expect(out).toContain("当前");
+  });
+
+  it("REGRESSION: picking another DeepSeek model keeps the same provider + key", () => {
+    const out = runInteractive(
+      "/model deepseek-v4-pro\n/model\n/exit\n",
+      dir,
+    ).stdout;
+    expect(out).toContain("已切换到 deepseek/deepseek-v4-pro");
+    expect(out).toContain("DEEPSEEK_API_KEY");
+  });
+
+  it("REGRESSION: friendly alias v4.1 resolves to the official id", () => {
+    const out = runInteractive("/model v4.1\n/exit\n", dir).stdout;
+    expect(out).toContain("deepseek-flash");
+  });
+
+  it("REGRESSION: /model longcat switches provider, /model <new-id> passes through", () => {
+    const out = runInteractive(
+      "/model longcat\n/model deepseek-v5-future\n/exit\n",
+      dir,
+    ).stdout;
+    expect(out).toContain("已切换到 longcat/LongCat-2.5");
+    // Unknown id stays verbatim on the current endpoint, no catalog edit needed.
+    expect(out).toContain("deepseek-v5-future");
+  });
+
+  it("REGRESSION: /model refuses an invalid id", () => {
+    const out = runInteractive("/model bad id\n/exit\n", dir).stdout;
+    expect(out).toContain("无效的模型 ID");
+  });
+
+  it("REGRESSION: /models discovers new ids and they stay selectable (ADR 0022)", () => {
+    const out = runInteractive("/models\n/model deepseek-v5-preview\n/exit\n", dir, BASE_MODELS).stdout;
+    expect(out).toContain("deepseek-v5-preview"); // discovered in the list
+    expect(out).toContain("已切换到 deepseek/deepseek-v5-preview");
   });
 
   it("/model lists providers and switches to deepseek (current default is longcat)", () => {

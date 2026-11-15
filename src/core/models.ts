@@ -1,0 +1,162 @@
+/**
+ * Model catalog + live discovery (ADR 0022).
+ *
+ * A provider key unlocks ALL models on that endpoint — not just one default.
+ * `cfg.model` is passed verbatim to the wire, so an unknown/new model id must
+ * still be selectable. This module is the single source of truth for:
+ *   - built-in known models (labels + capabilities),
+ *   - resolving a user's `/model <id>` to (provider, model),
+ *   - querying the endpoint's OpenAI-compatible `GET /models`.
+ */
+import type { Provider } from "./types.js";
+
+export type ModelInfo = {
+  id: string;
+  label: string;
+  /** Shown next to the id so the user knows which key / endpoint it uses. */
+  provider: Provider;
+  /** Only true for ids we ship; dynamically discovered ids are marked too. */
+  builtin: boolean;
+};
+
+/** Built-in catalog. IDs are the OFFICIAL API ids (ADR 0002 / D6). */
+const CATALOG: Record<Provider, { id: string; label: string }[]> = {
+  deepseek: [
+    { id: "deepseek-flash", label: "V4.1-Flash-1017 · 默认 / 多模态" },
+    { id: "deepseek-v4-pro", label: "V4-Pro · 仅文本 / 更强推理" },
+    { id: "deepseek-chat", label: "V3.2 非思考模式（兼容名）" },
+    { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）" },
+  ],
+  longcat: [{ id: "LongCat-2.5", label: "LongCat 2.5 · 默认" }],
+};
+
+/** Provider alias -> canonical provider key. */
+const PROVIDER_ALIASES: Record<string, Provider> = {
+  deepseek: "deepseek",
+  ds: "deepseek",
+  longcat: "longcat",
+  long: "longcat",
+  lc: "longcat",
+  "龙猫": "longcat",
+};
+
+/** Case-insensitive aliases that let the user type a friendly name. */
+const MODEL_ALIASES: Record<string, string> = {
+  flash: "deepseek-flash",
+  "v4.1": "deepseek-flash",
+  "v4.1flash": "deepseek-flash",
+  "v4.1-flash": "deepseek-flash",
+  "v4-flash": "deepseek-flash",
+  "v4pro": "deepseek-v4-pro",
+  "v4-pro": "deepseek-v4-pro",
+  pro: "deepseek-v4-pro",
+  chat: "deepseek-chat",
+  reasoner: "deepseek-reasoner",
+};
+
+/** All built-in models, DeepSeek first for a stable display order. */
+export function builtinModels(): ModelInfo[] {
+  const out: ModelInfo[] = [];
+  for (const provider of ["deepseek", "longcat"] as Provider[]) {
+    for (const m of CATALOG[provider])
+      out.push({ ...m, provider, builtin: true });
+  }
+  return out;
+}
+
+export function modelsFor(provider: Provider): ModelInfo[] {
+  return CATALOG[provider].map((m) => ({
+    ...m,
+    provider,
+    builtin: true,
+  }));
+}
+
+export function defaultModelFor(provider: Provider): string {
+  return CATALOG[provider][0]!.id;
+}
+
+/** Normalize a user-typed token to a canonical model id (or leave it verbatim). */
+export function normalizeModelId(raw: string): string {
+  const k = raw.trim().toLowerCase();
+  return MODEL_ALIASES[k] ?? raw.trim();
+}
+
+/**
+ * Infer the provider from a model id. DeepSeek-style ids and the friendly
+ * aliases go to DeepSeek; LongCat ids go to LongCat. Unknown ids stay with the
+ * current provider (forward-compatible: a brand-new model on either endpoint
+ * is still usable without a code change).
+ */
+export function inferProvider(modelId: string, current: Provider): Provider {
+  const k = modelId.trim().toLowerCase();
+  if (PROVIDER_ALIASES[k]) return PROVIDER_ALIASES[k];
+  if (k.startsWith("longcat")) return "longcat";
+  if (
+    k.startsWith("deepseek") ||
+    k in MODEL_ALIASES ||
+    k === "flash" ||
+    k === "pro" ||
+    k === "chat" ||
+    k === "reasoner"
+  )
+    return "deepseek";
+  return current;
+}
+
+/** Resolve `/model <token>` into (provider, canonical model id). */
+export function resolveModel(
+  raw: string,
+  current: Provider,
+): { provider: Provider; model: string } {
+  const token = raw.trim();
+  const alias = PROVIDER_ALIASES[token.toLowerCase()];
+  if (alias) return { provider: alias, model: defaultModelFor(alias) };
+  const model = normalizeModelId(token);
+  return { provider: inferProvider(model, current), model };
+}
+
+/** Safety: model ids are sent verbatim to the wire, so reject control chars. */
+export function validModelId(id: string): boolean {
+  return (
+    id.length > 0 &&
+    id.length <= 128 &&
+    !/[\x00-\x1f\x7f\s]/.test(id) &&
+    !/[<>`"']/.test(id)
+  );
+}
+
+/**
+ * Query the endpoint's OpenAI-compatible `GET /models` using the SAME api key.
+ * Returns `[]` on ANY failure (offline, 404, auth, bad JSON) — discovery is a
+ * nicety, never a blocker. Unknown ids are still usable via `/model <id>`.
+ */
+export async function fetchModels(
+  baseURL: string,
+  apiKey: string,
+  timeoutMs = 4000,
+): Promise<string[]> {
+  if (!apiKey) return [];
+  try {
+    const url = `${baseURL.replace(/\/+$/, "")}/models`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as {
+      data?: { id?: unknown }[];
+      models?: { id?: unknown }[];
+    };
+    const rows = body.data ?? body.models ?? [];
+    return [
+      ...new Set(
+        rows
+          .map((r) => (typeof r?.id === "string" ? r.id.trim() : ""))
+          .filter((id) => validModelId(id)),
+      ),
+    ].sort();
+  } catch {
+    return [];
+  }
+}
