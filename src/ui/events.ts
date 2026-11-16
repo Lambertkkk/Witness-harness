@@ -136,6 +136,7 @@ export function onKey(
 export function installTerminalGuards(
   input: ReadStream,
   output: WriteStream,
+  opts: { handleSignals?: boolean } = {},
 ): () => void {
   const wasRaw = input.isRaw;
 
@@ -161,15 +162,23 @@ export function installTerminalGuards(
     });
   };
 
+  // The interactive TUI installs its own SIGINT policy (interrupt the run,
+  // double-press to exit) and only wants the restore side of these guards.
+  const handleSignals = opts.handleSignals !== false;
+
   process.on("exit", restore);
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  if (handleSignals) {
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  }
   process.on("uncaughtException", onUncaught);
 
   return () => {
     process.off("exit", restore);
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    if (handleSignals) {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
     process.off("uncaughtException", onUncaught);
   };
 }

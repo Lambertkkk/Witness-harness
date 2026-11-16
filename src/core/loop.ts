@@ -21,6 +21,15 @@ import { makeToolContext, finalizeResult } from "../tools/helpers.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 import { classifyFailure } from "./failure.js";
 
+/**
+ * Hard ceiling for model round-trips inside ONE turn. Long tasks legitimately
+ * exceed it, so run() auto-continues the task as follow-up turns (ADR 0023):
+ * before that, hitting the ceiling ended the run silently ("运行到一半就没下文").
+ */
+const MAX_STEPS = 100;
+/** Auto-continuations after the step budget is exhausted; then stop visibly. */
+const MAX_BUDGET_CONTINUES = 5;
+
 export type RunInput = {
   /** User prompt for this run. */
   prompt: string;
@@ -61,6 +70,8 @@ export class AgentLoop {
   private systemPrompt: string;
   private context: ContextManager;
   private loopDetector: LoopDetector;
+  /** True when the last "budget" came from the loop detector, not the step cap. */
+  private budgetStuckInLoop = false;
   readonly usage = new UsageTracker();
   /** Shadow git repo for /undo workspace restore (ADR 0013). */
   readonly shadow: ShadowRepo;
@@ -154,6 +165,7 @@ export class AgentLoop {
 
     let prompt: string | undefined = input.prompt;
     let finalReason: RunResult["reason"] = "completed";
+    let budgetContinues = 0;
     // On a retry the prompt already exists in the log; skip re-appending it.
     let skipUserAppend = input.resumeLastUserTurn === true;
     // Attachments ride on the first user message of this run only.
@@ -192,7 +204,7 @@ export class AgentLoop {
             content: withAttachments,
           } as Omit<Event, "seq"> as Event);
         }
-        this.emit({ type: "turn_start", turnId });
+        this.emit({ type: "turn_start", turnId, prompt });
 
         const turn = await this.runTurn(turnId, signal);
         finalReason = turn;
@@ -204,7 +216,30 @@ export class AgentLoop {
         } as Omit<Event, "seq"> as Event);
         this.emit({ type: "turn_end", turnId, reason: finalReason });
 
-        if (finalReason !== "completed") break;
+        if (finalReason !== "completed") {
+          // ADR 0023: the step budget is a guardrail, not a verdict. A long
+          // task that exhausts MAX_STEPS keeps going as follow-up turns
+          // ("继续") instead of dying silently mid-task — unless the loop
+          // detector stopped it (auto-continuing a stuck loop makes it worse).
+          if (
+            finalReason === "budget" &&
+            !this.budgetStuckInLoop &&
+            !signal.aborted &&
+            budgetContinues < MAX_BUDGET_CONTINUES
+          ) {
+            budgetContinues++;
+            this.emit({
+              type: "notice",
+              level: "warn",
+              message:
+                `单轮步数预算已用完（${MAX_STEPS} 步），自动继续未完成的任务` +
+                `（${budgetContinues}/${MAX_BUDGET_CONTINUES}）`,
+            });
+            prompt = "继续";
+            continue;
+          }
+          break;
+        }
 
         // Steering (next-step) wins over follow-up (next-turn).
         // runTurn may already have returned "steer" by draining the buffer at a
@@ -267,23 +302,27 @@ export class AgentLoop {
     signal: AbortSignal,
   ): Promise<RunResult["reason"]> {
     let step = 0;
-    const MAX_STEPS = 100; // hard ceiling; no built-in turn budget per ADR
+    this.budgetStuckInLoop = false;
 
     // Soft heartbeat: a single-line "still working" indicator so a slow model
     // or a long tool doesn't look like a frozen TUI. Emits `waiting` every 2s;
-    // the renderer redraws ONE line with \r (no log spam).
-    let phaseStart = Date.now();
+    // the renderer redraws ONE line (ADR 0023: measured as SILENCE — any chunk
+    // or tool event resets the clock, so steady streaming never shows it).
+    let lastActivity = Date.now();
     let phase: "stream" | "tool" = "stream";
     const heartbeat = setInterval(() => {
       this.emit({
         type: "waiting",
-        waitedMs: Date.now() - phaseStart,
+        waitedMs: Date.now() - lastActivity,
         phase,
       });
     }, 2000);
     const markPhase = (p: "stream" | "tool") => {
       phase = p;
-      phaseStart = Date.now();
+      lastActivity = Date.now();
+    };
+    const touch = () => {
+      lastActivity = Date.now();
     };
     const stopHeartbeat = () => clearInterval(heartbeat);
 
@@ -310,6 +349,7 @@ export class AgentLoop {
             done = next;
             break;
           }
+          touch();
           const chunk = next.value;
           switch (chunk.type) {
             case "text":
@@ -371,6 +411,15 @@ export class AgentLoop {
               result.usage.completion_tokens ?? 0,
               result.usage.prompt_tokens_details?.cached_tokens ?? 0,
             );
+            // ADR 0023: the API's own prompt_tokens is the real context size;
+            // surface it so the header stops showing char-based estimates.
+            this.emit({
+              type: "usage",
+              inputTokens: result.usage.prompt_tokens ?? 0,
+              outputTokens: result.usage.completion_tokens ?? 0,
+              cachedTokens:
+                result.usage.prompt_tokens_details?.cached_tokens ?? 0,
+            });
           }
           // ADR 0016: persist the server-generated conversation title.
           if (result.title) {
@@ -429,6 +478,8 @@ export class AgentLoop {
 
         if (signal.aborted) return "aborted";
         if (batch.some((r) => r.loopDetected)) {
+          // A stuck tool loop must NOT be auto-continued by run().
+          this.budgetStuckInLoop = true;
           return "budget"; // run() will write turn/end
         }
 

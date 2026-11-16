@@ -167,7 +167,7 @@ export type Event =
 
 export type StreamEvent =
   | { type: "agent_start"; sessionId: SessionId }
-  | { type: "turn_start"; turnId: TurnId }
+  | { type: "turn_start"; turnId: TurnId; prompt?: string }
   | { type: "text_delta"; delta: string }
   | { type: "reasoning_delta"; delta: string }
   /** Output hit the provider's max_tokens: content is truncated. ADR 0005. */
@@ -204,6 +204,8 @@ export type StreamEvent =
     }
   /** No chunk arrived for a while: a soft "still working" heartbeat. */
   | { type: "waiting"; waitedMs: number; phase: "stream" | "tool" }
+  /** Real token usage from the API (ADR 0023): prompt_tokens = context size. */
+  | { type: "usage"; inputTokens: number; outputTokens: number; cachedTokens: number }
   /** An error classified with actionable advice. */
   | { type: "failure"; kind: string; message: string; advice: string }
   /** Server-side web tool step (ADR 0016). Display only — already executed. */

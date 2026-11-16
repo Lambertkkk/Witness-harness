@@ -46,7 +46,8 @@ export type ThinkingState = {
 export class ViewState {
   /** Context usage for the header. */
   tokens = 0;
-  contextWindow = 200_000;
+  /** 0 = unknown: the header shows the bare token count, never a fake % (ADR 0023). */
+  contextWindow = 0;
   provider = "";
   model = "";
   branch = "";
@@ -78,6 +79,19 @@ export class ViewState {
   /** Set while an agent run is in flight. */
   running = false;
 
+  /**
+   * Wall-clock start of the current turn. The header renders a live elapsed
+   * counter from it (ADR 0023) so a long turn is never mistaken for a hang.
+   */
+  startedAt = 0;
+
+  /**
+   * Last `waiting` heartbeat from the loop: how long the current phase has been
+   * quiet and which phase it is. Rendered as one quiet line so a 60s model
+   * stall reads as "still working", not "frozen" (ADR 0023).
+   */
+  waiting: { waitedMs: number; phase: "stream" | "tool" } | null = null;
+
   /** Restart the per-turn view. */
   beginTurn(userPrompt: string): void {
     this.userPrompt = userPrompt;
@@ -87,11 +101,14 @@ export class ViewState {
     this.confirm = null;
     this.answer = "";
     this.running = true;
+    this.startedAt = Date.now();
+    this.waiting = null;
   }
 
   endTurn(): void {
     this.running = false;
     this.confirm = null;
+    this.waiting = null;
     if (this.thinking) {
       this.thinking.durationMs = Date.now() - this.thinking.startedAt;
       // HARNESS_FOLD_REASONING=off used to be a dead config: endTurn() folded

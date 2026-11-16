@@ -250,12 +250,32 @@ export class DeepSeekAdapter {
     signal.addEventListener("abort", onCallerAbort, { once: true });
     const combined = idleController.signal;
 
-    const stream = await (
-      this.client.chat.completions.create as unknown as (
-        b: Record<string, unknown>,
-        o: { signal: AbortSignal },
-      ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
-    )(body, { signal: combined });
+    // ADR 0023: the idle watchdog must also cover the CONNECT + HEADERS phase.
+    // Real sessions hung forever right after `request/header` when a server
+    // accepted the connection but never replied: `await create(...)` sat
+    // outside any timeout and the run went silent ("运行到一半就没下文").
+    let fetchTimer: ReturnType<typeof setTimeout> | undefined;
+    const fetchIdle = new Promise<never>((_, reject) => {
+      fetchTimer = setTimeout(() => {
+        idleController.abort();
+        reject(new StreamIdleTimeoutError(this.cfg.streamIdleTimeoutMs));
+      }, this.cfg.streamIdleTimeoutMs);
+    });
+
+    let stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>;
+    try {
+      stream = await Promise.race([
+        (
+          this.client.chat.completions.create as unknown as (
+            b: Record<string, unknown>,
+            o: { signal: AbortSignal },
+          ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
+        )(body, { signal: combined }),
+        fetchIdle,
+      ]);
+    } finally {
+      clearTimeout(fetchTimer);
+    }
 
     try {
       const watched = withIdleTimeout(

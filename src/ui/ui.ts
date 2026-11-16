@@ -143,10 +143,15 @@ export function renderWelcome(w: WelcomeInfo, cols: number): string[] {
 }
 
 export function renderHeader(v: ViewState, cols: number): string[] {
+  // ADR 0023: a live elapsed counter. A long turn used to be indistinguishable
+  // from a hang because nothing in the chrome ever changed.
+  const elapsed =
+    v.running && v.startedAt ? fmtDuration(Date.now() - v.startedAt) : "";
   const left = [
     bold(T.primary("HARNESS")),
     T.secondary(v.model || "—"),
     T.muted(v.branch || ""),
+    elapsed ? T.accent(elapsed) : "",
   ]
     .filter(Boolean)
     .join(T.muted(` ${G.mid} `));
@@ -154,8 +159,12 @@ export function renderHeader(v: ViewState, cols: number): string[] {
   const pct = v.contextWindow
     ? Math.round((v.tokens / v.contextWindow) * 100)
     : 0;
+  // Never invent a denominator: with no window known, show the count alone
+  // rather than a fabricated 200k default (ADR 0023).
   const right = T.muted(
-    `${fmtTokens(v.tokens)} / ${fmtTokens(v.contextWindow)} (${pct}%)`,
+    v.contextWindow
+      ? `${fmtTokens(v.tokens)} / ${fmtTokens(v.contextWindow)} (${pct}%)`
+      : fmtTokens(v.tokens),
   );
 
   const gap = Math.max(1, cols - 2 - width(left) - width(right));
@@ -163,6 +172,21 @@ export function renderHeader(v: ViewState, cols: number): string[] {
   const line = MARGIN + left + " ".repeat(gap) + right;
   const rule = MARGIN + T.gutter(G.hairline.repeat(Math.max(0, cols - 2)));
   return [line, rule];
+}
+
+/**
+ * Compact elapsed time for the header and tool meta (ADR 0023).
+ * Coarse on purpose: the header repaints every 90ms, so a per-second readout
+ * would flicker without adding information.
+ */
+export function fmtDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return `${m}m${String(s).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${String(m % 60).padStart(2, "0")}m`;
 }
 
 function fmtTokens(n: number): string {
@@ -261,7 +285,10 @@ function renderTool(tool: ToolRun, expanded: boolean, tick: number): string[] {
 }
 
 function toolMeta(tool: ToolRun): string {
-  if (tool.status === "running") return "";
+  // ADR 0023: a running tool used to show nothing at all, so a 5-minute bash
+  // call looked identical to a frozen UI. Show a live counter instead.
+  if (tool.status === "running")
+    return fmtDuration(Date.now() - tool.startedAt);
   if (tool.added !== undefined || tool.removed !== undefined) {
     const parts: string[] = [];
     if (tool.added) parts.push(T.success(`+${tool.added}`));
@@ -314,9 +341,28 @@ export function renderConfirm(c: NonNullable<ViewState["confirm"]>): string[] {
 
 export function renderComposer(expanded: boolean, cols: number): string[] {
   const rule = MARGIN + T.gutter(G.hairline.repeat(Math.max(0, cols - 2)));
-  const prompt = `${MARGIN}${T.accent(G.caret)} `;
+  const prompt = composerPrompt();
   // No right rail: the input line stays open for native text selection.
   return [rule, prompt];
+}
+
+/** The live input line prefix (ADR 0023: the painter draws it, not readline). */
+export function composerPrompt(): string {
+  return `${MARGIN}${T.accent(G.caret)} `;
+}
+
+/**
+ * Stream heartbeat (ADR 0014 §5): one quiet line while the model or a tool is
+ * silent for a while. Only shown past the first few seconds — a "waiting 0s"
+ * flicker adds noise, not information.
+ */
+export function renderWaiting(v: ViewState): string[] {
+  const w = v.waiting;
+  if (!w || w.waitedMs < 3000) return [];
+  const what = w.phase === "stream" ? "model" : "tools";
+  return [
+    MARGIN + T.muted(`${G.mid} waiting · ${what} · ${fmtDuration(w.waitedMs)}`),
+  ];
 }
 
 /** Completion popup drawn above the composer (no border, dark block only). */

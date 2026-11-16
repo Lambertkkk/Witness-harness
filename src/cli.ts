@@ -7,6 +7,7 @@ import {
   type Interface as RLInterface,
 } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
+import { Writable } from "node:stream";
 import type {
   ApprovalDecision,
   CallId,
@@ -55,7 +56,15 @@ import {
   renderComposer,
   renderFooter,
   renderWelcome,
+  renderWaiting,
+  composerPrompt,
 } from "./ui/ui.js";
+import {
+  drawRegion,
+  INITIAL_PAINT_STATE,
+  type PaintState,
+} from "./ui/paint.js";
+import { installTerminalGuards } from "./ui/events.js";
 import { runDemo } from "./ui/demo.js";
 import {
   writeFileSync,
@@ -65,7 +74,6 @@ import {
   statSync,
 } from "node:fs";
 import { join, dirname, resolve } from "node:path";
-import { findFlushPoint } from "./tools/text.js";
 
 type Mode = "interactive" | "json" | "print";
 
@@ -92,13 +100,6 @@ function humanTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
   return String(n);
-}
-
-function humanDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  return m < 60 ? `${m}m${s % 60}s` : `${Math.floor(m / 60)}h${m % 60}m`;
 }
 
 function truncate(s: string, n: number): string {
@@ -137,14 +138,6 @@ function displayWidth(s: string): number {
  * core/files so the logic is unit-testable without booting the CLI).
  */
 export { detectAttachment } from "./core/files.js";
-
-/** Erase the current terminal line so a heartbeat can redraw in place. */ const CLEAR_LINE =
-  "\r\x1b[2K";
-
-/** Single-line, in-place status. Never writes a newline -> no log spam. */
-function writeHeartbeat(text: string): void {
-  output.write(CLEAR_LINE + text);
-}
 
 // ---------- Headless sinks ----------
 
@@ -187,6 +180,8 @@ class InteractiveState {
   pendingConfirm: { resolve: (answer: string) => void } | null = null;
   running: AbortController | null = null;
   lastInterruptAt = 0;
+  /** Real TTY (or HARNESS_TTY=1): full in-place painter instead of plain frames. */
+  ttyMode = false;
   renderer: Renderer | null = null;
   rl: RLInterface | null = null;
   cfg: Config | null = null;
@@ -225,6 +220,23 @@ class InteractiveState {
 }
 const state = new InteractiveState();
 
+// ADR 0023: repaint bookkeeping OUTLIVES individual runs. A per-run painter
+// forgets the geometry at every turn boundary and replays frames into
+// scrollback (the "scrolling up repeats old chat" bug).
+const tuiBuf = {
+  /** Full transcript: committed prefix + the current turn's live tail. */
+  lines: [] as string[],
+  /** Index where the live (rebuilt every frame) part starts. */
+  stable: 0,
+  pstate: INITIAL_PAINT_STATE as PaintState,
+  /** One-shot command output awaiting the next frame. */
+  appended: [] as string[],
+  /** Composer prompt glyph ("  › " or the multiline "  … "). */
+  prompt: "",
+};
+/** Painter output bypasses the wrapped `output.write` (which queues appends). */
+let rawWrite: (s: string) => boolean = (s) => output.write(s);
+
 // ---------- Renderer: clean structured output ----------
 
 class Renderer {
@@ -232,6 +244,8 @@ class Renderer {
   private tick = 0;
   private spinTimer: NodeJS.Timeout | undefined;
   private hasFailureDetail = false;
+  /** True once the API reported real usage this run (vs char estimates). */
+  private gotUsage = false;
   /** Prompt of the run being rendered (for /retry bookkeeping). */
   currentPrompt = "";
   usageTracker: UsageTracker | undefined;
@@ -254,13 +268,25 @@ class Renderer {
     this.paint();
   }
 
-  /** One animation frame: repaint the live region only (no clear, no flicker). */
+  /**
+   * One animation frame (ADR 0023).
+   *
+   * TTY: the painter owns the live region INCLUDING the input line (readline
+   * writes to a detached sink), counts real terminal ROWS (not logical lines)
+   * and pages a long turn's oldest lines into scrollback — the region can
+   * never outgrow the screen, so a repaint can never touch scrollback.
+   * Pipes/tests: plain frames appended to the stream, as before.
+   */
   private paintedLines = 0;
-  private paint(): void {
-    const cols = process.stdout.columns ?? 100;
+  paint(): void {
+    if (state.ttyMode) this.paintTty();
+    else this.paintPlain();
+  }
+
+  /** The current turn's transcript, rebuilt each frame from the view state. */
+  private liveLines(): string[] {
     const v = this.view;
     const out: string[] = [];
-    out.push(...renderHeader(v, cols), "");
     if (v.userPrompt) out.push(...renderUserInput(v.userPrompt));
     out.push(...renderThinking(v, this.tick));
     out.push(...renderTools(v, this.tick));
@@ -268,7 +294,67 @@ class Renderer {
       for (const l of v.answer.split("\n")) out.push(MARGIN + T.primary(l));
       out.push("");
     }
+    return out;
+  }
+
+  private paintTty(): void {
+    const cols = TERM_COLS();
+    const rows = process.stdout.rows ?? 24;
+    const v = this.view;
+    // Rebuild the live tail in place. `tailOffset` lines of the view's
+    // transcript are already committed to scrollback (flushTurn) and must not
+    // be re-added — that would duplicate the turn below its scrollback copy.
+    const live = this.liveLines();
+    const base = tuiBuf.stable;
+    const off = Math.min(this.tailOffset, live.length);
+    for (let i = off; i < live.length; i++) tuiBuf.lines[base + (i - off)] = live[i]!;
+    tuiBuf.lines.length = Math.max(
+      tuiBuf.pstate.flushed,
+      base + (live.length - off),
+    );
+
+    const rl = state.rl as unknown as { line?: string; cursor?: number } | null;
+    const { text, next } = drawRegion({
+      durable: tuiBuf.lines,
+      above: v.confirm
+        ? renderConfirm(v.confirm)
+        : [...renderHeader(v, cols), ...renderWaiting(v)],
+      below: [renderFooter(v.permissionMode || "auto-edit")],
+      append: tuiBuf.appended.splice(0),
+      prompt: tuiBuf.prompt,
+      input: rl?.line ?? "",
+      inputCursor: rl?.cursor ?? 0,
+      cols,
+      rows,
+      prev: tuiBuf.pstate,
+      flushAll: this.flushAllPending,
+    });
+    if (this.flushAllPending) {
+      this.flushAllPending = false;
+      tuiBuf.stable = tuiBuf.lines.length;
+    }
+    tuiBuf.pstate = next;
+    rawWrite(text);
+  }
+
+  /** Commit the live turn to scrollback at a turn boundary. */
+  private flushAllPending = false;
+  /** Lines of the view transcript already committed by flushTurn. */
+  private tailOffset = 0;
+  flushTurn(): void {
+    this.flushAllPending = true;
+    this.paint();
+    this.tailOffset = this.liveLines().length;
+  }
+
+  private paintPlain(): void {
+    const cols = TERM_COLS();
+    const v = this.view;
+    const out: string[] = [];
+    out.push(...renderHeader(v, cols), "");
+    out.push(...this.liveLines());
     if (v.confirm) out.push(...renderConfirm(v.confirm));
+    out.push(...renderWaiting(v));
     out.push(...renderComposer(v.expanded, cols));
     out.push(renderFooter(v.permissionMode || "auto-edit"));
 
@@ -335,14 +421,18 @@ class Renderer {
 
   handle(e: StreamEvent): void {
     const v = this.view;
+    // Any real event ends the "waiting" spell: the heartbeat line is transient.
+    if (e.type !== "waiting" && v.waiting) v.waiting = null;
     switch (e.type) {
       case "agent_start":
         this.startSpin();
         break;
 
       case "turn_start":
-        // Fresh turn: reset the live view but keep the header stats.
-        v.beginTurn(this.currentPrompt || v.userPrompt);
+        // Fresh turn: commit any post-run tail lines, then reset the live view.
+        this.flushTurn();
+        this.tailOffset = 0;
+        v.beginTurn(e.prompt ?? (this.currentPrompt || v.userPrompt));
         this.paint();
         break;
 
@@ -395,6 +485,18 @@ class Renderer {
         break;
 
       case "waiting":
+        // ADR 0014 §5: one quiet line while the model/tools are silent, so a
+        // long wait never looks like a dead TUI ("运行到一半就没下文").
+        v.waiting = { waitedMs: e.waitedMs, phase: e.phase };
+        this.paint();
+        break;
+
+      case "usage":
+        // ADR 0023: real prompt_tokens = the actual context size. The old
+        // char-based estimate was consistently wrong (the "context 显示不准").
+        this.gotUsage = true;
+        v.tokens = e.inputTokens;
+        this.paint();
         break;
 
       case "notice":
@@ -434,17 +536,21 @@ class Renderer {
         break;
 
       case "turn_end":
-        v.tokens = state.session
-          ? new ContextManager(this.cfg).estimateTokens(state.session)
-          : v.tokens;
+        // ADR 0023: only estimate from chars when the API never reported usage.
+        if (!this.gotUsage && state.session)
+          v.tokens = new ContextManager(this.cfg).estimateTokens(state.session);
         v.endTurn();
-        this.paint();
+        this.flushTurn();
         break;
 
       case "agent_end":
         this.stopSpin();
         if (e.reason === "completed") state.lastFailure = null;
-        this.paint();
+        if (e.reason === "budget")
+          v.appendAnswer(
+            "\n[step budget exhausted: 5 auto-continues used] type 继续 to keep going",
+          );
+        this.flushTurn();
         break;
 
       case "error":
@@ -526,7 +632,7 @@ async function askInteractive(
   }
 
   const renderer = state.renderer;
-  const tty = (input as unknown as { isTTY?: boolean }).isTTY === true;
+  const tty = state.ttyMode;
   renderer?.beginConfirm(reason);
 
   // Piped stdin (tests / headless) emits no keypress events: keep the legacy
@@ -614,6 +720,9 @@ function clearConfirmEcho(rl: RLInterface): void {
   const edit = rl as unknown as { line: string; cursor: number };
   edit.line = "";
   edit.cursor = 0;
+  // TTY painter mode: readline writes to a sink and the composer is redrawn
+  // from rl.line — a raw erase would land inside the painted region.
+  if (state.ttyMode) return;
   output.write("\r\x1b[2K");
 }
 
@@ -894,17 +1003,126 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
   printBanner(cfg, session);
 
-  const rl = createInterface({ input, output, prompt: pc.cyan("❯ ") });
+  // ADR 0023: a real terminal gets the in-place painter. The painter owns the
+  // composer line, so readline writes its echo to a detached sink — its cursor
+  // math can never fight ours (that fight drifted frames into scrollback and
+  // made scrolling up replay old chat).
+  state.ttyMode =
+    ((input as unknown as { isTTY?: boolean }).isTTY === true &&
+      (output as unknown as { isTTY?: boolean }).isTTY === true) ||
+    // Testing hook: exercise the TTY painter end-to-end over pipes.
+    process.env.HARNESS_TTY === "1";
+
+  let rl: RLInterface;
+  if (state.ttyMode) {
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    Object.assign(sink, {
+      columns: TERM_COLS(),
+      rows: process.stdout.rows ?? 24,
+      isTTY: true,
+    });
+    rl = createInterface({
+      input,
+      output: sink as unknown as NodeJS.WritableStream,
+      terminal: true,
+      prompt: pc.cyan("❯ "),
+    });
+  } else {
+    rl = createInterface({ input, output, prompt: pc.cyan("❯ ") });
+    rl.prompt();
+  }
   state.rl = rl;
   emitKeypressEvents(input, rl);
-  rl.prompt();
+
+  // ADR 0018 §4: any exit path restores cursor + raw mode. Signals stay with
+  // handleSigint (interrupt first, double-press to exit).
+  installTerminalGuards(input, output, { handleSignals: false });
+  process.on("SIGTERM", () => process.exit(130));
+  // Node's default for a stray promise rejection is a hard crash with no TUI
+  // explanation — exactly the "长任务运行到一半就没下文" failure. Show it and
+  // keep the session alive.
+  process.on("unhandledRejection", (err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    state.renderer?.view.appendAnswer(`\n[unhandled rejection] ${msg}`);
+    state.renderer?.paint();
+  });
 
   const onSigint = () => handleSigint(rl);
   process.on("SIGINT", onSigint);
+  // Raw-mode Ctrl+C arrives as a readline keypress, not a real signal.
+  rl.on("SIGINT", onSigint);
   const onKeypress = (_s: string, key: { name?: string; ctrl?: boolean }) => {
     if (key?.ctrl && key.name === "r") state.renderer?.toggleReasoning();
+    // Every keystroke repaints the composer (the painter draws rl.line).
+    if (state.ttyMode) state.renderer?.paint();
   };
   input.on("keypress", onKeypress);
+
+  if (state.ttyMode) {
+    // Painter output bypasses the wrapper below (no echo loops).
+    rawWrite = output.write.bind(output) as (s: string) => boolean;
+    // One-shot command output flows through the painter so it lands ABOVE the
+    // live region instead of over the composer line. Repaints are batched to
+    // the next tick: slash commands write many small chunks synchronously.
+    let partial = "";
+    let repaintQueued = false;
+    const schedulePaint = () => {
+      if (repaintQueued) return;
+      repaintQueued = true;
+      setImmediate(() => {
+        repaintQueued = false;
+        state.renderer?.paint();
+      });
+    };
+    (output as unknown as { write: typeof output.write }).write = ((
+      chunk: unknown,
+      ...rest: unknown[]
+    ) => {
+      const cb = rest.find((r) => typeof r === "function") as
+        | (() => void)
+        | undefined;
+      partial += String(chunk);
+      const parts = partial.split("\n");
+      partial = parts.pop() ?? "";
+      if (parts.length) {
+        tuiBuf.appended.push(...parts);
+        schedulePaint();
+      }
+      cb?.();
+      return true;
+    }) as typeof output.write;
+    // The exit guard and the close handler emit tail bytes WITHOUT a trailing
+    // newline; flush whatever the wrapper buffered so the terminal-restore
+    // escapes (\x1b[?25h \x1b[0m) always reach the real terminal (ADR 0023).
+    process.on("exit", () => {
+      if (partial) {
+        rawWrite(partial);
+        partial = "";
+      }
+    });
+    // readline must not draw the composer: the painter owns that line. All the
+    // existing rl.prompt() call sites become plain repaints.
+    const origSetPrompt = rl.setPrompt.bind(rl);
+    rl.setPrompt = (s: string) => {
+      tuiBuf.prompt = s.includes("…")
+        ? MARGIN + T.muted("… ")
+        : composerPrompt();
+      origSetPrompt(s);
+    };
+    rl.prompt = () => {
+      state.renderer?.paint();
+    };
+    tuiBuf.prompt = composerPrompt();
+  }
+
+  // The painter must work BEFORE the first run too (banner, /help, /status…):
+  // a renderer exists from startup and is replaced per run by runOnce.
+  new Renderer(cfg);
+  if (state.ttyMode) state.renderer?.paint();
 
   let multilineBuf = "";
 
@@ -949,6 +1167,13 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       }
     }
 
+    // ADR 0023: readline writes to a sink in painter mode, so what was typed
+    // must be committed to scrollback explicitly. Plain prompts are echoed by
+    // the turn transcript (renderUserInput) — commands and live steering are
+    // echoed here, once.
+    if (state.ttyMode && (text.startsWith("/") || state.running))
+      tuiBuf.appended.push(...renderUserInput(text));
+
     if (text === "/exit" || text === "/quit") {
       rl.close();
       return;
@@ -959,9 +1184,10 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       return;
     }
     if (text === "/status") {
-      const tokens = session
-        ? new ContextManager(cfg).estimateTokens(session)
-        : 0;
+      // ADR 0023: real API usage first; the char estimate only as a fallback.
+      const tokens =
+        state.renderer?.view.tokens ||
+        (session ? new ContextManager(cfg).estimateTokens(session) : 0);
       const usage = state.renderer?.usageTracker?.format() ?? "n/a";
       output.write(
         pc.dim(
