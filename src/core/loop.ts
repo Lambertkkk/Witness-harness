@@ -572,6 +572,38 @@ export class AgentLoop {
         args: c.arguments,
       });
 
+      // ADR 0023 附录（D91）：工具超时时钟在 HITL 确认等待期间必须停走。
+      // 否则没人应答的确认会在 5 分钟后被算成「工具超时」，把长任务拖死
+      // （真实会话 seq 73-74：等确认 → 300s 超时 → 模型误判 bash 环境坏了）。
+      const timeoutMs =
+        c.name === "explore"
+          ? Math.max(this.cfg.toolTimeoutMs, 10 * 60_000)
+          : this.cfg.toolTimeoutMs;
+      let remaining = timeoutMs;
+      let timer: NodeJS.Timeout | undefined;
+      let tickStart = Date.now();
+      let clockStopped = false;
+      let rejectTimeout: ((e: Error) => void) | undefined;
+      const armTimer = (): void => {
+        if (clockStopped) return;
+        tickStart = Date.now();
+        timer = setTimeout(() => {
+          clockStopped = true;
+          rejectTimeout?.(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`));
+        }, Math.max(1, remaining));
+        timer.unref();
+      };
+      const pauseClock = (): void => {
+        if (clockStopped || timer === undefined) return;
+        clearTimeout(timer);
+        timer = undefined;
+        remaining = Math.max(1, remaining - (Date.now() - tickStart));
+      };
+      const resumeClock = (): void => {
+        if (clockStopped || timer !== undefined) return;
+        armTimer();
+      };
+
       const askApproval = async (reason: string): Promise<boolean> => {
         this.emit({ type: "approval_request", callId, name: c.name, reason });
         this.session.append({
@@ -580,7 +612,11 @@ export class AgentLoop {
           name: c.name,
           reason,
         } as Omit<Event, "seq"> as Event);
-        const d = await this.currentInput!.askApproval(callId, c.name, reason);
+        // D91: the human's decision time is not tool work time.
+        pauseClock();
+        const d = await this.currentInput!
+          .askApproval(callId, c.name, reason)
+          .finally(resumeClock);
         // 'accept_session' is a CLI-level convenience (D21); downstream the
         // authorization is identical to a one-shot accept.
         this.session.append({
@@ -609,21 +645,11 @@ export class AgentLoop {
       let res: ToolResult;
       try {
         // ADR 0015: `explore` runs a whole child loop (many steps), so the
-        // normal per-tool timeout would kill it mid-way. Its own inner tool
-        // calls are each governed by cfg.toolTimeoutMs, so a generous outer
-        // ceiling is enough to stop a truly run-away child.
-        const timeoutMs =
-          c.name === "explore"
-            ? Math.max(this.cfg.toolTimeoutMs, 10 * 60_000)
-            : this.cfg.toolTimeoutMs;
-        // Fix: clearTimeout after race + unref to avoid holding event loop
-        let timer: NodeJS.Timeout | undefined;
+        // normal per-tool timeout would kill it mid-way — hence the generous
+        // ceiling computed above. D91: the clock pauses during confirmations.
         const timeoutPromise = new Promise<ToolResult>((_, rej) => {
-          timer = setTimeout(
-            () => rej(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`)),
-            timeoutMs,
-          );
-          timer.unref();
+          rejectTimeout = rej;
+          armTimer();
         });
         try {
           res = await Promise.race([
@@ -631,7 +657,7 @@ export class AgentLoop {
             timeoutPromise,
           ]);
         } finally {
-          clearTimeout(timer);
+          if (timer) clearTimeout(timer);
         }
       } catch (e) {
         res = { content: `Error: ${(e as Error).message}`, isError: true };

@@ -64,6 +64,7 @@ let requests: CapturedRequest[] = [];
 let scenario:
   | "simple"
   | "one_tool"
+  | "bash_once"
   | "reasoning_then_tool"
   | "long_run"
   | "identical_loop"
@@ -146,6 +147,21 @@ function respond(res: ServerResponse, body: CapturedRequest): void {
           "call_1",
           "write_file",
           JSON.stringify({ path: "out.txt", content: "integration-ok" }),
+        ),
+      );
+      res.write(chunk({}, "tool_calls"));
+    }
+  } else if (scenario === "bash_once") {
+    if (last?.role === "tool") {
+      res.write(chunk({ content: "命令跑完了。" }));
+      res.write(chunk({}, "stop"));
+    } else {
+      // bash verdicts to "ask" in workspace-write -> an HITL approval fires.
+      res.write(
+        toolCallChunk(
+          "call_bash",
+          "bash",
+          JSON.stringify({ command: `node -e "console.log('BASH_OK')"` }),
         ),
       );
       res.write(chunk({}, "tool_calls"));
@@ -565,6 +581,24 @@ describe("E2E against mock DeepSeek SSE", () => {
           l.type === "turn/end" && l.reason === "budget",
       ),
     ).toBe(true);
+  });
+
+  it("REGRESSION: a slow HITL decision does NOT eat the tool timeout (D91)", async () => {
+    // Real babysitting session: an unanswered confirm burned the 300s tool
+    // budget and died as 「工具 bash 超时」 — the human's decision time must
+    // not count as tool work time (ADR 0023 附录).
+    scenario = "bash_once";
+    const s = Session.create(cfg);
+    cfg.toolTimeoutMs = 1500; // under the old clock this fired mid-confirm
+    const { result, events } = await run(cfg, s, "跑一个自检命令", async () => {
+      await new Promise((r) => setTimeout(r, 2200)); // human thinks 2.2s
+      return "accept";
+    });
+    expect(result.reason).toBe("completed");
+    const toolEnd = events.find((e) => e.type === "tool_end") as
+      | { ok: boolean }
+      | undefined;
+    expect(toolEnd?.ok).toBe(true); // the command RAN instead of timing out
   });
 
   it("approval denial blocks a sensitive bash command (fail closed)", async () => {

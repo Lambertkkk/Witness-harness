@@ -180,6 +180,8 @@ class InteractiveState {
   pendingConfirm: { resolve: (answer: string) => void } | null = null;
   running: AbortController | null = null;
   lastInterruptAt = 0;
+  /** When a HITL confirm last resolved — stray duplicate keys are swallowed. */
+  lastConfirmAt = 0;
   /** Real TTY (or HARNESS_TTY=1): full in-place painter instead of plain frames. */
   ttyMode = false;
   renderer: Renderer | null = null;
@@ -691,6 +693,7 @@ async function askInteractive(
 
   detachKeys?.();
   state.pendingConfirm = null;
+  state.lastConfirmAt = Date.now();
   const selected = renderer?.confirmSelected() ?? 0;
   renderer?.endConfirm();
   rl.setPrompt(pc.cyan("❯ "));
@@ -1133,6 +1136,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (pending) {
       state.pendingConfirm = null;
       pending.resolve(line);
+      return;
+    }
+    // D91: a confirm resolved by a single key can leave a stray duplicate
+    // keystroke; feeding it to the model as steering text derails the run
+    // (real babysitting session: two extra "y" lines became inbox/splice).
+    if (
+      state.lastConfirmAt &&
+      Date.now() - state.lastConfirmAt < 2000 &&
+      /^[yna]$/i.test(line.trim())
+    ) {
+      state.renderer?.paint();
       return;
     }
     if (line.endsWith("\\") && !line.trimStart().startsWith("/")) {
