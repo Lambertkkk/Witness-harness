@@ -318,7 +318,7 @@ class Renderer {
       durable: tuiBuf.lines,
       above: v.confirm
         ? renderConfirm(v.confirm)
-        : [...renderHeader(v, cols), ...renderWaiting(v)],
+        : [...renderHeader(v, cols, this.tick), ...renderWaiting(v)],
       below: [renderFooter(v.permissionMode || "auto-edit")],
       append: tuiBuf.appended.splice(0),
       prompt: tuiBuf.prompt,
@@ -351,7 +351,7 @@ class Renderer {
     const cols = TERM_COLS();
     const v = this.view;
     const out: string[] = [];
-    out.push(...renderHeader(v, cols), "");
+    out.push(...renderHeader(v, cols, this.tick), "");
     out.push(...this.liveLines());
     if (v.confirm) out.push(...renderConfirm(v.confirm));
     out.push(...renderWaiting(v));

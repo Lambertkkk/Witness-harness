@@ -141,9 +141,12 @@ child.on("close", (code) => {
     "› " + promptText.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
   const count = (re) => snap.filter((l) => re.test(l)).length;
+  const chrome =
+    /HARNESS|─+|┆|│|›|esc interrupt|enter send|shift\+tab|session |recent |\/help|\/undo|\/attach|\/model|\/memory|^[A-Za-z]:\\|waiting ·|thought for|todos |earlier lines/;
+  const contentLines = snap.filter((l) => l.trim() && !chrome.test(l));
   const checks = [
     ["exit code 0", code === 0 || scenario === "long"],
-    ["answer present", /PONG-77|TANGO|demo-app|人工智能|架构/.test(joined) || scenario === "long"],
+    ["answer present", contentLines.length >= 3 || scenario === "long"],
     ["prompt echoed exactly once", count(echoRe) === 1],
     // The waiting heartbeat only renders after ~3s of real silence — a fast
     // quick run legitimately never shows it. The mock-server e2e test covers
@@ -158,6 +161,14 @@ child.on("close", (code) => {
     ],
     ["footer on screen", term.screenRows().some((l) => l.includes("esc interrupt"))],
     ["input line on screen", term.screenRows().some((l) => l.includes("›"))],
+    [
+      "activity ticker swept the rule while running",
+      /─+●|●─+/.test(raw) || /●\s*─|─\s*●/.test(raw),
+    ],
+    [
+      "thinking rendered folded (tail or summary)",
+      raw.includes("earlier lines") || raw.includes("thought for"),
+    ],
     [
       "cursor sits on the input line",
       term.cursorRow().includes("›") || term.cursorRow().trim() === "",

@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md)。
 
 ## 快速开始
 
@@ -104,7 +104,7 @@ test/
   ui.test.ts          22 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap、折叠）
   welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0023   已确认决策与验证记录
+  design/0001..0024   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -119,7 +119,8 @@ docs/
 - ✅ **全系列模型可选**（[ADR 0022](docs/design/0022-model-catalog.md)）：一把 key 下任意模型 ID 都能选，`/model <id>` / `/models` 动态发现 / `--model`，新模型无需改代码
 - ✅ **思考链自动折叠**（[ADR 0021](docs/design/0021-thinking-auto-fold.md)）：按终端折行数超过 N 行（默认 6）自动收起，`/fold <n>`、`/fold off`、`--thinking-max-lines`、Ctrl+R 展开全文
 - ✅ **TUI 重绘与长任务可靠性**（[ADR 0023](docs/design/0023-tui-repaint-and-reliability.md)）：滚动不再循环显示旧消息（终端行级重绘 + painter 拥有输入行 + 长转录分页）、上下文用 API 真实 `prompt_tokens`、表头运行计时、静默等待心跳、请求挂死看门狗、步数预算自动续跑「继续」
-- ✅ `pnpm test` **194/194**（含 ADR 0023 的 painter 几何 10 项 + TTY 端到端 2 项）、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
+- ✅ **思考尾随 + 运行活动指示**（[ADR 0024](docs/design/0024-thinking-tail-and-activity.md)）：折叠窗口滚动跟随最新思考（「… N earlier lines」），运行中细线上 `●` 滑块往返扫动
+- ✅ `pnpm test` **197/197**（含 painter 几何 10 项 + TTY 端到端 2 项 + 思考尾随/滑块 4 项）、`pnpm exec tsc --noEmit`、`pnpm run build` 全部通过
 - ✅ **离线端到端**：mock SSE 覆盖流式 / 工具落盘 / `reasoning_content` 回传 / 35 步长任务不崩 / JSONL 可回放 / resume / 死循环检测 / usage 统计 / 中途插话
 - ✅ **真实 API 端到端**（两个 provider，各跑最小请求 + 一次真实工具调用）：
   - DeepSeek `--print` 1.4s；带 `read_file` 工具调用 **2.5s** → `hello-from-harness`

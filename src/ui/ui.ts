@@ -142,7 +142,7 @@ export function renderWelcome(w: WelcomeInfo, cols: number): string[] {
   return out;
 }
 
-export function renderHeader(v: ViewState, cols: number): string[] {
+export function renderHeader(v: ViewState, cols: number, tick = 0): string[] {
   // ADR 0023: a live elapsed counter. A long turn used to be indistinguishable
   // from a hang because nothing in the chrome ever changed.
   const elapsed =
@@ -170,7 +170,21 @@ export function renderHeader(v: ViewState, cols: number): string[] {
   const gap = Math.max(1, cols - 2 - width(left) - width(right));
   // Trailing spaces are avoided by padding the LEFT side, not the right.
   const line = MARGIN + left + " ".repeat(gap) + right;
-  const rule = MARGIN + T.gutter(G.hairline.repeat(Math.max(0, cols - 2)));
+  // ADR 0024: while a run is in flight the hairline carries a sliding ● —
+  // a Swiss-minimal indeterminate progress bar ("运行滚动条"). Static else.
+  const w = Math.max(0, cols - 2);
+  const body = G.hairline.repeat(w);
+  let ruleBody = T.gutter(body);
+  if (v.running && w >= 2) {
+    const span = 2 * (w - 1);
+    const pos = ((tick % span) + span) % span;
+    const x = pos < w ? pos : span - pos; // ping-pong sweep
+    ruleBody =
+      T.gutter(body.slice(0, x)) +
+      T.accent(G.dot) +
+      T.gutter(body.slice(x + 1));
+  }
+  const rule = MARGIN + ruleBody;
   return [line, rule];
 }
 
@@ -223,16 +237,18 @@ export function renderThinking(v: ViewState, tick: number): string[] {
   const out = [head];
 
   // ADR 0021: live reasoning used to stream unbounded until turn_end, flooding
-  // the terminal on long traces. Past the limit, keep the first N lines and
-  // fold the rest behind one hint line; Ctrl+R still reveals everything.
+  // the terminal on long traces. Past the limit, show the LATEST N lines and
+  // fold the earlier ones behind one hint line; Ctrl+R still reveals everything.
+  // ADR 0024: tail-follow, not head-follow — staring at the opening lines for
+  // minutes reads as a frozen TUI. The window scrolls with every new line.
   // `lines` are WRAPPED lines, so a single very long line counts correctly.
   const limit = v.thinkingMaxLines;
   if (limit > 0 && lines.length > limit && !v.expanded) {
-    for (const l of lines.slice(0, limit)) out.push(rail + l);
     const hidden = lines.length - limit;
     out.push(
-      rail + T.muted(`… ${hidden} more lines · ctrl+r expand · /fold <n>`),
+      rail + T.muted(`… ${hidden} earlier lines · ctrl+r expand · /fold <n>`),
     );
+    for (const l of lines.slice(-limit)) out.push(rail + l);
   } else {
     for (const l of lines) out.push(rail + l);
   }

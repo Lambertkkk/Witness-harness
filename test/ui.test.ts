@@ -40,6 +40,31 @@ describe("Swiss-minimal header (ADR 0018)", () => {
     const [line1] = renderHeader(v, 80).map(strip);
     expect(line1).toMatch(/0 \/ [\d.]+m/);
   });
+
+  it("slides a ● along the hairline while running (ADR 0024 运行滚动条)", () => {
+    const v = new ViewState();
+    v.model = "m";
+    const idle = renderHeader(v, 24).map(strip)[1]!;
+    expect(idle.trim()).toMatch(/^─+$/); // static when idle
+    v.running = true;
+    const a = strip(renderHeader(v, 24, 0)[1]!);
+    const b = strip(renderHeader(v, 24, 3)[1]!);
+    expect(a).toContain("●");
+    expect(b).toContain("●");
+    expect(a).not.toBe(b); // the thumb moves with the tick
+    expect(a.replace("●", "─").trim()).toMatch(/^─+$/); // one thumb, rest hairline
+    expect(width(a)).toBe(width(idle)); // geometry preserved
+  });
+
+  it("sweeps the thumb back and forth inside the rule", () => {
+    const v = new ViewState();
+    v.model = "m";
+    v.running = true;
+    for (const tick of [0, 1, 10, 21, 22, 30, 43, 44, 100]) {
+      const r = strip(renderHeader(v, 24, tick)[1]!).trim();
+      expect(r).toMatch(/^─*●─*$/);
+    }
+  });
 });
 
 describe("No closed boxes, no emoji (ADR 0018 iron rules)", () => {
@@ -124,15 +149,32 @@ describe("Thinking trace", () => {
   // ADR 0021: live reasoning must not flood the terminal.
   const LONG = Array.from({ length: 12 }, (_, i) => `step ${i}`).join("\n");
 
-  it("REGRESSION: folds live reasoning past the line limit", () => {
+  it("REGRESSION: folds live reasoning past the line limit, keeping the TAIL", () => {
     const v = new ViewState();
     v.thinkingMaxLines = 4;
     v.appendThinking(LONG);
     const out = renderThinking(v, 0).map(strip);
-    expect(out.join("\n")).toContain("… 8 more lines");
-    expect(out.join("\n")).toContain("step 3"); // first 4 kept
-    expect(out.join("\n")).not.toContain("step 4"); // 5th hidden
-    expect(out.length).toBeLessThan(8); // head + 4 + hint + blank
+    expect(out.join("\n")).toContain("… 8 earlier lines");
+    // ADR 0024: the window follows the LATEST lines, not the opening ones —
+    // a frozen head reads as a hung TUI while thinking streams for minutes.
+    expect(out.some((l) => l.trim() === "┆ step 11")).toBe(true);
+    expect(out.some((l) => l.trim() === "┆ step 8")).toBe(true);
+    expect(out.some((l) => l.trim() === "┆ step 7")).toBe(false);
+    expect(out.some((l) => l.trim() === "┆ step 0")).toBe(false);
+    expect(out.length).toBeLessThan(8); // head + hint + 4 + blank
+  });
+
+  it("scrolls the window as new thinking lines arrive", () => {
+    const v = new ViewState();
+    v.thinkingMaxLines = 2;
+    v.appendThinking("alpha\nbeta");
+    let out = renderThinking(v, 0).map(strip).join("\n");
+    expect(out).toContain("beta");
+    v.appendThinking("\ngamma");
+    out = renderThinking(v, 0).map(strip).join("\n");
+    expect(out).toContain("gamma"); // newest visible…
+    expect(out).toContain("… 1 earlier lines"); // …alpha folded away above
+    expect(out).not.toContain("alpha");
   });
 
   it("does NOT fold at exactly the limit (off-by-one)", () => {
@@ -148,11 +190,11 @@ describe("Thinking trace", () => {
     const v = new ViewState();
     v.thinkingMaxLines = 2;
     v.appendThinking(LONG);
-    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("more lines");
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("earlier lines");
     v.toggleExpanded();
     const text = renderThinking(v, 0).map(strip).join("\n");
     expect(text).toContain("step 11");
-    expect(text).not.toContain("more lines");
+    expect(text).not.toContain("earlier lines");
   });
 
   it("limit 0 disables line folding", () => {
@@ -161,14 +203,14 @@ describe("Thinking trace", () => {
     v.appendThinking(LONG);
     const text = renderThinking(v, 0).map(strip).join("\n");
     expect(text).toContain("step 11");
-    expect(text).not.toContain("more lines");
+    expect(text).not.toContain("earlier lines");
   });
 
   it("counts WRAPPED lines, not raw newlines", () => {
     const v = new ViewState();
     v.thinkingMaxLines = 2;
     v.appendThinking("x".repeat(1000)); // one newline, many wrapped lines
-    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("more lines");
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("earlier lines");
   });
 
   it("never emits trailing whitespace on folded lines", () => {

@@ -24,7 +24,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function frame(v: ViewState, tick: number): string {
   const cols = process.stdout.columns ?? 100;
   const lines: string[] = [];
-  lines.push(...renderHeader(v, cols), "");
+  lines.push(...renderHeader(v, cols, tick), "");
   if (v.userPrompt) lines.push(...renderUserInput(v.userPrompt));
   lines.push(...renderThinking(v, tick));
   lines.push(...renderTools(v, tick));
