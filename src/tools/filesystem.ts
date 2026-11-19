@@ -249,7 +249,15 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
             isError: true,
           };
         }
-        writeFileSync(file, text.replace(a.old_string, a.new_string), "utf8");
+        // A function replacer, NOT a string: `String.replace(str, str)` treats
+        // `$&`, `$1`, `$'`, `` $` `` in the replacement as capture patterns, so
+        // editing code that itself contains regex/shell `$1` silently corrupted
+        // it. A function's return value is inserted verbatim.
+        writeFileSync(
+          file,
+          text.replace(a.old_string, () => a.new_string),
+          "utf8",
+        );
         return {
           content: `已修改 ${toRel(file, cfg)}`,
           details: { path: file },

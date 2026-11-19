@@ -14,7 +14,7 @@
  * }
  * ```
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolDef, ToolContext, ToolResult, Config } from "./types.js";
@@ -247,12 +247,37 @@ export class McpClient {
   /** Disconnect all servers. */
   disconnect(): void {
     for (const [name, proc] of this.processes) {
-      try {
-        proc.kill();
-      } catch {
-        /* ignore */
-      }
+      killTree(proc);
       this.processes.delete(name);
     }
+  }
+}
+
+/**
+ * Kill a spawned MCP server INCLUDING its descendants.
+ *
+ * On Windows `proc.kill()` only terminates the shell that `spawn` created
+ * (`npx.cmd` -> `cmd.exe`), leaving the real `node.exe` server running and
+ * holding its port and file handles. `bash.ts` already used `taskkill /T /F`
+ * for this reason; MCP was missing the same treatment.
+ */
+function killTree(proc: ChildProcess): void {
+  const pid = proc.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      /* fall through to proc.kill */
+    }
+  }
+  try {
+    proc.kill();
+  } catch {
+    /* already gone */
   }
 }

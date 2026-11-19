@@ -280,7 +280,53 @@ class Renderer {
    * Pipes/tests: plain frames appended to the stream, as before.
    */
   private paintedLines = 0;
+  /** Pending throttled repaint (coalesces bursts of streaming deltas). */
+  private paintTimer: NodeJS.Timeout | undefined;
+  private static readonly PAINT_MIN_MS = 33;
+  /** Last terminal width we painted at; a change invalidates row accounting. */
+  private lastCols = 0;
+
+  /**
+   * Terminal was resized. Wrapped rows were counted at the OLD width, so the
+   * cursor-up amount for the next frame is wrong and would smear the previous
+   * frame or eat scrollback. Re-anchor on the current line and repaint fully.
+   */
+  onResize(): void {
+    if (!state.ttyMode) return;
+    const cols = TERM_COLS();
+    if (cols === this.lastCols) return;
+    this.lastCols = cols;
+    // Forget the old geometry: the next frame starts from the cursor's current
+    // row and repaints the whole live region at the new width.
+    tuiBuf.pstate = { ...INITIAL_PAINT_STATE };
+    tuiBuf.lines.length = Math.max(tuiBuf.pstate.flushed, tuiBuf.stable);
+    rawWrite("\r\x1b[J");
+    this.paintNow();
+  }
+
   paint(): void {
+    if (!state.ttyMode) {
+      this.paintPlain();
+      return;
+    }
+    // Coalesce: a fast stream can deliver a delta every few ms, and each frame
+    // is a full erase + redraw. Without throttling the terminal is asked to
+    // present ~50-100 frames/s, which shows up as flicker. One frame per
+    // PAINT_MIN_MS is indistinguishable from realtime and far calmer.
+    if (this.paintTimer) return;
+    this.paintTimer = setTimeout(() => {
+      this.paintTimer = undefined;
+      this.paintTty();
+    }, Renderer.PAINT_MIN_MS);
+    this.paintTimer.unref?.();
+  }
+
+  /** Draw immediately, bypassing the throttle (turn boundaries, HITL, exit). */
+  paintNow(): void {
+    if (this.paintTimer) {
+      clearTimeout(this.paintTimer);
+      this.paintTimer = undefined;
+    }
     if (state.ttyMode) this.paintTty();
     else this.paintPlain();
   }
@@ -301,6 +347,9 @@ class Renderer {
 
   private paintTty(): void {
     const cols = TERM_COLS();
+    // Remember the width this frame was laid out at; `onResize` compares
+    // against it to decide whether the cached row geometry is still valid.
+    this.lastCols = cols;
     const rows = process.stdout.rows ?? 24;
     const v = this.view;
     // Rebuild the live tail in place. `tailOffset` lines of the view's
@@ -346,7 +395,7 @@ class Renderer {
   private tailOffset = 0;
   flushTurn(): void {
     this.flushAllPending = true;
-    this.paint();
+    this.paintNow();
     this.tailOffset = this.liveLines().length;
   }
 
@@ -390,7 +439,7 @@ class Renderer {
   /** Ctrl+O: expand/collapse thinking and tool bodies. */
   toggleReasoning(): void {
     this.view.toggleExpanded();
-    this.paint();
+    this.paintNow();
   }
 
   /**
@@ -402,14 +451,14 @@ class Renderer {
   beginConfirm(summary: string): void {
     this.stopSpin();
     this.view.confirm = { summary, selected: 0 };
-    this.paint();
+    this.paintNow();
   }
 
   moveConfirm(delta: number): void {
     const c = this.view.confirm;
     if (!c) return;
     c.selected = ((((c.selected + delta) % 3) + 3) % 3) as 0 | 1 | 2;
-    this.paint();
+    this.paintNow();
   }
 
   confirmSelected(): 0 | 1 | 2 {
@@ -418,7 +467,7 @@ class Renderer {
 
   endConfirm(): void {
     this.view.confirm = null;
-    this.paint();
+    this.paintNow();
     if (this.view.running) this.startSpin();
   }
 
@@ -1113,6 +1162,12 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         partial = "";
       }
     });
+    // A resize re-wraps everything the terminal already holds, so the row count
+    // we cached for the previous frame is stale. Without this, dragging the
+    // window left the old frame smeared across the screen (ADR 0027).
+    const onResize = () => state.renderer?.onResize();
+    output.on?.("resize", onResize);
+    process.on("exit", () => output.off?.("resize", onResize));
     // readline must not draw the composer: the painter owns that line. All the
     // existing rl.prompt() call sites become plain repaints.
     const origSetPrompt = rl.setPrompt.bind(rl);

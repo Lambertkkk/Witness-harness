@@ -158,7 +158,9 @@ describe("input echo and cursor placement", () => {
     const row8 = findRow(term8, "> abcdefgh");
     const offset = (term8.cursor.row - row8) * cols + term8.cursor.col;
     expect(offset).toBe(2 + 8); // prompt width + inputCursor
-    expect(term8.cursor.row === row8 || term8.cursor.row === row8 + 1).toBe(true);
+    expect(term8.cursor.row === row8 || term8.cursor.row === row8 + 1).toBe(
+      true,
+    );
   });
 });
 
@@ -266,7 +268,9 @@ describe("one-shot append lines", () => {
       "beta",
       "> x",
     ]);
-    expect(term.snapshot().filter((r) => r === "printed output")).toHaveLength(1);
+    expect(term.snapshot().filter((r) => r === "printed output")).toHaveLength(
+      1,
+    );
     expect(term.cursor).toEqual({ row: 3, col: 3 });
   });
 });
@@ -385,5 +389,42 @@ describe("rowsOf counts terminal rows", () => {
     expect(rowsOf(["b".repeat(25)], 10)).toBe(3);
     expect(rowsOf(["gamma " + "z".repeat(50)], 40)).toBe(2);
     expect(rowsOf(["", "long " + "q".repeat(60), ""], 20)).toBe(1 + 4 + 1);
+  });
+});
+
+describe("terminal presentation hygiene (ADR 0027)", () => {
+  const base: Omit<DrawInput, "prev"> = {
+    durable: ["line one", "line two"],
+    above: ["HEADER"],
+    below: ["footer"],
+    prompt: "  > ",
+    input: "",
+    inputCursor: 0,
+    cols: 40,
+    rows: 24,
+  };
+
+  it("wraps every frame in Synchronized Output (BSU/ESU)", () => {
+    // Terminals that support DECSET 2026 present the frame atomically, so the
+    // erase-then-redraw pair is never caught half-applied (white flash / tear).
+    const { text } = drawRegion({ ...base, prev: INITIAL_PAINT_STATE });
+    expect(text.startsWith("\x1b[?2026h")).toBe(true);
+    expect(text.endsWith("\x1b[?2026l")).toBe(true);
+  });
+
+  it("never paints trailing whitespace, even with an empty input", () => {
+    // The composer prompt ends in a space ("  > "). Painting it verbatim put a
+    // dangling space on screen, which breaks drag-select copy in Windows
+    // Terminal.
+    const term = new Term(24, 40);
+    draw(term, { ...base, prev: INITIAL_PAINT_STATE });
+    for (const row of term.paintedRows()) expect(row).toBe(row.trimEnd());
+  });
+
+  it("keeps the cursor on the input row after an empty-input paint", () => {
+    const term = new Term(24, 40);
+    draw(term, { ...base, prev: INITIAL_PAINT_STATE });
+    expect(term.cursor.row).toBeGreaterThanOrEqual(0);
+    expect(term.screenRows()[term.cursor.row] ?? "").toContain(">");
   });
 });

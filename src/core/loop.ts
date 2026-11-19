@@ -532,13 +532,9 @@ export class AgentLoop {
       loopDetected?: boolean;
     }[] = [];
 
-    // Serialize non-parallel tools; run parallel ones concurrently up to the cap.
-    const parallelBatch = calls.filter(
-      (c) => registry.get(c.name)?.parallel !== false,
-    );
-    const serialCalls = calls.filter(
-      (c) => registry.get(c.name)?.parallel === false,
-    );
+    // Execute in the ASSISTANT'S SOURCE ORDER (ADR 0026) — see the loop after
+    // `runOne` is defined. The old code split every parallel tool out first and
+    // ran the serial ones afterwards, which reordered the model's intent.
 
     const runOne = async (c: {
       id: string;
@@ -587,10 +583,13 @@ export class AgentLoop {
       const armTimer = (): void => {
         if (clockStopped) return;
         tickStart = Date.now();
-        timer = setTimeout(() => {
-          clockStopped = true;
-          rejectTimeout?.(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`));
-        }, Math.max(1, remaining));
+        timer = setTimeout(
+          () => {
+            clockStopped = true;
+            rejectTimeout?.(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`));
+          },
+          Math.max(1, remaining),
+        );
         timer.unref();
       };
       const pauseClock = (): void => {
@@ -614,9 +613,11 @@ export class AgentLoop {
         } as Omit<Event, "seq"> as Event);
         // D91: the human's decision time is not tool work time.
         pauseClock();
-        const d = await this.currentInput!
-          .askApproval(callId, c.name, reason)
-          .finally(resumeClock);
+        const d = await this.currentInput!.askApproval(
+          callId,
+          c.name,
+          reason,
+        ).finally(resumeClock);
         // 'accept_session' is a CLI-level convenience (D21); downstream the
         // authorization is identical to a one-shot accept.
         this.session.append({
@@ -696,21 +697,38 @@ export class AgentLoop {
       };
     };
 
-    // Parallel tools (chunked by maxParallelToolCalls), then serial ones in order.
-    for (
-      let i = 0;
-      i < parallelBatch.length;
-      i += this.cfg.maxParallelToolCalls
-    ) {
-      const chunk = parallelBatch.slice(i, i + this.cfg.maxParallelToolCalls);
-      const rs = await Promise.all(chunk.map(runOne));
-      // Preserve assistant source order.
-      for (const c of chunk) {
-        const r = rs.find((x) => (x.callId as string) === c.id);
-        if (r) out.push(r);
+    // Execute in the ASSISTANT'S SOURCE ORDER (ADR 0026).
+    //
+    // The previous split — every parallel tool first, then every serial tool —
+    // reordered the model's intent. For
+    //   [write_file(config.json) /*serial*/, read_file(config.json) /*parallel*/]
+    // the read ran BEFORE the write, so it saw stale or absent data. Order is
+    // causality here: keep the source sequence and only batch CONSECUTIVE
+    // parallel tools together.
+    const isParallel = (c: { name: string }) =>
+      registry.get(c.name)?.parallel !== false;
+
+    for (let i = 0; i < calls.length;) {
+      const head = calls[i]!;
+      if (!isParallel(head)) {
+        out.push(await runOne(head));
+        i++;
+        continue;
       }
+      // Gather a run of consecutive parallel calls.
+      let j = i;
+      while (j < calls.length && isParallel(calls[j]!)) j++;
+      const run = calls.slice(i, j);
+      for (let k = 0; k < run.length; k += this.cfg.maxParallelToolCalls) {
+        const chunk = run.slice(k, k + this.cfg.maxParallelToolCalls);
+        const rs = await Promise.all(chunk.map(runOne));
+        for (const c of chunk) {
+          const r = rs.find((x) => (x.callId as string) === c.id);
+          if (r) out.push(r);
+        }
+      }
+      i = j;
     }
-    for (const c of serialCalls) out.push(await runOne(c));
 
     // Restore assistant source order across the whole batch.
     const byId = new Map(out.map((r) => [r.callId as string, r]));

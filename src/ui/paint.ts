@@ -33,7 +33,6 @@ export type PaintState = {
 };
 
 export const INITIAL_PAINT_STATE: PaintState = { aboveRows: 0, flushed: 0 };
-
 export type DrawInput = {
   /** Transcript of the running turn: append-only, oldest first. */
   durable: string[];
@@ -91,7 +90,10 @@ export function drawRegion(inp: DrawInput): DrawResult {
 
   const inputSegs = segments(inp.prompt + inp.input, cols);
   const inputRows = inputSegs.length;
-  const clampedCursor = Math.max(0, Math.min(inp.inputCursor, inp.input.length));
+  const clampedCursor = Math.max(
+    0,
+    Math.min(inp.inputCursor, inp.input.length),
+  );
   const cursor = locate(
     inputSegs,
     width(inp.prompt) + width(inp.input.slice(0, clampedCursor)),
@@ -120,7 +122,11 @@ export function drawRegion(inp: DrawInput): DrawResult {
   const committed = inp.durable.slice(prev.flushed, prev.flushed + flushCount);
   const kept = inp.durable.slice(prev.flushed + flushCount);
 
-  const out: string[] = [];
+  // Synchronized Output (DECSET 2026): terminals that support it buffer the
+  // whole frame and present it atomically, so the erase-then-redraw pair can
+  // never be caught mid-flight as a white flash / torn lines. Terminals that
+  // don't know the sequence ignore it, so this is safe unconditionally.
+  const out: string[] = ["\x1b[?2026h"];
   if (prev.aboveRows > 0) out.push(`\x1b[${prev.aboveRows}A`);
   out.push("\r");
 
@@ -140,7 +146,12 @@ export function drawRegion(inp: DrawInput): DrawResult {
   // The input line stays open (no trailing newline) so the cursor can sit on
   // it; chrome that belongs below the composer is painted afterwards.
   for (let i = 0; i < inputSegs.length; i++) {
-    out.push((i === 0 ? "\x1b[2K" : "") + inputSegs[i]!);
+    // Never leave trailing whitespace on screen: it breaks drag-select copy in
+    // Windows Terminal. The prompt itself ends in a space, so an empty input
+    // would otherwise paint "  › " with a dangling space.
+    const seg =
+      i === inputSegs.length - 1 ? inputSegs[i]!.trimEnd() : inputSegs[i]!;
+    out.push((i === 0 ? "\x1b[2K" : "") + seg);
     if (i < inputSegs.length - 1) out.push("\n");
   }
   for (const line of inp.below) {
@@ -157,5 +168,7 @@ export function drawRegion(inp: DrawInput): DrawResult {
     aboveRows: rowsOf(region, cols) + cursor.row,
     flushed: prev.flushed + flushCount,
   };
+  // Close the synchronized-output block.
+  out.push("\x1b[?2026l");
   return { text: out.join(""), next };
 }

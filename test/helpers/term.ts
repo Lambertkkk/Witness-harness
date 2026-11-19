@@ -57,6 +57,12 @@ export class Term {
     let i = start + 1;
     if (text[i] !== "[") return i; // unknown short escape: drop the ESC
     i += 1;
+    // Private-mode introducer (`\x1b[?2026h` = Synchronized Output BSU/ESU).
+    let privateMode = false;
+    if (text[i] === "?") {
+      privateMode = true;
+      i += 1;
+    }
     const p0 = i;
     while (i < text.length && /[0-9;]/.test(text[i]!)) i += 1;
     const params = text.slice(p0, i);
@@ -64,6 +70,9 @@ export class Term {
     i += 1;
     const arg = Number.parseInt(params.split(";")[0] ?? "", 10);
     const count = arg >= 1 ? arg : 1;
+    // DECSET/DECRST 2026 only asks the terminal to present the frame
+    // atomically; it moves nothing, so the emulator just consumes it.
+    if (privateMode) return i;
     switch (final) {
       case "A":
         this.cursor.row = Math.max(0, this.cursor.row - count);
@@ -78,7 +87,8 @@ export class Term {
           for (let c = 0; c < this.cols; c++) row[c] = " ";
           this.touched[this.cursor.row] = 0;
         } else if (mode === 1) {
-          for (let c = 0; c <= this.cursor.col && c < this.cols; c++) row[c] = " ";
+          for (let c = 0; c <= this.cursor.col && c < this.cols; c++)
+            row[c] = " ";
         } else {
           for (let c = this.cursor.col; c < this.cols; c++) row[c] = " ";
           this.touched[this.cursor.row] = Math.min(

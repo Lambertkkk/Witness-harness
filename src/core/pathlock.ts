@@ -17,6 +17,8 @@ type LockReq = {
   path: string; // normalized absolute path
   isDir: boolean;
   resolve: () => void;
+  /** Set when the waiter was abandoned (aborted) before the lock was granted. */
+  cancelled?: boolean;
 };
 
 /** Normalize for lock identity: strip trailing separators and, on Windows
@@ -60,6 +62,10 @@ function makeLock() {
   }
 
   function grant(): void {
+    // Drop abandoned waiters before handing out anything: an aborted request
+    // that is still queued would otherwise be granted later and hold a lock
+    // nobody is waiting for, stalling every subsequent write to that path.
+    queue = queue.filter((r) => !r.cancelled);
     for (const req of [...queue]) {
       if (canGrant(req)) {
         queue = queue.filter((r) => r !== req);
@@ -69,11 +75,23 @@ function makeLock() {
     }
   }
 
-  function acquire(req: LockReq): Promise<void> {
+  function acquire(req: LockReq, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve) => {
       req.resolve = resolve;
       queue.push(req);
       grant();
+      // A queued waiter that is aborted (tool timeout / Ctrl+C) must leave the
+      // queue, or `grant()` would later wake a request whose caller is gone.
+      if (signal) {
+        const onAbort = () => {
+          if (active.includes(req)) return; // already granted; caller cleans up
+          req.cancelled = true;
+          queue = queue.filter((r) => r !== req);
+          resolve();
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
   }
 
@@ -82,9 +100,12 @@ function makeLock() {
     isDir: boolean,
     type: "read" | "write",
     fn: () => T | Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const req: LockReq = { type, path: norm(path), isDir, resolve: () => {} };
-    await acquire(req);
+    await acquire(req, signal);
+    // Aborted while waiting: run nothing, take no lock.
+    if (req.cancelled) throw new Error("aborted while waiting for file lock");
     try {
       return await fn();
     } finally {
@@ -109,8 +130,9 @@ export function withFileLock<T>(
   isDir: boolean,
   type: "read" | "write",
   fn: () => T | Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return fileLock.withLock(path, isDir, type, fn);
+  return fileLock.withLock(path, isDir, type, fn, signal);
 }
 
 /** Is a field path pointing at a writer target overlapping a read scope? (unused helper, kept for tests) */
