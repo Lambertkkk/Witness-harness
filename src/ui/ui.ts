@@ -346,6 +346,8 @@ export function renderConfirm(c: NonNullable<ViewState["confirm"]>): string[] {
     })
     .join("   ");
 
+  // No extra "press the key" caption: `[y]`/`[n]`/`[a]` already say it, and the
+  // footer documents Enter. The layout carries the instruction.
   return [
     rail + T.warning(bold("confirm")) + "  " + T.secondary(c.summary),
     rail + T.warning("allow execution?") + "   " + rendered,

@@ -309,7 +309,8 @@ class Renderer {
     const live = this.liveLines();
     const base = tuiBuf.stable;
     const off = Math.min(this.tailOffset, live.length);
-    for (let i = off; i < live.length; i++) tuiBuf.lines[base + (i - off)] = live[i]!;
+    for (let i = off; i < live.length; i++)
+      tuiBuf.lines[base + (i - off)] = live[i]!;
     tuiBuf.lines.length = Math.max(
       tuiBuf.pstate.flushed,
       base + (live.length - off),
@@ -637,20 +638,24 @@ async function askInteractive(
   const tty = state.ttyMode;
   renderer?.beginConfirm(reason);
 
-  // Piped stdin (tests / headless) emits no keypress events: keep the legacy
-  // `[y允许 ...]` text so it stays readable and greppable there.
-  output.write(
-    tty
-      ? pc.dim("  y 允许 · n 拒绝 · a 本会话允许 · ←/→ 或 Tab 选择 · Enter 确认\n")
-      : pc.bold(pc.yellow(`  ? ${reason} `)) +
-          pc.dim("[") +
-          pc.green("y") +
-          pc.dim("允许 / ") +
-          pc.cyan("a") +
-          pc.dim("本会话允许 / ") +
-          pc.red("n") +
-          pc.dim("拒绝] "),
-  );
+  // TTY: the painter already draws `confirm …` + `allow execution? ›[y] yes
+  // [n] no [a] always` (renderConfirm). Printing a second hint line here both
+  // duplicated the instructions and injected a raw write into the middle of
+  // the painted region, desyncing the cursor geometry.
+  // Piped stdin (tests / headless) emits no keypress events, so it keeps the
+  // legacy `[y允许 ...]` text to stay readable and greppable there.
+  if (!tty) {
+    output.write(
+      pc.bold(pc.yellow(`  ? ${reason} `)) +
+        pc.dim("[") +
+        pc.green("y") +
+        pc.dim("允许 / ") +
+        pc.cyan("a") +
+        pc.dim("本会话允许 / ") +
+        pc.red("n") +
+        pc.dim("拒绝] "),
+    );
+  }
 
   let detachKeys: (() => void) | undefined;
   const answer = await new Promise<string>((resolve) => {
@@ -950,15 +955,17 @@ function printModelList(
   for (const m of rows) {
     if (m.provider !== last) {
       last = m.provider;
-      output.write(pc.dim(`  ── ${PROVIDERS[m.provider].label} · ${PROVIDERS[m.provider].keyEnv}\n`));
+      output.write(
+        pc.dim(
+          `  ── ${PROVIDERS[m.provider].label} · ${PROVIDERS[m.provider].keyEnv}\n`,
+        ),
+      );
     }
     const cur =
       cfg.provider === m.provider && cfg.model === m.id
         ? pc.green(" ← 当前")
         : "";
-    output.write(
-      `    ${pc.cyan(m.id.padEnd(22))} ${pc.dim(m.label)}${cur}\n`,
-    );
+    output.write(`    ${pc.cyan(m.id.padEnd(22))} ${pc.dim(m.label)}${cur}\n`);
   }
   output.write(
     pc.dim(
@@ -1086,8 +1093,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       ...rest: unknown[]
     ) => {
       const cb = rest.find((r) => typeof r === "function") as
-        | (() => void)
-        | undefined;
+        (() => void) | undefined;
       partial += String(chunk);
       const parts = partial.split("\n");
       partial = parts.pop() ?? "";
@@ -1489,7 +1495,9 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
           pc.dim(`  思考链超过 ${n} 行自动折叠（Ctrl+R 展开全文）\n`),
         );
       } else {
-        output.write(pc.yellow("  用法：/fold [n|off]（n 为 0..200 的整数）\n"));
+        output.write(
+          pc.yellow("  用法：/fold [n|off]（n 为 0..200 的整数）\n"),
+        );
       }
       rl.prompt();
       return;
@@ -1499,9 +1507,16 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (text === "/models") {
       output.write(pc.dim("  · 正在查询可用模型…\n"));
       const ids = await fetchModels(cfg.baseURL, cfg.apiKey);
-      state.discoveredModels = ids.map((id) => ({ id, provider: cfg.provider }));
+      state.discoveredModels = ids.map((id) => ({
+        id,
+        provider: cfg.provider,
+      }));
       if (!ids.length)
-        output.write(pc.yellow("  ! 服务端未返回模型列表（离线 / 不支持 / 鉴权失败）；仍可用 /model <id> 手动指定\n"));
+        output.write(
+          pc.yellow(
+            "  ! 服务端未返回模型列表（离线 / 不支持 / 鉴权失败）；仍可用 /model <id> 手动指定\n",
+          ),
+        );
       else printModelList(cfg, state.discoveredModels);
       rl.prompt();
       return;
@@ -1617,10 +1632,7 @@ program
   .option("-s, --sessions", "列出历史会话")
   .option("--mode <mode>", "权限模式")
   .option("--provider <name>", "模型供应商：longcat（默认）| deepseek")
-  .option(
-    "--model <id>",
-    "指定模型 ID（同一 key 下全系列可选；ADR 0022）",
-  )
+  .option("--model <id>", "指定模型 ID（同一 key 下全系列可选；ADR 0022）")
   .option("--cwd <path>", "本次工作目录（覆盖默认 workplace）")
   .option("--no-thinking", "关闭 thinking 模式")
   .option("--effort <level>", "reasoning effort：low | high | max")
