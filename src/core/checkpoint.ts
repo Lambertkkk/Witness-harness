@@ -18,7 +18,8 @@
  *  - node_modules / .harness / .git / common build dirs are excluded.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import type { Event, Seq, TurnId } from "./types.js";
 import type { Session } from "./session.js";
@@ -45,25 +46,37 @@ function isExcluded(rel: string): boolean {
   return parts.some((p) => EXCLUDES.includes(p));
 }
 
-/** Collect all snapshot-able files under root as relative POSIX paths. */
-export function listWorkspaceFiles(root: string): string[] {
+/**
+ * Collect all snapshot-able files under root as relative POSIX paths.
+ *
+ * ADR 0029: asynchronous, and capped. The synchronous `readdirSync` recursion
+ * blocked the event loop for a whole second on large monorepos, and this runs at
+ * every turn/start — so the TUI stuttered on every single turn. `readdir` yields
+ * between directories, and MAX_SNAPSHOT_FILES stops a runaway tree (node_modules
+ * that slipped past EXCLUDES, generated output) from stalling the snapshot.
+ */
+export const MAX_SNAPSHOT_FILES = 20_000;
+
+export async function listWorkspaceFiles(root: string): Promise<string[]> {
   const out: string[] = [];
-  const walk = (dir: string): void => {
+  const walk = async (dir: string): Promise<void> => {
+    if (out.length >= MAX_SNAPSHOT_FILES) return;
     let entries;
     try {
-      entries = readdirSync(dir, { withFileTypes: true });
+      entries = await readdir(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
+      if (out.length >= MAX_SNAPSHOT_FILES) return;
       const full = join(dir, e.name);
       const rel = relative(root, full);
       if (isExcluded(rel)) continue;
-      if (e.isDirectory()) walk(full);
+      if (e.isDirectory()) await walk(full);
       else if (e.isFile()) out.push(rel.split(sep).join("/"));
     }
   };
-  walk(root);
+  await walk(root);
   return out;
 }
 
@@ -138,10 +151,12 @@ export class ShadowRepo {
   /**
    * Snapshot the CURRENT workspace. Returns a commit hash, or null on failure.
    * Called at each turn/start; the hash is stored in the event log.
+   *
+   * ADR 0029: async because the file scan now yields to the event loop.
    */
-  snapshot(label: string): string | null {
+  async snapshot(label: string): Promise<string | null> {
     if (!this.ensure()) return null;
-    const files = listWorkspaceFiles(this.workspaceRoot);
+    const files = await listWorkspaceFiles(this.workspaceRoot);
 
     // Reset the index, then stage exactly the files we allow. Using --pathspec-
     // from-file avoids command-length limits on large workspaces.
@@ -195,8 +210,8 @@ export class ShadowRepo {
   }
 
   /** Human-readable file count for the checkpoint banner. */
-  fileCount(): number {
-    return listWorkspaceFiles(this.workspaceRoot).length;
+  async fileCount(): Promise<number> {
+    return (await listWorkspaceFiles(this.workspaceRoot)).length;
   }
 }
 
@@ -231,7 +246,10 @@ export type UndoResult =
  * Repeated calls walk further back, because deriveMessages' active rollback
  * cutoff also limits which checkpoints are considered "still visible".
  */
-export function undoLastTurn(session: Session, repo: ShadowRepo): UndoResult {
+export async function undoLastTurn(
+  session: Session,
+  repo: ShadowRepo,
+): Promise<UndoResult> {
   if (!repo.isAvailable) return { ok: false, reason: "git-unavailable" };
 
   const events = session.all as readonly Event[];
@@ -272,6 +290,6 @@ export function undoLastTurn(session: Session, repo: ShadowRepo): UndoResult {
     toTurnId: target.turnId,
     commit,
     atSeq,
-    files: repo.fileCount(),
+    files: await repo.fileCount(),
   };
 }

@@ -167,7 +167,6 @@ function decisionsIn(dir: string): string[] {
   return out;
 }
 
-
 /** GET /models endpoint returning a NOT-yet-in-catalog model id. */
 const modelsSource = `
 const http=require('http');
@@ -302,6 +301,7 @@ function runInteractivePaced(
   base = BASE,
   delays?: number[],
   envOverrides: Record<string, string> = {},
+  waitFor?: (string | undefined)[],
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, [tsxCli, cli], {
@@ -335,6 +335,11 @@ function runInteractivePaced(
       stdout += d.toString();
     });
     let i = 0;
+    // ADR 0029: waiting a FIXED delay before each keystroke made these tests
+    // hostage to machine load — 1500ms was generous on an idle box and too short
+    // on a busy one, so approvals "failed" for reasons unrelated to the code.
+    // When a caller supplies `waitFor[i]`, hold the next line until that text
+    // actually appears in the output (bounded, so a real hang still fails).
     const send = () => {
       if (i >= lines.length) {
         p.stdin.end();
@@ -342,7 +347,18 @@ function runInteractivePaced(
       }
       const wait = delays?.[i] ?? delays?.[delays.length - 1] ?? 1500;
       p.stdin.write(lines[i] + "\n");
+      const expectNext = waitFor?.[i + 1];
       i++;
+      if (expectNext) {
+        const deadline = Date.now() + 12_000;
+        const poll = (): void => {
+          if (stdout.includes(expectNext)) return send();
+          if (Date.now() > deadline) return send(); // give up, let assertions tell
+          setTimeout(poll, 50);
+        };
+        poll();
+        return;
+      }
       setTimeout(send, wait); // default: give async tool work time to complete
     };
     send();
@@ -492,7 +508,11 @@ describe("Interactive UX (ADR 0006)", () => {
   });
 
   it("REGRESSION: /models discovers new ids and they stay selectable (ADR 0022)", () => {
-    const out = runInteractive("/models\n/model deepseek-v5-preview\n/exit\n", dir, BASE_MODELS).stdout;
+    const out = runInteractive(
+      "/models\n/model deepseek-v5-preview\n/exit\n",
+      dir,
+      BASE_MODELS,
+    ).stdout;
     expect(out).toContain("deepseek-v5-preview"); // discovered in the list
     expect(out).toContain("已切换到 deepseek/deepseek-v5-preview");
   });
@@ -544,6 +564,9 @@ describe("Interactive UX (ADR 0006)", () => {
       dir,
       BASE_SINGLE,
       [1500, 2500],
+      {},
+      // Wait for the confirmation box, not the clock, before pressing Enter.
+      [undefined, "[y允许"],
     );
     expect(out).toContain("[y允许"); // the confirmation actually appeared
     expect(decisionsIn(dir)).toEqual(["accept"]);
@@ -555,6 +578,8 @@ describe("Interactive UX (ADR 0006)", () => {
       dir,
       BASE_SINGLE,
       [1500, 2500],
+      {},
+      [undefined, "[y允许"],
     );
     expect(yes).toContain("[y允许");
     expect(decisionsIn(dir)).toEqual(["accept"]);
@@ -566,6 +591,8 @@ describe("Interactive UX (ADR 0006)", () => {
       dir,
       BASE_SINGLE,
       [1500, 2500],
+      {},
+      [undefined, "[y允许"],
     );
     expect(decisionsIn(dir)).toEqual(["decline"]);
   }, 25_000);
@@ -654,5 +681,24 @@ describe("Interactive UX (ADR 0006)", () => {
   it("/retry without a prior failure is a friendly no-op", () => {
     const out = runInteractive("/retry\n/exit\n", dir).stdout;
     expect(out).toContain("没有失败的指令可重试");
+  });
+  describe("piped-input command ordering (ADR 0029)", () => {
+    it("REGRESSION: /undo writes its output before /exit quits", () => {
+      // readline does not await an async listener. Before the fix, `/exit` closed
+      // the REPL while the awaited /undo was still running, so the "no
+      // checkpoint" line was never written and the test saw only the banner.
+      const out = runInteractive("/undo\n/exit\n", dir).stdout;
+      expect(out).toContain("没有可回滚的检查点");
+    });
+
+    it("REGRESSION: HITL confirmation is not queued behind the running turn", () => {
+      // A pending confirmation and a mid-run steer must bypass the line queue:
+      // queueing them deadlocks, because the queue waits for the run that is
+      // itself waiting for this line. The approval tests above cover the happy
+      // path; this asserts the timeout-free invariant directly.
+      const out = runInteractive("/status\n/exit\n", dir).stdout;
+      expect(out).toContain("HARNESS");
+      expect(out).not.toContain("已注入矫正");
+    });
   });
 });

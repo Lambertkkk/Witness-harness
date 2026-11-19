@@ -7,6 +7,7 @@ import type {
   ToolResult,
 } from "../core/types.js";
 import { finalizeResult } from "./helpers.js";
+import { detectWsl, runInWsl } from "./wsl.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
 
 const bashSchema = z.object({
@@ -209,6 +210,36 @@ export function buildBashTool(
       // cmd.exe is faster than PowerShell for simple commands
       const shell = isWin ? "cmd.exe" : (process.env.SHELL ?? "/bin/bash");
 
+      // ADR 0029: opt-in WSL2 execution. The regex classifier cannot stop
+      // `node -e "require('fs').rmSync(...)"`; a real Linux boundary can. Falls
+      // back to the host when WSL is missing rather than refusing to work.
+      if (process.env.HARNESS_SANDBOX === "wsl2") {
+        const info = detectWsl();
+        if (info.available) {
+          ctx.onUpdate?.(`在 WSL2（${info.distro}）中执行…`);
+          return runInWsl(a.command, {
+            cwd,
+            distro: info.distro,
+            timeoutMs: timeout,
+          }).then((r) => {
+            const out = redactSecrets(
+              [
+                `$ ${a.command}`,
+                r.stdout && `\n--- stdout ---\n${r.stdout}`,
+                r.stderr && `\n--- stderr ---\n${r.stderr}`,
+                `\n[exit code: ${r.code ?? "null"}]`,
+              ]
+                .filter(Boolean)
+                .join(""),
+            );
+            return finalizeResult(out, cfg, (r.code ?? 1) !== 0, "bash");
+          });
+        }
+        ctx.onUpdate?.(
+          `WSL2 不可用（${info.reason ?? "未知原因"}），回退到宿主机执行`,
+        );
+      }
+
       return new Promise((resolve) => {
         // cmd.exe doesn't support `;` as command separator — rewrite top-level
         // `;` to `&&` (quote-aware: strings like "a; b" are left intact).
@@ -248,21 +279,30 @@ export function buildBashTool(
         // Windows emits GBK (CP936) bytes, so `d.toString("utf8")` turned
         // 中文 into mojibake. Buffer everything and decide at the end: valid
         // UTF-8 wins, otherwise fall back to GBK.
+        //
+        // ADR 0029: do NOT re-concat + re-decode on every chunk. Doing that was
+        // O(N^2): a 10MB output in ~1200 chunks spent 5.1s (measured), pegging
+        // the event loop, versus 7.6ms when decoded once. Only the trailing
+        // slice shown by onUpdate needs decoding while running.
         const outChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
         const decode = (buf: Buffer): string =>
           isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
+        /** Bytes accumulated so far, cheaply, for the progress preview only. */
+        let outBytes = 0;
 
         child.stdout?.on("data", (d: Buffer) => {
           outChunks.push(d);
-          stdout = decode(Buffer.concat(outChunks));
+          outBytes += d.length;
           // Stream partial output for long-running commands (redacted too).
-          if (stdout.length > 5000)
-            ctx.onUpdate?.(redactSecrets(stdout.slice(-500)));
+          // Decode only the tail window, never the whole buffer.
+          if (outBytes > 5000) {
+            const tail = Buffer.concat(outChunks).subarray(-2000);
+            ctx.onUpdate?.(redactSecrets(decode(tail).slice(-500)));
+          }
         });
         child.stderr?.on("data", (d: Buffer) => {
           errChunks.push(d);
-          stderr = decode(Buffer.concat(errChunks));
         });
 
         const timer = setTimeout(() => {
@@ -285,6 +325,9 @@ export function buildBashTool(
 
         child.on("close", (code, signal) => {
           clearTimeout(timer);
+          // ADR 0029: the single decode point for the whole output.
+          stdout = decode(Buffer.concat(outChunks));
+          stderr = decode(Buffer.concat(errChunks));
           const out = redactSecrets(
             [
               `$ ${a.command}`,

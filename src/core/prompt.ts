@@ -155,12 +155,25 @@ export function buildSystemPrompt(
     ? `\n\n## 项目约定（压缩后会重新注入，请始终遵守）\n${instructions}`
     : "";
 
+  // ADR 0029: a compact TS/JS symbol map. Without any structural view the model
+  // greps blindly and often twice; this is the cheap stand-in for Aider's repo
+  // map. Pre-computed at startup (a workspace scan cannot run inside a sync
+  // prompt build), and omitted entirely when the workspace has no TS/JS.
+  const symbolSection = cfg.symbolMap
+    ? [
+        "## 代码结构索引",
+        "工作区导出的顶层符号（路径: 符号）。需要定位时先用它缩小范围，再 grep 具体实现。",
+        cfg.symbolMap,
+      ].join("\n")
+    : "";
+
   const sections: PromptSection[] = [
     { order: -1000, name: "identity", text: identity },
     { order: 0, name: "tools", text: toolRule },
     { order: 100, name: "style", text: style },
     { order: 200, name: "rules", text: rules },
     { order: 300, name: "instructions", text: instructionSection },
+    { order: 400, name: "symbols", text: symbolSection },
     // Runtime-variable content last, so the stable prefix is cacheable.
     { order: 10200, name: "environment", text: env },
   ];

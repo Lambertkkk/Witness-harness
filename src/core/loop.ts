@@ -218,7 +218,7 @@ export class AgentLoop {
         // Snapshot the workspace BEFORE the turn runs. This is the restore
         // point /undo uses to keep disk state in sync with the conversation.
         const workspaceCommit =
-          this.shadow.snapshot(`turn ${turnId}`) ?? undefined;
+          (await this.shadow.snapshot(`turn ${turnId}`)) ?? undefined;
         this.session.append({
           type: "turn/start",
           turnId,
@@ -364,8 +364,6 @@ export class AgentLoop {
 
     /** How many times a text-only turn has been nudged to continue this run. */
     let nudges = 0;
-    /** Set once any tool has executed in THIS run (nudging only makes sense then). */
-    let usedToolsThisRun = false;
 
     try {
       while (step++ < MAX_STEPS) {
@@ -500,13 +498,16 @@ export class AgentLoop {
         // a next step with no tool call attached. A normal final answer ("done,
         // tests pass") must NOT be nudged, or we would burn extra requests on
         // every completed turn.
+        //
+        // ADR 0029: `looksUnfinished()` alone is the gate. Requiring
+        // usedToolsThisRun as well left the worst case uncovered — on turn ONE
+        // a model that answers a complex request with "好的，接下来我将创建 3 个
+        // 模块…" and no tool call was still cut off immediately, because no tool
+        // had run yet. The heuristic already ignores greetings and final
+        // answers, so the extra condition only lost coverage.
         if (!toolCalls.length) {
           if (signal.aborted) return "aborted";
-          if (
-            usedToolsThisRun &&
-            nudges < MAX_TEXT_NUDGES &&
-            looksUnfinished(content)
-          ) {
+          if (nudges < MAX_TEXT_NUDGES && looksUnfinished(content)) {
             nudges++;
             this.session.append({
               type: "item/user",
@@ -534,7 +535,6 @@ export class AgentLoop {
         }
 
         markPhase("tool");
-        usedToolsThisRun = true;
         const batch = await this.executeBatch(toolCalls, turnId, signal);
         for (const r of batch) {
           this.session.append({

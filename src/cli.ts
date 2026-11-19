@@ -43,6 +43,7 @@ import {
   globalInstructionsFile,
 } from "./core/prompt.js";
 import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
+import { buildSymbolMap } from "./core/symbols.js";
 import { uploadFile, fileBlock, detectAttachment } from "./core/files.js";
 import type { ContentBlock } from "./core/types.js";
 import { ViewState } from "./ui/state.js";
@@ -1200,7 +1201,30 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
   let multilineBuf = "";
 
-  rl.on("line", async (line) => {
+  // ADR 0029: readline does NOT await an async listener, so lines are handled
+  // concurrently. With piped input (`printf '/undo\n/exit\n' | witness`) that
+  // meant `/exit` closed the REPL before an awaited command had written its
+  // output — /undo silently printed nothing. Queue each line behind the last.
+  let lineQueue: Promise<void> = Promise.resolve();
+
+  rl.on("line", (line) => {
+    // INTERRUPT-class input must bypass the queue: a pending HITL confirmation
+    // and a mid-run steering message are both consumed WHILE runOnce is still
+    // executing. Queueing them would deadlock — the queue is waiting on the very
+    // run that is waiting for this line.
+    if (process.env.DBG_LINE)
+      process.stderr.write(
+        `[line] q=${JSON.stringify(line)} pc=${!!state.pendingConfirm} run=${!!state.running}` +
+          "\n",
+      );
+    if (state.pendingConfirm || state.running) {
+      void handleLine(line).catch(() => {});
+      return;
+    }
+    lineQueue = lineQueue.then(() => handleLine(line)).catch(() => {});
+  });
+
+  async function handleLine(line: string): Promise<void> {
     // A pending HITL confirmation owns stdin: hand the whole line to it
     // instead of treating the answer as a new prompt / steering message.
     const pending = state.pendingConfirm;
@@ -1419,7 +1443,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         return;
       }
       const repo = new ShadowRepo(cfg.workspaceRoot);
-      const r = undoLastTurn(session, repo);
+      const r = await undoLastTurn(session, repo);
       if (!r.ok) {
         const msg =
           r.reason === "no-checkpoint"
@@ -1673,13 +1697,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       state.running = null;
       rl.prompt();
     }
-  });
+  }
 
   rl.on("close", () => {
     process.removeListener("SIGINT", onSigint);
     input.removeListener("keypress", onKeypress);
-    output.write("\n");
-    process.exit(0);
+    // ADR 0029: let any in-flight line finish writing before exiting, otherwise
+    // an awaited command's output is lost when the script also contains /exit.
+    void lineQueue.then(() => {
+      output.write("\n");
+      process.exit(0);
+    });
   });
 }
 
@@ -1746,6 +1774,18 @@ program
             Number.isInteger(n) && n >= 0 && n <= 200 ? n : 6;
         }
         const cfg = loadConfig(overrides);
+
+        // ADR 0029: build the symbol map once, before any prompt is assembled.
+        // It costs one workspace scan at startup and saves the model from blind
+        // grep rounds on every turn afterwards. HARNESS_SYMBOL_MAP=0 disables.
+        if (process.env.HARNESS_SYMBOL_MAP !== "0") {
+          try {
+            const map = await buildSymbolMap(cfg.workspaceRoot);
+            if (map) cfg.symbolMap = map;
+          } catch {
+            /* best effort: never block startup on an index */
+          }
+        }
 
         if (opts.sessions) {
           for (const s of Session.list(cfg))

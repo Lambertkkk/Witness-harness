@@ -205,7 +205,12 @@ export type StreamEvent =
   /** No chunk arrived for a while: a soft "still working" heartbeat. */
   | { type: "waiting"; waitedMs: number; phase: "stream" | "tool" }
   /** Real token usage from the API (ADR 0023): prompt_tokens = context size. */
-  | { type: "usage"; inputTokens: number; outputTokens: number; cachedTokens: number }
+  | {
+      type: "usage";
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+    }
   /** An error classified with actionable advice. */
   | { type: "failure"; kind: string; message: string; advice: string }
   /** Server-side web tool step (ADR 0016). Display only — already executed. */
@@ -344,6 +349,12 @@ export type Config = {
    * 0 disables line-based folding. Only affects the TUI, never the event log.
    */
   thinkingMaxLines: number;
+  /**
+   * Pre-computed TS/JS symbol map injected into the system prompt (ADR 0029).
+   * Built once at startup because it requires an async workspace scan, while
+   * prompt assembly is synchronous. Empty/absent disables the section.
+   */
+  symbolMap?: string;
 };
 
 export type ApprovalDecision =

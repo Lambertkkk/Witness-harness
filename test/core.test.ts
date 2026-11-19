@@ -906,7 +906,9 @@ describe("Default working directory (ADR 0010 follow-up)", () => {
       expect(read()).toBe(200); // clamped
     });
     withEnv("HARNESS_THINKING_MAX_LINES", "12", () => {
-      expect(loadConfig({ cwd: dir, thinkingMaxLines: 3 }).thinkingMaxLines).toBe(3);
+      expect(
+        loadConfig({ cwd: dir, thinkingMaxLines: 3 }).thinkingMaxLines,
+      ).toBe(3);
     });
   });
 
@@ -1242,17 +1244,17 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("restores file content AND deletes files added after the checkpoint", () => {
+  it("restores file content AND deletes files added after the checkpoint", async () => {
     writeFileSync(join(dir, "a.txt"), "v1");
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     writeFileSync(join(dir, "node_modules", "junk.js"), "junk");
     const repo = new ShadowRepo(dir);
-    const c1 = repo.snapshot("t1");
+    const c1 = await repo.snapshot("t1");
     expect(c1).toBeTruthy();
 
     writeFileSync(join(dir, "a.txt"), "v2");
     writeFileSync(join(dir, "added.txt"), "new");
-    repo.snapshot("t2");
+    await repo.snapshot("t2");
 
     expect(repo.restore(c1!)).toBe(true);
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("v1");
@@ -1263,14 +1265,14 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
     expect(existsSync(join(dir, ".git"))).toBe(false);
   });
 
-  it("REGRESSION: conversation and disk roll back together (no desync)", () => {
+  it("REGRESSION: conversation and disk roll back together (no desync)", async () => {
     writeFileSync(join(dir, "code.ts"), "original");
     const repo = new ShadowRepo(dir);
     const s = Session.create(cfg);
 
     // Turn 1: user + assistant + a file change.
     const t1 = s.newTurnId();
-    const c1 = repo.snapshot("turn 1")!;
+    const c1 = (await repo.snapshot("turn 1"))!;
     s.append({
       type: "turn/start",
       turnId: t1,
@@ -1293,7 +1295,7 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
 
     // Turn 2 also gets a checkpoint.
     const t2 = s.newTurnId();
-    const c2 = repo.snapshot("turn 2")!;
+    const c2 = (await repo.snapshot("turn 2"))!;
     s.append({
       type: "turn/start",
       turnId: t2,
@@ -1312,7 +1314,7 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
     const before = s.deriveMessages().length;
     expect(before).toBeGreaterThanOrEqual(4);
 
-    const r = undoLastTurn(s, repo);
+    const r = await undoLastTurn(s, repo);
     expect(r.ok).toBe(true);
     // Disk restored to before turn 2 (i.e. "changed-by-agent", not original).
     expect(readFileSync(join(dir, "code.ts"), "utf8")).toBe("changed-by-agent");
@@ -1328,13 +1330,13 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
     expect(s.all.some((e) => e.type === "thread/rollback")).toBe(true);
   });
 
-  it("repeated /undo walks further back", () => {
+  it("repeated /undo walks further back", async () => {
     writeFileSync(join(dir, "f.txt"), "0");
     const repo = new ShadowRepo(dir);
     const s = Session.create(cfg);
     for (let i = 1; i <= 3; i++) {
       const t = s.newTurnId();
-      const c = repo.snapshot(`turn ${i}`)!;
+      const c = (await repo.snapshot(`turn ${i}`))!;
       s.append({
         type: "turn/start",
         turnId: t,
@@ -1347,14 +1349,14 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
       > as Event);
       writeFileSync(join(dir, "f.txt"), String(i));
     }
-    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect((await undoLastTurn(s, repo)).ok).toBe(true);
     expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("2");
-    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect((await undoLastTurn(s, repo)).ok).toBe(true);
     expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("1");
     // Third undo walks back to the very first checkpoint (state "0").
-    expect(undoLastTurn(s, repo).ok).toBe(true);
+    expect((await undoLastTurn(s, repo)).ok).toBe(true);
     expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("0");
     // No checkpoint left before that one -> fail closed.
-    expect(undoLastTurn(s, repo).ok).toBe(false);
+    expect((await undoLastTurn(s, repo)).ok).toBe(false);
   });
 });

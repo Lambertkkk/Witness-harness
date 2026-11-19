@@ -46,3 +46,21 @@ describe("looksUnfinished (ADR 0027)", () => {
     expect(looksUnfinished("The next section describes the API.")).toBe(false);
   });
 });
+
+describe("first-turn coverage (ADR 0029)", () => {
+  it("REGRESSION: a planning-only FIRST turn is also detected as unfinished", () => {
+    // ADR 0027 gated nudging on `usedToolsThisRun`, so on turn ONE — before any
+    // tool had run — a complex request answered with a plan and no tool call was
+    // cut off immediately. The gate is now looksUnfinished() alone.
+    const plan =
+      "好的，这个需求需要分三步。接下来我将创建 3 个模块，" +
+      "首先我来读取一下现有的配置。";
+    expect(looksUnfinished(plan)).toBe(true);
+  });
+
+  it("still ignores a plain greeting on the first turn", () => {
+    for (const g of ["你好", "在吗", "hello", "有什么可以帮你的？"]) {
+      expect(looksUnfinished(g), g).toBe(false);
+    }
+  });
+});

@@ -143,6 +143,140 @@ function walk(
   return out;
 }
 
+/**
+ * Locate `needle` in `haystack` for edit_file (ADR 0029).
+ *
+ * A model's `old_string` routinely differs from the file by invisible detail —
+ * a trailing space, CRLF vs LF, or a shifted indent. Failing outright costs a
+ * whole re-read round trip, so degrade through three normalisations. Every
+ * level must match EXACTLY ONCE; ambiguity is reported, never guessed, because
+ * silently editing the wrong occurrence is far worse than asking again.
+ *
+ * Returns the index/length to splice in the ORIGINAL text, so the untouched
+ * surrounding bytes (and the file's real line endings) survive verbatim.
+ */
+export function locateForEdit(
+  haystack: string,
+  needle: string,
+): { count: number; index: number; length: number; mode: string } {
+  const exact = countOccurrences(haystack, needle);
+  if (exact.count === 1) return { ...exact, mode: "exact" };
+  if (exact.count > 1) return { ...exact, mode: "exact" };
+
+  // Level 1: ignore trailing spaces/tabs on each line. Deliberately NOT \r, so
+  // CRLF differences remain a separate level (trimEnd would swallow them).
+  const l1 = normalizeLines(haystack, (l) => l.replace(/[ \t]+$/, ""));
+  const n1 = normalizeLines(needle, (l) => l.replace(/[ \t]+$/, ""));
+  const r1 = matchNormalized(haystack, l1, n1);
+  if (r1) return { ...r1, mode: "行尾空白" };
+
+  // Level 2: also ignore CRLF vs LF.
+  const l2 = normalizeLines(haystack, (l) =>
+    l.replace(/[ \t]+$/, "").replace(/\r$/, ""),
+  );
+  const n2 = normalizeLines(needle, (l) =>
+    l.replace(/[ \t]+$/, "").replace(/\r$/, ""),
+  );
+  const r2 = matchNormalized(haystack, l2, n2);
+  if (r2) return { ...r2, mode: "换行符" };
+
+  // Level 3: also ignore leading indentation.
+  const l3 = normalizeLines(haystack, (l) => l.trim());
+  const n3 = normalizeLines(needle, (l) => l.trim());
+  const r3 = matchNormalized(haystack, l3, n3);
+  if (r3) return { ...r3, mode: "缩进" };
+
+  return { count: 0, index: 0, length: 0, mode: "none" };
+}
+
+/** Non-overlapping occurrence count, plus the first index. */
+function countOccurrences(
+  haystack: string,
+  needle: string,
+): { count: number; index: number; length: number } {
+  if (!needle) return { count: 0, index: 0, length: 0 };
+  let count = 0;
+  let first = -1;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+    if (first < 0) first = idx;
+    count++;
+    idx += needle.length;
+  }
+  return { count, index: first, length: needle.length };
+}
+
+/**
+ * Normalise per line while keeping a map from each normalised line back to its
+ * original character span, so a match can be spliced into the real text.
+ *
+ * `contentEnd` excludes a trailing \r, so a span that ends on the last line
+ * does not swallow the file's line terminator.
+ */
+function normalizeLines(
+  text: string,
+  fn: (line: string) => string,
+): {
+  text: string;
+  spans: { start: number; end: number; contentEnd: number }[];
+} {
+  const lines: string[] = [];
+  const spans: { start: number; end: number; contentEnd: number }[] = [];
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length || text[i] === "\n") {
+      const raw = text.slice(start, i);
+      lines.push(fn(raw));
+      const contentEnd = raw.endsWith("\r") ? i - 1 : i;
+      spans.push({ start, end: i, contentEnd });
+      start = i + 1;
+    }
+  }
+  return { text: lines.join("\n"), spans };
+}
+
+/**
+ * Find the normalised needle and translate it back to a span in the ORIGINAL
+ * text. Returns undefined unless it matches exactly once.
+ */
+function matchNormalized(
+  original: string,
+  normalized: {
+    text: string;
+    spans: { start: number; end: number; contentEnd: number }[];
+  },
+  needleNorm: { text: string; spans: { start: number; end: number }[] },
+): { count: number; index: number; length: number } | undefined {
+  const needle = needleNorm.text;
+  if (!needle) return undefined;
+
+  const hits: number[] = [];
+  let idx = 0;
+  while ((idx = normalized.text.indexOf(needle, idx)) !== -1) {
+    hits.push(idx);
+    idx += needle.length;
+    if (hits.length > 1) break; // ambiguous, no need to keep counting
+  }
+  if (hits.length !== 1) return undefined;
+
+  // Count how many newlines precede an offset -> that is the line index.
+  const lineIndexAt = (offset: number): number => {
+    let n = 0;
+    for (let i = 0; i < offset; i++) if (normalized.text[i] === "\n") n++;
+    return n;
+  };
+
+  const startChar = hits[0]!;
+  const endChar = startChar + needle.length - 1;
+  const firstLine = lineIndexAt(startChar);
+  const lastLine = lineIndexAt(endChar);
+
+  const spanStart = normalized.spans[firstLine]!.start;
+  // Use contentEnd so the file's own \r / \n terminator is not consumed.
+  const spanEnd = normalized.spans[lastLine]!.contentEnd;
+  return { count: 1, index: spanStart, length: spanEnd - spanStart };
+}
+
 function toRel(p: string, cfg: Config): string {
   const r = relative(cfg.workspaceRoot, p);
   return r || ".";
@@ -231,21 +365,16 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "write", () => {
         const text = readFileSync(file, "utf8");
-        let count = 0;
-        let idx = 0;
-        while ((idx = text.indexOf(a.old_string, idx)) !== -1) {
-          count++;
-          idx += a.old_string.length;
-        }
-        if (count === 0) {
+        const found = locateForEdit(text, a.old_string);
+        if (found.count === 0) {
           return {
             content: `编辑失败：在 ${toRel(file, cfg)} 中找不到 old_string。请重新 read_file 确认原文（注意缩进与换行）。`,
             isError: true,
           };
         }
-        if (count > 1) {
+        if (found.count > 1) {
           return {
-            content: `编辑失败：old_string 在 ${toRel(file, cfg)} 中出现 ${count} 次，不唯一。请提供更长的上下文使其唯一，或分多次替换。`,
+            content: `编辑失败：old_string 在 ${toRel(file, cfg)} 中出现 ${found.count} 次，不唯一。请提供更长的上下文使其唯一，或分多次替换。`,
             isError: true,
           };
         }
@@ -255,11 +384,17 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         // it. A function's return value is inserted verbatim.
         writeFileSync(
           file,
-          text.replace(a.old_string, () => a.new_string),
+          text.slice(0, found.index) +
+            a.new_string +
+            text.slice(found.index + found.length),
           "utf8",
         );
+        const note =
+          found.mode === "exact"
+            ? ""
+            : `（已按 ${found.mode} 归一化匹配，原文与 old_string 存在差异）`;
         return {
-          content: `已修改 ${toRel(file, cfg)}`,
+          content: `已修改 ${toRel(file, cfg)}${note}`,
           details: { path: file },
         };
       });

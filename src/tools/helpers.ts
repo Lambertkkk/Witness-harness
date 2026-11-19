@@ -5,7 +5,14 @@ import {
   mkdirSync,
   writeFileSync,
 } from "node:fs";
-import { resolve, relative, isAbsolute, join, dirname } from "node:path";
+import {
+  dirname,
+  basename,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 
 import type {
   Config,
@@ -14,21 +21,23 @@ import type {
   ToolResult,
 } from "../core/types.js";
 
-/** Canonicalize + confine a path to the workspace. Throws on escape. */
+/**
+ * Canonicalize + confine a path to the workspace. Throws on escape.
+ *
+ * ADR 0029: a path that does not exist yet must STILL be canonicalised. The
+ * old code called realpathSync only when the target already existed, so
+ * `workspace/link/new.txt` (where `link` is a symlink to somewhere outside)
+ * passed the prefix check while the OS actually wrote outside the workspace.
+ * Resolve the nearest existing ancestor instead, then re-attach the remainder.
+ */
 export function confinePath(
   p: string,
   cfg: Config,
   opts: { mustExist?: boolean } = {},
 ): string {
   const abs = isAbsolute(p) ? resolve(p) : resolve(cfg.cwd, p);
-  let canonical = abs;
-  if (existsSync(abs)) {
-    try {
-      canonical = realpathSync(abs);
-    } catch {
-      /* keep abs */
-    }
-  }
+  const canonical = canonicalizeNearest(abs);
+
   const rel = relative(cfg.workspaceRoot, canonical);
   if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
     if (opts.mustExist && !existsSync(canonical))
@@ -38,6 +47,32 @@ export function confinePath(
   throw new Error(
     `[sandbox: 路径越界，拒绝访问 ${p}；工作区为 ${cfg.workspaceRoot}]`,
   );
+}
+
+/**
+ * realpath the deepest existing ancestor of `abs` and re-append the rest.
+ * Symlinks anywhere along the existing part are therefore resolved even when
+ * the final component does not exist yet.
+ */
+function canonicalizeNearest(abs: string): string {
+  let head = abs;
+  const tail: string[] = [];
+  // Walk up until something exists (or we hit the filesystem root).
+  while (true) {
+    try {
+      if (existsSync(head)) {
+        const real = realpathSync(head);
+        return tail.length ? join(real, ...tail.reverse()) : real;
+      }
+    } catch {
+      /* unreadable: keep walking up */
+    }
+    const parent = dirname(head);
+    if (parent === head) break; // reached the root
+    tail.push(basename(head));
+    head = parent;
+  }
+  return abs;
 }
 
 export function makeToolContext(
