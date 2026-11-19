@@ -129,6 +129,29 @@ export function classifyCommand(
   return "allow";
 }
 
+/**
+ * Decode a Windows child process's piped output (ADR 0028).
+ *
+ * The console code page on a zh-CN Windows is CP936 (GBK), and `cmd` does NOT
+ * transcode output written to a pipe, so the bytes are GBK regardless of what
+ * `chcp` says. Setting `CHCP=65001` as an environment variable is inert — chcp
+ * is a command, not a setting. Valid UTF-8 wins (many tools emit UTF-8
+ * regardless of code page); anything else falls back to GBK.
+ *
+ * Exported so the decision can be tested without depending on the code page of
+ * whatever terminal the tests happen to run in.
+ */
+export function decodeWindowsOutput(buf: Buffer): string {
+  const utf8 = buf.toString("utf8");
+  // U+FFFD means the byte sequence was not valid UTF-8.
+  if (!utf8.includes("\uFFFD")) return utf8;
+  try {
+    return new TextDecoder("gbk").decode(buf);
+  } catch {
+    return utf8;
+  }
+}
+
 export function buildBashTool(
   cfg: Config,
   opts: { readOnly?: boolean } = {},
@@ -190,30 +213,56 @@ export function buildBashTool(
         // cmd.exe doesn't support `;` as command separator — rewrite top-level
         // `;` to `&&` (quote-aware: strings like "a; b" are left intact).
         const cmd = isWin ? rewriteWindowsSeparators(a.command) : a.command;
-        const args = isWin ? ["/d", "/s", "/c", cmd] : ["-c", a.command];
-        const child = spawn(shell, args, {
-          cwd,
-          timeout,
-          signal: ctx.signal,
-          env: cleanChildEnv(
-            isWin ? { PYTHONIOENCODING: "utf-8", CHCP: "65001" } : {},
-          ),
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        // ADR 0028: on Windows pass the command through the SHELL rather than as
+        // an argv entry. `spawn("cmd.exe", ["/d","/s","/c", cmd])` makes Node
+        // apply its own argv quoting/escaping, so a command containing quotes —
+        // `node -e "console.log(1+1)"` — reached cmd mangled and exited 0 with
+        // EMPTY output, silently. With `shell: true` cmd parses the real
+        // command line and the same input prints 2.
+        const child = isWin
+          ? spawn(cmd, {
+              cwd,
+              timeout,
+              signal: ctx.signal,
+              shell: true,
+              windowsHide: true,
+              env: cleanChildEnv({ PYTHONIOENCODING: "utf-8" }),
+              stdio: ["ignore", "pipe", "pipe"],
+            })
+          : spawn(shell, ["-c", a.command], {
+              cwd,
+              timeout,
+              signal: ctx.signal,
+              env: cleanChildEnv({}),
+              stdio: ["ignore", "pipe", "pipe"],
+            });
 
         let stdout = "";
         let stderr = "";
         let killed = false;
 
+        // ADR 0028: decode child output correctly on Windows.
+        //
+        // `CHCP=65001` as an ENV VAR does nothing — chcp is a command, not a
+        // setting, and cmd does not transcode piped output anyway. A Chinese
+        // Windows emits GBK (CP936) bytes, so `d.toString("utf8")` turned
+        // 中文 into mojibake. Buffer everything and decide at the end: valid
+        // UTF-8 wins, otherwise fall back to GBK.
+        const outChunks: Buffer[] = [];
+        const errChunks: Buffer[] = [];
+        const decode = (buf: Buffer): string =>
+          isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
+
         child.stdout?.on("data", (d: Buffer) => {
-          const s = d.toString("utf8");
-          stdout += s;
+          outChunks.push(d);
+          stdout = decode(Buffer.concat(outChunks));
           // Stream partial output for long-running commands (redacted too).
           if (stdout.length > 5000)
             ctx.onUpdate?.(redactSecrets(stdout.slice(-500)));
         });
         child.stderr?.on("data", (d: Buffer) => {
-          stderr += d.toString("utf8");
+          errChunks.push(d);
+          stderr = decode(Buffer.concat(errChunks));
         });
 
         const timer = setTimeout(() => {

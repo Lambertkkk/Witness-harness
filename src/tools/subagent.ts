@@ -91,6 +91,9 @@ export function buildExploreSubagentTool(
             subagentSession: report.sessionFile,
             filesRead: report.filesRead,
             steps: report.steps,
+            // ADR 0028: let the parent fold the child's spend into its tracker,
+            // otherwise /status under-reported every exploration.
+            ...(report.usage ? { subagentUsage: report.usage } : {}),
           },
         };
       } catch (err) {

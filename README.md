@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md) · [0027 长任务连续性](docs/design/0027-long-task-continuity.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md) · [0027 长任务连续性](docs/design/0027-long-task-continuity.md) · [0028 评审第二轮](docs/design/0028-review-round-2.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（214 个测试，不需要 API key）
+pnpm test          # vitest（231 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -104,7 +104,7 @@ test/
   ui.test.ts          22 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap、折叠）
   welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0027   已确认决策与验证记录
+  design/0001..0028   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -271,3 +271,18 @@ MCP / ACP / Web / 跨会话记忆 / 插件系统。
 - 系统提示词不再逐条罗列工具：`tools` 数组已用 JSON Schema 表达过，重复描述
   白烧 2k~4k token，还诱导模型用 markdown 模拟调用。只留 schema 表达不了的行为约束。
 - 补齐 `isWide()` 的杂项符号段（`⚠ ✅ ⚡`），此前算成 1 列导致光标偏 1 格。
+### 第十七轮：评审第二轮（我认错一条）
+- **推翻了自己上一轮的判断**（[ADR 0028](docs/design/0028-review-round-2.md)）：
+  `surface/replace` 的时间线**确实倒置**。我此前说「按 seq 遍历所以不会」，
+  实际混淆了「被遮蔽区间的 seq」和「事件自身的 seq」——事件是追加的，自己的
+  seq 在末尾，于是摘要被投影到了所有后续轮次之后。已修，并加了 3 条在旧代码上
+  全红的测试。
+- `onResize` 顺序错了：先把 `aboveRows` 归零再擦屏，导致画家在残留旧帧下方整块
+  重画，拖窗口就多一份重影。改为先用旧几何回退擦除、再归零重画。
+- Windows 引号：`spawn(cmd.exe, [...])` 会让 Node 自行转义 argv，
+  `node -e "console.log(1+1)"` **静默输出空、退出码 0**。改 `shell: true`。
+- `CHCP=65001` 环境变量**完全无效**（实测字节一模一样）：chcp 是命令不是设置，
+  且 cmd 不转码管道输出。中文系统代码页 936，改为按 UTF-8 优先、失败回退 GBK 解码。
+  这条**不能**用端到端测试验证——代码页是进程级全局状态，vitest worker 里的字节
+  和普通 node 不同，我最初那条测试在旧代码上也能通过，是假测试。改成纯函数测试。
+- MCP 超时 10s → 60s 可配置；子 Agent 的 token 消耗终于折入父级账本。

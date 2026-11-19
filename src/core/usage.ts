@@ -61,6 +61,21 @@ export class UsageTracker {
     };
   }
 
+  /**
+   * Fold another tracker's totals into this one (ADR 0028).
+   *
+   * A sub-agent runs its own AgentLoop with its own UsageTracker, so without
+   * this its spend was invisible to /status — the reported bill silently
+   * under-counted every exploration.
+   */
+  merge(other: UsageStats): void {
+    this.stats.inputTokens += other.inputTokens;
+    this.stats.outputTokens += other.outputTokens;
+    this.stats.cachedTokens += other.cachedTokens;
+    this.stats.totalTokens += other.totalTokens;
+    this.stats.estimatedCost += other.estimatedCost;
+  }
+
   format(): string {
     const s = this.stats;
     return `${s.totalTokens.toLocaleString()} tok · $${s.estimatedCost.toFixed(4)}`;

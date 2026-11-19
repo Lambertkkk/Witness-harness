@@ -289,18 +289,28 @@ class Renderer {
   /**
    * Terminal was resized. Wrapped rows were counted at the OLD width, so the
    * cursor-up amount for the next frame is wrong and would smear the previous
-   * frame or eat scrollback. Re-anchor on the current line and repaint fully.
+   * frame or eat scrollback.
+   *
+   * Order matters: erase the OLD frame using the OLD geometry FIRST, then reset
+   * the row accounting. Resetting first makes the painter believe nothing is on
+   * screen, so it redraws the whole live region BELOW the stale one — the
+   * "clone/ghost" smear (ADR 0028).
    */
   onResize(): void {
     if (!state.ttyMode) return;
     const cols = TERM_COLS();
     if (cols === this.lastCols) return;
     this.lastCols = cols;
-    // Forget the old geometry: the next frame starts from the cursor's current
-    // row and repaints the whole live region at the new width.
+
+    // 1. Rewind over the rows we painted last frame (old width's row count) and
+    //    wipe from the top of the frame to the bottom of the screen.
+    const back = tuiBuf.pstate.aboveRows;
+    if (back > 0) rawWrite(`\x1b[${back}A`);
+    rawWrite("\r\x1b[J");
+
+    // 2. Only now forget the geometry, so the next frame paints into clean space.
     tuiBuf.pstate = { ...INITIAL_PAINT_STATE };
     tuiBuf.lines.length = Math.max(tuiBuf.pstate.flushed, tuiBuf.stable);
-    rawWrite("\r\x1b[J");
     this.paintNow();
   }
 

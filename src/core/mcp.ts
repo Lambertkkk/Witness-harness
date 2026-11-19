@@ -51,6 +51,15 @@ export function sanitizeMcpName(s: string): string {
   return s.replace(/[^a-zA-Z0-9_-]/g, "_") || "unnamed";
 }
 
+/**
+ * How long to wait for an MCP server to answer one request (ADR 0028).
+ * Override with `HARNESS_MCP_TIMEOUT_MS` for slow servers.
+ */
+export function mcpTimeoutMs(): number {
+  const n = Number(process.env.HARNESS_MCP_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 60_000;
+}
+
 export class McpClient {
   private processes = new Map<string, ChildProcess>();
   private tools = new Map<string, ToolDef>();
@@ -175,13 +184,18 @@ export class McpClient {
       this.pending.set(id, { resolve, reject });
       const msg = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
       this.processes.get(server)?.stdin?.write(msg);
-      // Timeout after 10s
+      // ADR 0028: was a hardcoded 10s. A real MCP server (crawler, DB query,
+      // heavy tool) routinely needs longer, and the request was being guillotined
+      // mid-flight. Configurable via env, defaulting to a much saner 60s.
+      const timeoutMs = mcpTimeoutMs();
       setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
-          reject(new Error(`MCP ${server} ${method} timeout`));
+          reject(
+            new Error(`MCP ${server} ${method} timeout after ${timeoutMs}ms`),
+          );
         }
-      }, 10_000).unref();
+      }, timeoutMs).unref();
     });
   }
 

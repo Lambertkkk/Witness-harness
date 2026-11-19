@@ -12,6 +12,7 @@
  * and return ONLY a compact report to the parent as a normal tool result.
  */
 import { AgentLoop } from "./loop.js";
+import type { UsageStats } from "./usage.js";
 import { Session } from "./session.js";
 import { buildExploreTools } from "../tools/index.js";
 import type { Config, ToolResult } from "./types.js";
@@ -29,6 +30,11 @@ export type SubagentReport = {
   steps: number;
   /** Session file of the child, kept for audit. */
   sessionFile: string;
+  /**
+   * Tokens the child actually spent (ADR 0028). The parent folds this into its
+   * own UsageTracker; without it /status under-reported every exploration.
+   */
+  usage?: UsageStats;
 };
 
 /** Prompt that forces a compact, structured answer instead of a transcript. */
@@ -164,6 +170,7 @@ export async function runExploreSubagent(
     filesRead,
     steps,
     sessionFile: child.file,
+    usage: loop.usage.get(),
   };
 }
 

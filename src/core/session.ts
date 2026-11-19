@@ -195,6 +195,22 @@ export class Session {
       );
 
     const out: Message[] = [];
+    // A `surface/replace` event is APPENDED, so its own `seq` sits at the end of
+    // the log while startSeq..endSeq point at the region it replaces. Emitting
+    // the summary when the loop reaches the event would place it after every
+    // later turn — a timeline inversion (ADR 0028). Instead, emit each summary
+    // the moment we reach the start of the region it masks, and skip the event
+    // when we eventually get to it.
+    const emittedMasks = new Set<number>();
+    const emitMasksStartingAt = (seq: number): void => {
+      for (const m of masks) {
+        if ((m.startSeq as number) !== seq) continue;
+        if (emittedMasks.has(m.seq as number)) continue;
+        emittedMasks.add(m.seq as number);
+        out.push({ role: "user", content: `[此前对话的摘要]\n${m.summary}` });
+      }
+    };
+
     for (const e of this.events) {
       if ((e.seq as number) > cutoff) continue; // rolled back
       if ((e.seq as number) <= 1) continue; // thread/meta
@@ -210,9 +226,16 @@ export class Session {
       )
         continue;
       if (e.type === "surface/replace") {
-        out.push({ role: "user", content: `[此前对话的摘要]\n${e.summary}` });
+        // Already projected at its startSeq; emit only if that position never
+        // existed in the log (e.g. the masked region starts at seq 1).
+        if (!emittedMasks.has(e.seq as number)) {
+          emittedMasks.add(e.seq as number);
+          out.push({ role: "user", content: `[此前对话的摘要]\n${e.summary}` });
+        }
         continue;
       }
+      // Insert any summary that begins exactly here, BEFORE this event.
+      emitMasksStartingAt(e.seq as number);
       if (isMasked(e.seq)) continue;
 
       switch (e.type) {

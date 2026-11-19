@@ -746,6 +746,12 @@ export class AgentLoop {
       const ok = !res.isError && !finalized.isError;
       const meta = { ...(res.details ?? {}), ...(finalized.details ?? {}) };
 
+      // ADR 0028: a sub-agent bills against its OWN UsageTracker, so its spend
+      // never reached /status. Fold it in as soon as the tool reports back.
+      const childUsage = meta.subagentUsage as
+        import("./usage.js").UsageStats | undefined;
+      if (childUsage) this.usage.merge(childUsage);
+
       const loopDetected = await this.loopDetector.record(
         c.name,
         c.arguments,
