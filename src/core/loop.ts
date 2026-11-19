@@ -29,6 +29,42 @@ import { classifyFailure } from "./failure.js";
 const MAX_STEPS = 100;
 /** Auto-continuations after the step budget is exhausted; then stop visibly. */
 const MAX_BUDGET_CONTINUES = 5;
+/**
+ * How many times a TEXT-ONLY turn may be nudged to keep going before we accept
+ * that the model really is finished (ADR 0027). Two is enough to absorb the
+ * common "narration turn, then the tool calls" pattern without looping forever.
+ */
+const MAX_TEXT_NUDGES = 2;
+
+/**
+ * Does this assistant text read like a promise of more work, rather than a
+ * finished answer? Used to decide whether a text-only turn should be nudged
+ * instead of ending the run (ADR 0027).
+ *
+ * Deliberately narrow: we look for an announcement of a NEXT step near the end
+ * of the text. False negatives just mean the run stops (the old behaviour);
+ * false positives would burn an extra request on a completed turn.
+ */
+export function looksUnfinished(text: string): boolean {
+  const t = (text ?? "").trim();
+  if (!t) return false;
+  // Only the tail matters: a closing "接下来我会…" is the signal, whereas an
+  // earlier mention of a plan inside a long final report is not.
+  const tail = t.slice(-200);
+  const INTENT =
+    /(接下来|下一步|下面(我)?(会|将)|现在(我)?(开始|去|来)|我(会|将|要|准备)(去|来)?(创建|写|改|实现|添加|运行|执行|检查|修复|继续)|让我(先|来)|then\s+i(?:'ll|\s+will)|next,?\s+i(?:'ll|\s+will)|i(?:'ll|\s+will)\s+now|let\s+me\s+(?:now\s+)?(?:create|write|implement|add|run|check|fix))/i;
+  if (!INTENT.test(tail)) return false;
+  // A closing question or an explicit "all done" means the model is handing
+  // back. Anchored to the END of the tail: a mid-sentence "分析完成" is progress
+  // ("analysis done, now let me…"), not a wrap-up.
+  if (
+    /(都(做)?完了|全部(完成|搞定)|已(经)?(全部)?完成[。！!]?\s*$|done[.!]?\s*$|finished[.!]?\s*$|anything\s+else\??\s*$|[？?]\s*$)/i.test(
+      tail,
+    )
+  )
+    return false;
+  return true;
+}
 
 export type RunInput = {
   /** User prompt for this run. */
@@ -326,6 +362,11 @@ export class AgentLoop {
     };
     const stopHeartbeat = () => clearInterval(heartbeat);
 
+    /** How many times a text-only turn has been nudged to continue this run. */
+    let nudges = 0;
+    /** Set once any tool has executed in THIS run (nudging only makes sense then). */
+    let usedToolsThisRun = false;
+
     try {
       while (step++ < MAX_STEPS) {
         if (signal.aborted) return "aborted";
@@ -449,7 +490,36 @@ export class AgentLoop {
           ...(truncated ? { truncated: true } : {}),
         } as Omit<Event, "seq"> as Event);
 
-        if (!toolCalls.length) return signal.aborted ? "aborted" : "completed";
+        // A text-only turn normally means the model is done. But models often
+        // emit a progress narration ("I've read the files, now I'll create the
+        // two components…") as its OWN turn, with the tool calls coming next.
+        // Returning here made the harness look like it kept stopping midway
+        // (ADR 0027).
+        //
+        // Only nudge when the text reads as UNFINISHED work: an announcement of
+        // a next step with no tool call attached. A normal final answer ("done,
+        // tests pass") must NOT be nudged, or we would burn extra requests on
+        // every completed turn.
+        if (!toolCalls.length) {
+          if (signal.aborted) return "aborted";
+          if (
+            usedToolsThisRun &&
+            nudges < MAX_TEXT_NUDGES &&
+            looksUnfinished(content)
+          ) {
+            nudges++;
+            this.session.append({
+              type: "item/user",
+              turnId,
+              content:
+                "继续。不要停下来汇报进度——直接执行下一步需要的工具调用，" +
+                "直到任务真正完成。",
+            } as Omit<Event, "seq"> as Event);
+            this.emit({ type: "notice", level: "info", message: "继续执行…" });
+            continue;
+          }
+          return "completed";
+        }
 
         // Log started (two-phase: crash recovery depends on it).
         for (const c of toolCalls) {
@@ -464,6 +534,7 @@ export class AgentLoop {
         }
 
         markPhase("tool");
+        usedToolsThisRun = true;
         const batch = await this.executeBatch(toolCalls, turnId, signal);
         for (const r of batch) {
           this.session.append({

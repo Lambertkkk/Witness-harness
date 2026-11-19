@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md) · [0027 长任务连续性](docs/design/0027-long-task-continuity.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（210 个测试，不需要 API key）
+pnpm test          # vitest（214 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -104,7 +104,7 @@ test/
   ui.test.ts          22 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap、折叠）
   welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0026   已确认决策与验证记录
+  design/0001..0027   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研
@@ -259,3 +259,15 @@ MCP / ACP / Web / 跨会话记忆 / 插件系统。
 - 修掉输入行为尾空格（破坏 Windows Terminal 拖选复制），这条是测试先抓到的。
 - MCP 在 Windows 用 `taskkill /T /F` 树状终止；锁队列支持中断，避免废弃请求
   长期持锁卡住后续写操作。
+### 第十六轮：长任务连续性
+- 单轮纯文本不再直接终止（[ADR 0027](docs/design/0027-long-task-continuity.md)）：
+  模型常把「我读完了，接下来创建两个组件…」当作独立一轮，工具调用放下一轮，
+  旧代码在这里直接收工，体感是「做到一半突然闭嘴」。改为**自动续跑**，判据刻意
+  收窄——只在本次已用过工具、且文本尾部是**未完成的宣告**时才续，最多 2 次。
+  第一版只判「无工具调用」，结果每个正常收尾的对话都多烧两次请求，被
+  `integration.test.ts` 抓住后补上语义判据。
+- 流式看门狗 60s → 180s，空闲超时允许**一次**重试（180s × 4 = 12 分钟空等比
+  直接失败更糟，所以只给一次）。
+- 系统提示词不再逐条罗列工具：`tools` 数组已用 JSON Schema 表达过，重复描述
+  白烧 2k~4k token，还诱导模型用 markdown 模拟调用。只留 schema 表达不了的行为约束。
+- 补齐 `isWide()` 的杂项符号段（`⚠ ✅ ⚡`），此前算成 1 列导致光标偏 1 格。

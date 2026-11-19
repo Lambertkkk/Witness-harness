@@ -155,10 +155,13 @@ export class DeepSeekAdapter {
         return yield* this.streamOnce(messages, tools, signal);
       } catch (err: any) {
         lastErr = err;
-        // An idle timeout already means "the connection is dead" — retrying it
-        // would just multiply the wait (60s x4). Fail fast with a clear signal.
-        if (err instanceof StreamIdleTimeoutError) throw err;
+        // ADR 0027: an idle timeout is often a transient stall (proxy, cold
+        // start, very long TTFT), not a dead endpoint. Retry it ONCE, then give
+        // up — retrying it on every attempt would multiply a 180s wait by four.
+        const idleTimeout = err instanceof StreamIdleTimeoutError;
+        if (idleTimeout && attempt >= 1) throw err;
         const isRetryable =
+          idleTimeout ||
           err?.status === 429 ||
           err?.status === 500 ||
           err?.status === 502 ||

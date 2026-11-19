@@ -231,7 +231,10 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     streamIdleTimeoutMs: num(
       overrides.streamIdleTimeoutMs?.toString() ??
         process.env.HARNESS_STREAM_IDLE_TIMEOUT_MS,
-      60_000,
+      // ADR 0027: 60s was too tight. With a large context (90k+ tokens) or a
+      // thinking model, time-to-first-token alone can exceed a minute, so the
+      // watchdog killed healthy requests and the run died as `[failed: hang]`.
+      180_000,
     ),
     // ADR 0016. Default is "builtin" on DeepSeek (server-side web tools give the
     // model autonomous multi-step deep search + citations); LongCat has no such

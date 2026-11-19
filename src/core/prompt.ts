@@ -119,7 +119,15 @@ export function buildSystemPrompt(
     "- 完成后简要说明改了什么、验证结果是什么。",
   ].join("\n");
 
-  const toolList = tools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
+  // ADR 0027: do NOT enumerate every tool here. The same tools are already
+  // sent as a proper JSON Schema `tools` array on every request; listing them
+  // again in prose duplicated 2-4k tokens of context and made the model more
+  // likely to imitate calls in markdown instead of emitting real function
+  // calls. Keep only the behavioural rule that the schema can't express.
+  const toolRule =
+    "## 工具\n" +
+    "- 用工具真正执行操作，不要在回复里用文字或代码块模拟调用。\n" +
+    "- 需要多个独立结果时，同一轮可以并行发起多个调用；有先后依赖的必须分轮。";
 
   // ADR 0016: user meta. The date answers "what year is it / what's最新" without
   // the model guessing from training data. Kept in the system prompt (stable
@@ -149,7 +157,7 @@ export function buildSystemPrompt(
 
   const sections: PromptSection[] = [
     { order: -1000, name: "identity", text: identity },
-    { order: 0, name: "tools", text: `## 可用工具\n${toolList}` },
+    { order: 0, name: "tools", text: toolRule },
     { order: 100, name: "style", text: style },
     { order: 200, name: "rules", text: rules },
     { order: 300, name: "instructions", text: instructionSection },
