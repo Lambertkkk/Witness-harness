@@ -318,8 +318,14 @@ class Renderer {
     if (back > 0) rawWrite(`\x1b[${back}A`);
     rawWrite("\r\x1b[J");
 
-    // 2. Only now forget the geometry, so the next frame paints into clean space.
-    tuiBuf.pstate = { ...INITIAL_PAINT_STATE };
+    // 2. Only now forget the GEOMETRY, but NOT the flush cursor (ADR 0032).
+    //
+    // Resetting `flushed` to 0 made the painter believe nothing of this turn had
+    // ever been committed, so the very next frame re-emitted the entire
+    // transcript from the user prompt onward. The rows above were already in
+    // scrollback and `\x1b[J` cannot reach them, so the turn appeared twice:
+    // once as scrollback, once as a fresh copy below it.
+    tuiBuf.pstate = { aboveRows: 0, flushed: tuiBuf.pstate.flushed };
     tuiBuf.lines.length = Math.max(tuiBuf.pstate.flushed, tuiBuf.stable);
     this.paintNow();
   }

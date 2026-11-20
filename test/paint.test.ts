@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import {
   drawRegion,
   rowsOf,
@@ -426,5 +429,82 @@ describe("terminal presentation hygiene (ADR 0027)", () => {
     draw(term, { ...base, prev: INITIAL_PAINT_STATE });
     expect(term.cursor.row).toBeGreaterThanOrEqual(0);
     expect(term.screenRows()[term.cursor.row] ?? "").toContain(">");
+  });
+});
+
+describe("ADR 0032: a resize must not replay the turn", () => {
+  const tall = Array.from({ length: 40 }, (_, i) => `body ${i}`);
+  const opts = (prev: PaintState, cols = 60) => ({
+    durable: tall,
+    above: [] as string[],
+    below: [] as string[],
+    prompt: "  > ",
+    input: "",
+    inputCursor: 0,
+    cols,
+    rows: 24,
+    prev,
+  });
+  const rowsEmitted = (t: string) => (t.match(/\x1b\[2K/g) ?? []).length;
+
+  it("REGRESSION: resetting the paint state redraws the whole turn", () => {
+    // This pins the OLD onResize behaviour: `pstate = {...INITIAL_PAINT_STATE}`
+    // sets flushed to 0, and the next frame re-emits every line of the turn —
+    // including rows the terminal had already scrolled into scrollback, where
+    // no escape sequence can reach them. That is the ghost copy.
+    const first = drawRegion(opts(INITIAL_PAINT_STATE));
+    expect(first.next.flushed).toBeGreaterThan(0);
+
+    const afterReset = drawRegion(opts({ ...INITIAL_PAINT_STATE }));
+    expect(rowsEmitted(afterReset.text)).toBeGreaterThan(tall.length);
+    expect(afterReset.text).toContain("body 0");
+  });
+
+  it("keeping `flushed` across a resize emits only what is left", () => {
+    // What onResize does now: forget the geometry, keep the flush cursor.
+    const first = drawRegion(opts(INITIAL_PAINT_STATE));
+    const committed = first.next.flushed;
+    const afterResize = drawRegion(
+      opts({ aboveRows: 0, flushed: committed }, 50),
+    );
+    expect(rowsEmitted(afterResize.text)).toBeLessThan(tall.length);
+    expect(afterResize.text).not.toContain("body 0");
+  });
+
+  it("a growing head keeps the boundary correct without extra state", () => {
+    // Verified NOT to be a bug: flushCount adapts, so flushed still advances by
+    // the head growth. Pinned so a future change cannot quietly break it.
+    const first = drawRegion(opts(INITIAL_PAINT_STATE));
+    const grown = ["think 0", "think 1", ...tall];
+    const second = drawRegion({
+      ...opts(first.next),
+      durable: grown,
+    });
+    expect(second.next.flushed).toBe(first.next.flushed + 2);
+    expect(second.text).not.toContain("body 0");
+  });
+});
+
+describe("ADR 0032: onResize must not reset the flush cursor", () => {
+  it("the resize handler preserves `flushed` and drops only the geometry", () => {
+    // A source-level pin. `onResize` lives on the Renderer and mutates the
+    // module-level `tuiBuf`, so it cannot be driven in isolation without a real
+    // terminal; the byte-level effect is covered by the drawRegion tests above.
+    // What must never come back is the full state reset, which zeroed `flushed`
+    // and made the next frame re-emit the entire turn.
+    const src = readFileSync(
+      resolve(
+        fileURLToPath(new URL(".", import.meta.url)),
+        "..",
+        "src",
+        "cli.ts",
+      ),
+      "utf8",
+    );
+    const body = src.slice(src.indexOf("onResize(): void {"));
+    const end = body.indexOf("\n  }", body.indexOf("this.paintNow();"));
+    const handler = body.slice(0, end);
+    expect(handler).toContain("flushed: tuiBuf.pstate.flushed");
+    expect(handler).not.toContain("{ ...INITIAL_PAINT_STATE }");
   });
 });
