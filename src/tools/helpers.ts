@@ -1,4 +1,6 @@
 import {
+  readlinkSync,
+  lstatSync,
   realpathSync,
   existsSync,
   statSync,
@@ -52,14 +54,46 @@ export function confinePath(
 
 /**
  * realpath the deepest existing ancestor of `abs` and re-append the rest.
- * Symlinks anywhere along the existing part are therefore resolved even when
- * the final component does not exist yet.
+ * Symlinks anywhere along the existing part are resolved even when the final
+ * component does not exist yet.
+ *
+ * ADR 0031: `existsSync` FOLLOWS symlinks, so a DANGLING link (one whose target
+ * does not exist yet) reported false — the walk skipped it and accepted the
+ * in-workspace parent while the OS would still follow the link on write,
+ * creating the file outside the workspace. Use `lstatSync` (no follow) so a link
+ * is resolved on its own terms.
  */
 function canonicalizeNearest(abs: string): string {
   let head = abs;
   const tail: string[] = [];
   // Walk up until something exists (or we hit the filesystem root).
   while (true) {
+    let isLink = false;
+    try {
+      // lstat does NOT follow the link, so it sees a dangling link as existing.
+      lstatSync(head);
+      isLink = lstatSync(head).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) {
+      // Resolve the link target itself. If it is dangling, realpathSync throws;
+      // fall back to reading the raw link text so the escape is still caught.
+      try {
+        const real = realpathSync(head);
+        return tail.length ? join(real, ...tail.reverse()) : real;
+      } catch {
+        try {
+          const target = readlinkSync(head);
+          const absTarget = isAbsolute(target)
+            ? target
+            : resolve(dirname(head), target);
+          return tail.length ? join(absTarget, ...tail.reverse()) : absTarget;
+        } catch {
+          /* unreadable link: keep walking up */
+        }
+      }
+    }
     try {
       if (existsSync(head)) {
         const real = realpathSync(head);

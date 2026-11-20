@@ -111,6 +111,18 @@ export type RunResult = {
 };
 
 /** One loop = one or more turns. Each turn = one model request + tool batch. */
+/** Result for a tool call that was never executed because the run aborted. */
+function skippedResult(
+  callId: string,
+  why: string,
+): { callId: CallId; ok: boolean; content: string } {
+  return {
+    callId: callId as CallId,
+    ok: false,
+    content: `[${why}] 该工具调用未执行。`,
+  };
+}
+
 export class AgentLoop {
   private adapter: DeepSeekAdapter;
   private tools: ToolDef[];
@@ -794,8 +806,7 @@ export class AgentLoop {
       };
     };
 
-    // Execute in the ASSISTANT'S SOURCE ORDER (ADR 0026).
-    //
+    // Execute in the ASSISTANT'S SOURCE ORDER (ADR 0026).    //
     // The previous split — every parallel tool first, then every serial tool —
     // reordered the model's intent. For
     //   [write_file(config.json) /*serial*/, read_file(config.json) /*parallel*/]
@@ -806,6 +817,17 @@ export class AgentLoop {
       registry.get(c.name)?.parallel !== false;
 
     for (let i = 0; i < calls.length;) {
+      // ADR 0031: stop the moment the run is aborted.
+      //
+      // A `cancel` at an approval prompt aborts the signal, but this loop had no
+      // check: after the refused call the remaining tools in the SAME batch still
+      // ran, so write_file / rm kept mutating the workspace after the user had
+      // explicitly stopped the task.
+      if (signal.aborted) {
+        for (const rest of calls.slice(i))
+          out.push(skippedResult(rest.id as string, "运行已取消"));
+        break;
+      }
       const head = calls[i]!;
       if (!isParallel(head)) {
         out.push(await runOne(head));
@@ -817,12 +839,20 @@ export class AgentLoop {
       while (j < calls.length && isParallel(calls[j]!)) j++;
       const run = calls.slice(i, j);
       for (let k = 0; k < run.length; k += this.cfg.maxParallelToolCalls) {
+        if (signal.aborted) break;
         const chunk = run.slice(k, k + this.cfg.maxParallelToolCalls);
         const rs = await Promise.all(chunk.map(runOne));
         for (const c of chunk) {
           const r = rs.find((x) => (x.callId as string) === c.id);
           if (r) out.push(r);
         }
+      }
+      // Anything in this run that never got executed must still be reported.
+      if (signal.aborted) {
+        const done = new Set(out.map((r) => r.callId as string));
+        for (const c of run)
+          if (!done.has(c.id as string))
+            out.push(skippedResult(c.id as string, "运行已取消"));
       }
       i = j;
     }

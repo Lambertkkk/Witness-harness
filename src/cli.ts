@@ -477,11 +477,13 @@ class Renderer {
   moveConfirm(delta: number): void {
     const c = this.view.confirm;
     if (!c) return;
-    c.selected = ((((c.selected + delta) % 3) + 3) % 3) as 0 | 1 | 2;
+    // ADR 0031: there are FOUR options now; % 3 made `[c] cancel` unreachable
+    // by keyboard even though it was drawn on screen.
+    c.selected = ((((c.selected + delta) % 4) + 4) % 4) as 0 | 1 | 2 | 3;
     this.paintNow();
   }
 
-  confirmSelected(): 0 | 1 | 2 {
+  confirmSelected(): 0 | 1 | 2 | 3 {
     return this.view.confirm?.selected ?? 0;
   }
 
@@ -1263,7 +1265,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (
       state.lastConfirmAt &&
       Date.now() - state.lastConfirmAt < 2000 &&
-      /^[yna]$/i.test(line.trim())
+      /^[ynac]$/i.test(line.trim())
     ) {
       state.renderer?.paint();
       return;

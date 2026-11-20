@@ -259,17 +259,58 @@ function matchNormalized(
   }
   if (hits.length !== 1) return undefined;
 
-  // Count how many newlines precede an offset -> that is the line index.
-  const lineIndexAt = (offset: number): number => {
-    let n = 0;
-    for (let i = 0; i < offset; i++) if (normalized.text[i] === "\n") n++;
-    return n;
+  const startChar = hits[0]!;
+  const endChar = startChar + needle.length;
+
+  // Walk the normalised lines once, recording where each starts.
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < normalized.text.length; i++)
+    if (normalized.text[i] === "\n") lineStarts.push(i + 1);
+
+  const lineAt = (offset: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
   };
 
-  const startChar = hits[0]!;
-  const endChar = startChar + needle.length - 1;
-  const firstLine = lineIndexAt(startChar);
-  const lastLine = lineIndexAt(endChar);
+  const firstLine = lineAt(startChar);
+  const lastLine = lineAt(Math.max(startChar, endChar - 1));
+
+  // ADR 0031: a match confined to ONE line keeps its in-line column. Widening it
+  // to the line bounds silently deleted neighbouring code: for
+  // `const a = 1; const b = 2;` a fuzzy match on `const b = 2;` produced a span
+  // from column 0, so the edit dropped `const a = 1;`. Only a match that spans
+  // an ENTIRE line (or several lines) may use the whole-line span.
+  const normLineStart = lineStarts[firstLine]!;
+  const normLineEnd =
+    firstLine + 1 < lineStarts.length
+      ? lineStarts[firstLine + 1]! - 1
+      : normalized.text.length;
+  const isWholeFirstLine =
+    startChar === normLineStart && endChar >= normLineEnd;
+  const isWholeLastLine =
+    lastLine === firstLine ? isWholeFirstLine : endChar >= normLineEnd;
+
+  if (firstLine === lastLine && !isWholeFirstLine) {
+    // In-line substring. Only safe when normalisation left the text BEFORE it
+    // byte-identical, otherwise the real column is unknown and splicing would
+    // corrupt the file — refuse instead of guessing.
+    const span = normalized.spans[firstLine]!;
+    const rawLine = original.slice(span.start, span.contentEnd);
+    const colInNorm = startChar - normLineStart;
+    const rawPrefix = rawLine.slice(0, colInNorm);
+    const normPrefix = normalized.text.slice(normLineStart, startChar);
+    if (rawPrefix !== normPrefix) return undefined;
+    const len = Math.min(needle.length, rawLine.length - colInNorm);
+    if (len <= 0) return undefined;
+    return { count: 1, index: span.start + colInNorm, length: len };
+  }
+  if (!isWholeFirstLine || !isWholeLastLine) return undefined;
 
   const spanStart = normalized.spans[firstLine]!.start;
   // Use contentEnd so the file's own \r / \n terminator is not consumed.

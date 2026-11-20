@@ -38,8 +38,11 @@ describe("approvalScope (ADR 0030)", () => {
     expect(approvalScope("python script.py --x")).toBe("python");
   });
 
-  it("skips flags to find the subcommand", () => {
-    expect(approvalScope("git -C repo push")).toBe("git");
+  it("skips flags (with their values) to find the subcommand", () => {
+    // ADR 0031: this used to return the bare "git", so approving it once
+    // silently authorised `git reset --hard` / `git push -f` for the session.
+    expect(approvalScope("git -C repo push")).toBe("git push");
+    expect(approvalScope("git --no-pager log")).toBe("git log");
   });
 
   it("normalises whitespace so trivial spacing does not split the key", () => {

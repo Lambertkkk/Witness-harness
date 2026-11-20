@@ -64,11 +64,14 @@ describe("extractExports (ADR 0029)", () => {
     }
   });
 
-  it("finds named re-export lists", async () => {
+  it("finds named re-export lists, preferring the public alias", async () => {
+    // ADR 0031: `two as three` is imported externally as `three`; reporting
+    // `two` handed the model a name nothing can actually import.
     const p = write("b.ts", "export { one, two as three };");
     const names = await extractExports(p);
     expect(names).toContain("one");
-    expect(names).toContain("two");
+    expect(names).toContain("three");
+    expect(names).not.toContain("two");
   });
 
   it("ignores non-exported declarations", async () => {

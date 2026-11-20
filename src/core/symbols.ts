@@ -137,26 +137,38 @@ export async function extractExports(file: string): Promise<string[]> {
   const patterns: RegExp[] = [
     // export function foo / export async function foo
     /^export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
+    // ADR 0031: `export default function Foo` / `export default class Foo`.
+    // The other patterns need `function`/`class` right after `export` (or
+    // `async`), so `default` broke the match and those names were lost entirely
+    // — including every default-exported component.
+    /^export\s+default\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
+    /^export\s+default\s+(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/gm,
     // export class Foo / export abstract class Foo
     /^export\s+(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/gm,
     // export const/let/var foo
     /^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
     // export interface Foo / export type Foo / export enum Foo
     /^export\s+(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
-    // export { a, b as c }  (names before `as`)
+    // export { a, b as c }
     /^export\s*\{([^}]*)\}/gm,
   ];
+  const LIST = patterns.length - 1;
 
   for (const [i, re] of patterns.entries()) {
     for (const m of text.matchAll(re)) {
-      if (i === 4) {
-        // Named re-export list: take the FIRST identifier of each entry.
+      if (i === LIST) {
+        // Named re-export list. ADR 0031:
+        //  - `export { type User }` must yield `User`, not the literal `type`
+        //    (it failed the identifier check and the type vanished).
+        //  - `export { local as publicApi }` is imported externally as
+        //    `publicApi`; the alias is the useful name, not the local one.
         for (const part of (m[1] ?? "").split(",")) {
-          const n = part
-            .trim()
-            .split(/\s+as\s+/)[0]
-            ?.trim();
-          if (n && n !== "type") add(n);
+          const entry = part.trim();
+          if (!entry) continue;
+          const noType = entry.replace(/^type\s+/, "").trim();
+          const asMatch = /\s+as\s+([A-Za-z_$][\w$]*)$/.exec(noType);
+          if (asMatch) add(asMatch[1]);
+          else add(noType.split(/\s+/)[0]);
         }
       } else {
         add(m[1]);
@@ -164,7 +176,6 @@ export async function extractExports(file: string): Promise<string[]> {
     }
   }
 
-  // `export default function Foo` / `export default class Foo` are already
-  // covered above; a bare `export default` expression is not nameable.
+  // A bare `export default <expression>` is not nameable, so nothing to add.
   return [...names];
 }

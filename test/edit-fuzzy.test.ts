@@ -97,3 +97,52 @@ describe("locateForEdit (ADR 0029)", () => {
     expect(r.index).toBe(5);
   });
 });
+
+describe("REGRESSION: in-line fuzzy match must not swallow the line (ADR 0031)", () => {
+  it("keeps neighbouring code when only the trailing space differs", () => {
+    // The model sent a trailing space the file does not have, so exact match
+    // failed and Level 1 hit. The old span started at COLUMN 0, so applying the
+    // edit deleted `const a = 1;` along with the target.
+    const hay = "const a = 1; const b = 2;\n";
+    const r = locateForEdit(hay, "const b = 2;   ");
+    expect(r.count).toBe(1);
+    expect(hay.slice(r.index, r.index + r.length)).toBe("const b = 2;");
+    const out =
+      hay.slice(0, r.index) + "const b = 3;" + hay.slice(r.index + r.length);
+    expect(out).toBe("const a = 1; const b = 3;\n");
+  });
+
+  it("keeps the line when the indent differs but the match is mid-line", () => {
+    const hay = "  x = 1; y = 2;\n";
+    const r = locateForEdit(hay, "y = 2;");
+    expect(r.count).toBe(1);
+    const out =
+      hay.slice(0, r.index) + "y = 9;" + hay.slice(r.index + r.length);
+    expect(out).toContain("x = 1;");
+    expect(out).toContain("y = 9;");
+  });
+
+  it("still replaces a whole line block correctly", () => {
+    // Exact fails (the needle carries trailing spaces the file lacks), so this
+    // exercises the fuzzy path on a needle spanning the WHOLE line -> widening
+    // to the line bounds is the correct behaviour here.
+    const hay = "head\n  target line\ntail\n";
+    const r = locateForEdit(hay, "  target line   ");
+    expect(r.mode).not.toBe("exact");
+    const out = hay.slice(0, r.index) + "NEW" + hay.slice(r.index + r.length);
+    expect(out).toBe("head\nNEW\ntail\n");
+  });
+
+  it("refuses when the column cannot be determined safely", () => {
+    // Leading whitespace was normalised away, so the true column is unknowable.
+    const hay = "    deep = 1;\n";
+    const r = locateForEdit(hay, "deep = 1;");
+    // Either an exact-ish in-line splice or a refusal; never a whole-line wipe
+    // that loses content outside the needle.
+    if (r.count === 1) {
+      const out =
+        hay.slice(0, r.index) + "deep = 2;" + hay.slice(r.index + r.length);
+      expect(out.trim()).toBe("deep = 2;");
+    }
+  });
+});

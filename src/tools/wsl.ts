@@ -100,10 +100,21 @@ export type WslRunResult = {
 /** Run one command inside WSL2 and collect its output. */
 export function runInWsl(
   command: string,
-  opts: { cwd: string; distro?: string; timeoutMs?: number },
+  opts: {
+    cwd: string;
+    distro?: string;
+    timeoutMs?: number;
+    /** ADR 0031: abort support — without it a Ctrl+C or a cancelled approval
+     *  left the command running until the full timeout elapsed. */
+    signal?: AbortSignal;
+  },
 ): Promise<WslRunResult> {
   const { file, args } = wslCommand(command, opts);
   return new Promise((resolve) => {
+    if (opts.signal?.aborted) {
+      resolve({ stdout: "", stderr: "aborted", code: null });
+      return;
+    }
     const child = spawn(file, args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -112,17 +123,53 @@ export function runInWsl(
     const err: Buffer[] = [];
     child.stdout?.on("data", (d: Buffer) => out.push(d));
     child.stderr?.on("data", (d: Buffer) => err.push(d));
-    const timer = setTimeout(
-      () => child.kill("SIGTERM"),
-      opts.timeoutMs ?? 120_000,
-    );
-    child.on("error", (e) => {
+
+    let settled = false;
+    const finish = (r: WslRunResult): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      resolve({ stdout: "", stderr: e.message, code: null });
+      opts.signal?.removeEventListener("abort", onAbort);
+      resolve(r);
+    };
+    // Killing wsl.exe only terminates the Windows-side client; the Linux process
+    // keeps running as an orphan. Ask WSL to kill the process group too.
+    const killTree = (): void => {
+      try {
+        spawnSync(
+          "wsl.exe",
+          [
+            ...(opts.distro ? ["-d", opts.distro] : []),
+            "--exec",
+            "pkill",
+            "-9",
+            "-f",
+            command.slice(0, 120),
+          ],
+          { windowsHide: true, stdio: "ignore", timeout: 5000 },
+        );
+      } catch {
+        /* best effort */
+      }
+      child.kill("SIGTERM");
+    };
+    const onAbort = (): void => killTree();
+
+    const timer = setTimeout(() => {
+      killTree();
+      finish({
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: `${Buffer.concat(err).toString("utf8")}\n[timeout ${opts.timeoutMs ?? 120_000}ms]`,
+        code: null,
+      });
+    }, opts.timeoutMs ?? 120_000);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+    child.on("error", (e) => {
+      finish({ stdout: "", stderr: e.message, code: null });
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({
+      finish({
         stdout: Buffer.concat(out).toString("utf8"),
         stderr: Buffer.concat(err).toString("utf8"),
         code,

@@ -136,6 +136,27 @@ export function classifyCommand(
 }
 
 /**
+ * Flags whose VALUE is the following word, so the next token is not the
+ * subcommand (ADR 0031). Without this, `git -C repo push` would scope to
+ * `git repo`.
+ */
+const FLAGS_WITH_VALUE = new Set([
+  "-c",
+  "-C",
+  "--git-dir",
+  "--work-tree",
+  "--cwd",
+  "--prefix",
+  "--namespace",
+  "--registry",
+  "--filter",
+  "-f",
+  "-o",
+  "-e",
+  "-p",
+]);
+
+/**
  * The authorization key for "always allow in this session" (ADR 0030).
  *
  * The old signature was the exact command text, so approving `git push origin
@@ -166,9 +187,18 @@ export function approvalScope(command: string): string {
     "dotnet",
   ]);
   if (scoped.has(head)) {
-    const sub = (parts[1] ?? "").toLowerCase();
-    // Skip flags so `git -C repo push` still scopes to `git push`.
-    if (sub && !sub.startsWith("-")) return `${head} ${sub}`;
+    // ADR 0031: actually SKIP flags instead of giving up on them. The old code
+    // returned the bare program name as soon as parts[1] started with "-", so
+    // `git -C repo push` scoped to `git` — approving it once then silently
+    // authorised `git reset --hard` and `git push -f` for the whole session.
+    let i = 1;
+    while (i < parts.length) {
+      const p = (parts[i] ?? "").toLowerCase();
+      if (!p.startsWith("-")) return `${head} ${p}`;
+      // Flags that consume the next word as their value.
+      if (FLAGS_WITH_VALUE.has(p)) i += 2;
+      else i += 1;
+    }
     return head;
   }
   return head;
@@ -270,6 +300,7 @@ export function buildBashTool(
             cwd,
             distro: info.distro,
             timeoutMs: timeout,
+            signal: ctx.signal,
           }).then((r) => {
             const out = redactSecrets(
               [

@@ -2,7 +2,7 @@
 
 我自己的 agent harness，从 0 手写。TypeScript + Node 22，**LongCat-2.5（默认）+ DeepSeek 双 provider 可切换**，TUI 状态栏型界面（[ADR 0007](docs/design/0007-tui-statusbar.md)）。
 
-> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md) · [0027 长任务连续性](docs/design/0027-long-task-continuity.md) · [0028 评审第二轮](docs/design/0028-review-round-2.md) · [0029 评审第三轮](docs/design/0029-review-round-3.md) · [0030 审批交互](docs/design/0030-hitl-ergonomics.md)。
+> **设计原则**：凡是影响使用效果的决策都先讨论确认，见 [ADR 0001](docs/design/0001-decisions.md) · [0002](docs/design/0002-decisions.md) · [0003 验证记录](docs/design/0003-offline-verification.md) · [0004 双 provider](docs/design/0004-longcat-provider.md) · [0005 max_tokens](docs/design/0005-max-tokens.md) · [0008 PTC](docs/design/0008-ptc.md) · [0009 锁与插话](docs/design/0009-lock-and-steering.md) · [0010 长期记忆](docs/design/0010-long-term-memory.md) · [0011 默认工作区](docs/design/0011-default-workplace.md) · [0012 子进程环境安全](docs/design/0012-child-process-env-hygiene.md) · [0013 /undo 一致性回滚](docs/design/0013-undo-checkpoint.md) · [0014 失败处理与流畅度](docs/design/0014-failure-and-fluidity.md) · [0015 探索子 Agent](docs/design/0015-explore-subagent.md) · [0016 DeepSeek 全家桶 API](docs/design/0016-deepseek-app-api.md) · [0017 文件输入](docs/design/0017-file-input.md) · [0018 瑞士极简 TUI](docs/design/0018-swiss-minimal-tui.md) · [0019 欢迎页](docs/design/0019-welcome-screen.md) · [0020 HITL 确认](docs/design/0020-hitl-confirmation.md) · [0021 思考链折叠](docs/design/0021-thinking-auto-fold.md) · [0022 模型选择](docs/design/0022-model-catalog.md) · [0023 TUI 重绘与长任务可靠性](docs/design/0023-tui-repaint-and-reliability.md) · [0024 思考尾随与运行指示](docs/design/0024-thinking-tail-and-activity.md) · [0025 HITL 端到端覆盖](docs/design/0025-hitl-coverage.md) · [0026 评审缺陷核实与修复](docs/design/0026-review-fixes.md) · [0027 长任务连续性](docs/design/0027-long-task-continuity.md) · [0028 评审第二轮](docs/design/0028-review-round-2.md) · [0029 评审第三轮](docs/design/0029-review-round-3.md) · [0030 审批交互](docs/design/0030-hitl-ergonomics.md) · [0031 评审第五轮](docs/design/0031-review-round-5.md)。
 
 ## 快速开始
 
@@ -38,7 +38,7 @@ pnpm dev --resume <id> "继续上次没做完的部分"
 ```bash
 pnpm run build     # tsc -> dist/
 pnpm run check     # tsc --noEmit
-pnpm test          # vitest（295 个测试，不需要 API key）
+pnpm test          # vitest（307 个测试，不需要 API key）
 ```
 
 ## 第一期的形态
@@ -104,7 +104,7 @@ test/
   ui.test.ts          22 个 TUI 测试（无方框/无 emoji/无行尾空格、diff、HITL、wrap、折叠）
   welcome.test.ts      7 个欢迎页测试（真实状态渲染、空能力省略、窄屏降级不溢出）
 docs/
-  design/0001..0030   已确认决策与验证记录
+  design/0001..0031   已确认决策与验证记录
   ARCHITECTURE-AND-ROADMAP.md     总架构与路线
   HARNESS-COMPARISON-AND-STACK.md 六个 harness 横向对比
   research/                       三份证据调研

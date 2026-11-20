@@ -31,8 +31,8 @@ export type DiffLine =
 
 export type ConfirmState = {
   summary: string;
-  /** Selected option index: 0=yes, 1=no, 2=always. */
-  selected: 0 | 1 | 2;
+  /** Selected option index: 0=yes, 1=no, 2=always, 3=cancel. */
+  selected: 0 | 1 | 2 | 3;
 };
 
 export type ThinkingState = {
