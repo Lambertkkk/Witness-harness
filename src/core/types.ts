@@ -50,6 +50,18 @@ export type Message =
 export type PermissionMode =
   "read-only" | "workspace-write" | "danger-full-access";
 
+/**
+ * The human's answer to an approval prompt (ADR 0030).
+ *
+ * `feedback` is present when the user refused and typed guidance; it is handed
+ * to the model verbatim so it can correct course instead of guessing.
+ */
+export type ApprovalAnswer = {
+  decision: "accept" | "decline" | "accept_session" | "cancel";
+  /** The user's own words explaining a refusal. */
+  feedback?: string;
+};
+
 export type Event =
   | {
       seq: Seq;
@@ -258,8 +270,17 @@ export type ToolContext = {
   permissionMode: PermissionMode;
   /** Emit progress (e.g. streaming partial output). */
   onUpdate?: (text: string) => void;
-  /** Ask the user for a one-shot approval. Returns false on any non-accept. */
-  askApproval: (reason: string) => Promise<boolean>;
+  /**
+   * Ask the user for a one-shot approval.
+   *
+   * ADR 0030: returns a structured answer instead of a bare boolean so a refusal
+   * can carry the user's own guidance back to the model ("不要删，改成移到 .bak"),
+   * and so "cancel the whole run" is distinguishable from "no to this one".
+   */
+  askApproval: (
+    reason: string,
+    opts?: { scope?: string },
+  ) => Promise<ApprovalAnswer>;
   /** Report a NEW file created by write_file (for end-of-run visibility). */
   onFileCreated?: (path: string) => void;
   /** Emit a UI-only stream event (e.g. sub-agent progress). */

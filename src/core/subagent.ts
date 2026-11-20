@@ -141,7 +141,7 @@ export async function runExploreSubagent(
     prompt: objective,
     signal,
     // Read-only toolset: never needs approval. Auto-accept keeps it unattended.
-    askApproval: async () => "accept",
+    askApproval: async () => ({ decision: "accept" as const }),
     onEvent: (e) => {
       if (e.type === "tool_start") {
         steps++;

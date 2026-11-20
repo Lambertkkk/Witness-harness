@@ -8,6 +8,7 @@ import type {
   ToolResult,
   CallId,
   ApprovalDecision,
+  ApprovalAnswer,
 } from "./types.js";
 import { asCallId } from "./types.js";
 import type { Session } from "./session.js";
@@ -74,12 +75,22 @@ export type RunInput = {
   attachments?: ContentBlock[];
   /** Abort the whole run. */
   signal: AbortSignal;
+  /**
+   * Abort the whole run from inside the loop (ADR 0030).
+   *
+   * The loop only receives a read-only `signal`, so when the human answers
+   * "cancel" at an approval prompt it cannot trip the controller itself. The
+   * caller supplies this so a cancel actually stops the run instead of being
+   * downgraded to a plain refusal that the model works around.
+   */
+  requestAbort?: () => void;
   /** One-shot approval answerer. */
   askApproval: (
     callId: CallId,
     name: string,
     reason: string,
-  ) => Promise<ApprovalDecision>;
+    opts?: { scope?: string },
+  ) => Promise<ApprovalAnswer>;
   /** Queued user input while running (steering = next-step, follow-up = next-turn). */
   steering?: () => string | undefined;
   followUp?: () => string | undefined;
@@ -674,7 +685,10 @@ export class AgentLoop {
         armTimer();
       };
 
-      const askApproval = async (reason: string): Promise<boolean> => {
+      const askApproval = async (
+        reason: string,
+        opts?: { scope?: string },
+      ): Promise<ApprovalAnswer> => {
         this.emit({ type: "approval_request", callId, name: c.name, reason });
         this.session.append({
           type: "approval/request",
@@ -684,10 +698,11 @@ export class AgentLoop {
         } as Omit<Event, "seq"> as Event);
         // D91: the human's decision time is not tool work time.
         pauseClock();
-        const d = await this.currentInput!.askApproval(
+        const ans = await this.currentInput!.askApproval(
           callId,
           c.name,
           reason,
+          opts,
         ).finally(resumeClock);
         // 'accept_session' is a CLI-level convenience (D21); downstream the
         // authorization is identical to a one-shot accept.
@@ -695,15 +710,20 @@ export class AgentLoop {
           type: "approval/decision",
           callId,
           decision:
-            d === "accept_session"
+            ans.decision === "accept_session"
               ? "accept_session"
-              : d === "accept"
+              : ans.decision === "accept"
                 ? "accept"
-                : d === "cancel"
+                : ans.decision === "cancel"
                   ? "cancel"
                   : "decline",
+          ...(ans.feedback ? { feedback: ans.feedback } : {}),
         } as Omit<Event, "seq"> as Event);
-        return d === "accept" || d === "accept_session";
+        // ADR 0030: "cancel" aborts the whole run, not just this tool call.
+        // Previously it returned false like a plain decline, so the model kept
+        // proposing alternatives while the user was trying to stop it.
+        if (ans.decision === "cancel") this.currentInput?.requestAbort?.();
+        return ans;
       };
 
       const ctx = makeToolContext(

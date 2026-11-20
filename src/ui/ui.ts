@@ -336,6 +336,8 @@ export function renderConfirm(c: NonNullable<ViewState["confirm"]>): string[] {
     { key: "[y]", label: "yes" },
     { key: "[n]", label: "no" },
     { key: "[a]", label: "always" },
+    // ADR 0030: cancel stops the whole run, not just this one tool call.
+    { key: "[c]", label: "cancel" },
   ];
   const rendered = opts
     .map((o, i) => {
@@ -346,11 +348,14 @@ export function renderConfirm(c: NonNullable<ViewState["confirm"]>): string[] {
     })
     .join("   ");
 
-  // No extra "press the key" caption: `[y]`/`[n]`/`[a]` already say it, and the
-  // footer documents Enter. The layout carries the instruction.
+  // No extra "press the key" caption: `[y]`/`[n]`/`[a]`/`[c]` already say it, and
+  // the footer documents Enter. The one thing the row cannot convey is that you
+  // may instead TYPE your reason, which changes the outcome entirely, so that
+  // gets a single short line rather than a paragraph.
   return [
     rail + T.warning(bold("confirm")) + "  " + T.secondary(c.summary),
     rail + T.warning("allow execution?") + "   " + rendered,
+    rail + T.muted("或直接输入修改要求"),
     "",
   ];
 }

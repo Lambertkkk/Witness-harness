@@ -44,7 +44,7 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     let asked = false;
     const ctx = makeToolContext(cfg, new AbortController().signal, async () => {
       asked = true;
-      return true;
+      return { decision: "accept" as const };
     });
     const r = await bash.execute({ command: "rm -rf /tmp/x" }, ctx);
     expect(r.isError).toBe(true);
@@ -59,7 +59,7 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     // `cat`/`ls` don't exist on Windows cmd.exe — use a cross-platform read-only
     // command so this test measures the POLICY, not the host OS's binaries.

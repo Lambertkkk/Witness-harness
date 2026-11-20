@@ -10,6 +10,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { Writable } from "node:stream";
 import type {
   ApprovalDecision,
+  ApprovalAnswer,
   CallId,
   Config,
   Provider,
@@ -217,8 +218,16 @@ class InteractiveState {
     fileId?: string;
     filename?: string;
   }[] = [];
-  signature(name: string, reason: string): string {
-    return `${name}\0${reason}`;
+  /**
+   * Key for "always allow in this session" (ADR 0030).
+   *
+   * Was `name\0reason` — the EXACT command text — so approving
+   * `git push origin feat-1` did not cover `git push origin feat-2`: every push
+   * prompted again and `[a] always` read as broken. The tools now pass a
+   * coarser `scope`; only fall back to the full reason when none is given.
+   */
+  signature(name: string, reason: string, scope?: string): string {
+    return scope ? `${name}\0${scope}` : `${name}\0${reason}`;
   }
 }
 const state = new InteractiveState();
@@ -685,13 +694,14 @@ async function askInteractive(
   _callId: CallId,
   name: string,
   reason: string,
-): Promise<ApprovalDecision> {
+  opts?: { scope?: string },
+): Promise<ApprovalAnswer> {
   const rl = state.rl;
-  if (!rl) return "decline";
-  const sig = state.signature(name, reason);
+  if (!rl) return { decision: "decline" };
+  const sig = state.signature(name, reason, opts?.scope);
   if (state.sessionApprovals.has(sig)) {
     output.write(pc.dim("  · 本会话已允许，自动放行\n"));
-    return "accept_session";
+    return { decision: "accept_session" };
   }
 
   const renderer = state.renderer;
@@ -748,7 +758,7 @@ async function askInteractive(
           return;
         }
         clearConfirmEcho(rl);
-        if (ch === "y" || ch === "n" || ch === "a") resolve(ch);
+        if (ch === "y" || ch === "n" || ch === "a" || ch === "c") resolve(ch);
         else if (k === "escape") resolve("n");
       };
       input.on("keypress", onKey);
@@ -765,13 +775,23 @@ async function askInteractive(
   rl.prompt();
 
   const a = answer.trim().toLowerCase();
+  const raw = answer.trim();
+  // ADR 0030: "decline with guidance". A plain "no" leaves the model guessing,
+  // so it retries three variations of the same bad idea. Any OTHER free text is
+  // taken as the user's instruction and handed to the model verbatim — typing
+  // "不要删，改成移到 .bak" is faster than declining and re-prompting.
+  const isCanned =
+    a === "" ||
+    ["y", "yes", "n", "no", "a", "always", "c", "cancel"].includes(a);
   const decision: ApprovalDecision =
     a === ""
       ? selected === 0
         ? "accept"
         : selected === 1
           ? "decline"
-          : "accept_session"
+          : selected === 2
+            ? "accept_session"
+            : "cancel"
       : a === "y" || a === "yes"
         ? "accept"
         : a === "a" || a === "always"
@@ -780,7 +800,9 @@ async function askInteractive(
             ? "cancel"
             : "decline";
   if (decision === "accept_session") state.sessionApprovals.add(sig);
-  return decision;
+  // Free text implies a refusal plus guidance.
+  if (!isCanned) return { decision: "decline", feedback: raw };
+  return { decision };
 }
 
 /** Erase the character readline echoed for a single-key confirmation. */
@@ -794,8 +816,8 @@ function clearConfirmEcho(rl: RLInterface): void {
   output.write("\r\x1b[2K");
 }
 
-function askJson(): Promise<ApprovalDecision> {
-  return Promise.resolve("decline");
+function askJson(): Promise<ApprovalAnswer> {
+  return Promise.resolve({ decision: "decline" });
 }
 
 // ---------- Runs ----------
@@ -871,6 +893,8 @@ async function runOnce(
       // ADR 0017: pending files become `file` blocks on the first user message.
       ...(attachments.length ? { attachments } : {}),
       signal: controller.signal,
+      // ADR 0030: let a "cancel" answer stop the whole run from inside the loop.
+      requestAbort: () => controller.abort(),
       askApproval: mode === "interactive" ? askInteractive : askJson,
       // P2 live steering: expose the interactive state's steering queue so the
       // loop can drain it at step boundaries mid-run.

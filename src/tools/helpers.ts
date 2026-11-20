@@ -15,6 +15,7 @@ import {
 } from "node:path";
 
 import type {
+  ApprovalAnswer,
   Config,
   StreamEvent,
   ToolContext,
@@ -78,7 +79,10 @@ function canonicalizeNearest(abs: string): string {
 export function makeToolContext(
   cfg: Config,
   signal: AbortSignal,
-  askApproval: (r: string) => Promise<boolean>,
+  askApproval: (
+    reason: string,
+    opts?: { scope?: string },
+  ) => Promise<ApprovalAnswer>,
   onUpdate?: (t: string) => void,
   onFileCreated?: (path: string) => void,
   emitEvent?: (e: StreamEvent) => void,
@@ -101,6 +105,30 @@ export function makeToolContext(
  *  - Successful large result -> spill to a file, return its PATH + short preview.
  *  - Failed large result -> head+tail excerpt only, NO path.
  */
+/**
+ * Build the tool result for a refusal (ADR 0030).
+ *
+ * When the user typed guidance, it goes back to the model verbatim. A bare
+ * "用户拒绝了" gives the model nothing to work with, so it retries variations of
+ * the same idea and the user has to refuse repeatedly.
+ */
+export function refusalResult(ans: ApprovalAnswer, what: string): ToolResult {
+  if (ans.decision === "cancel") {
+    return {
+      content: `用户中止了整个任务（在确认「${what}」时选择取消）。不要再继续尝试，停止并等待用户的新指示。`,
+      isError: true,
+    };
+  }
+  const fb = ans.feedback?.trim();
+  if (fb) {
+    return {
+      content: `用户拒绝了${what}，并给出了明确指示：${fb}\n请按这个指示调整方案，不要重复原来的做法。`,
+      isError: true,
+    };
+  }
+  return { content: `用户拒绝了${what}。`, isError: true };
+}
+
 export function finalizeResult(
   text: string,
   cfg: Config,

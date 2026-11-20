@@ -36,6 +36,7 @@ import type {
   Config,
   StreamEvent,
   ApprovalDecision,
+  ApprovalAnswer,
 } from "../src/core/types.js";
 import { loadConfig } from "../src/core/config.js";
 import { Session } from "../src/core/session.js";
@@ -65,6 +66,7 @@ let scenario:
   | "simple"
   | "one_tool"
   | "bash_once"
+  | "rm_once"
   | "reasoning_then_tool"
   | "long_run"
   | "identical_loop"
@@ -147,6 +149,22 @@ function respond(res: ServerResponse, body: CapturedRequest): void {
           "call_1",
           "write_file",
           JSON.stringify({ path: "out.txt", content: "integration-ok" }),
+        ),
+      );
+      res.write(chunk({}, "tool_calls"));
+    }
+  } else if (scenario === "rm_once") {
+    // `rm` is in SENSITIVE, so this genuinely reaches an HITL approval prompt
+    // under workspace-write. bash_once does not: a plain node -e is allowed.
+    if (last?.role === "tool") {
+      res.write(chunk({ content: "好的，已停止。" }));
+      res.write(chunk({}, "stop"));
+    } else {
+      res.write(
+        toolCallChunk(
+          "call_rm",
+          "bash",
+          JSON.stringify({ command: "rm -rf temp_cache" }),
         ),
       );
       res.write(chunk({}, "tool_calls"));
@@ -291,14 +309,14 @@ async function run(
   cfg: Config,
   session: Session,
   prompt: string,
-  ask?: (c: string) => Promise<ApprovalDecision>,
+  ask?: (c: string) => Promise<ApprovalAnswer>,
 ) {
   const events: StreamEvent[] = [];
   const loop = new AgentLoop(cfg, session);
   const result = await loop.run({
     prompt,
     signal: new AbortController().signal,
-    askApproval: ask ?? (async () => "accept"),
+    askApproval: ask ?? (async () => ({ decision: "accept" as const })),
     onEvent: (e) => events.push(e),
   });
   return { result, events };
@@ -328,7 +346,7 @@ describe("E2E against mock DeepSeek SSE", () => {
     await loop.run({
       prompt: "同一个问题",
       signal: new AbortController().signal,
-      askApproval: async () => "accept",
+      askApproval: async () => ({ decision: "accept" as const }),
       onEvent: () => {},
       resumeLastUserTurn: true,
     });
@@ -522,7 +540,7 @@ describe("E2E against mock DeepSeek SSE", () => {
     const result = await loop.run({
       prompt: "报告 token",
       signal: new AbortController().signal,
-      askApproval: async () => "accept",
+      askApproval: async () => ({ decision: "accept" as const }),
       onEvent: () => {},
     });
     expect(result.reason).toBe("completed");
@@ -543,7 +561,7 @@ describe("E2E against mock DeepSeek SSE", () => {
     const result = await loop.run({
       prompt: "看看当前目录",
       signal: new AbortController().signal,
-      askApproval: async () => "accept",
+      askApproval: async () => ({ decision: "accept" as const }),
       onEvent: () => {},
       // This steering function returns the message the second time it's called —
       // i.e. right after the first tool batch finishes, before the next model
@@ -592,12 +610,11 @@ describe("E2E against mock DeepSeek SSE", () => {
     cfg.toolTimeoutMs = 1500; // under the old clock this fired mid-confirm
     const { result, events } = await run(cfg, s, "跑一个自检命令", async () => {
       await new Promise((r) => setTimeout(r, 2200)); // human thinks 2.2s
-      return "accept";
+      return { decision: "accept" as const };
     });
     expect(result.reason).toBe("completed");
     const toolEnd = events.find((e) => e.type === "tool_end") as
-      | { ok: boolean }
-      | undefined;
+      { ok: boolean } | undefined;
     expect(toolEnd?.ok).toBe(true); // the command RAN instead of timing out
   });
 
@@ -606,7 +623,9 @@ describe("E2E against mock DeepSeek SSE", () => {
     const s = Session.create(cfg);
     // The loop must still complete cleanly when approvals are denied — no hang,
     // no unhandled rejection, and the model gets a denial result to react to.
-    const { result } = await run(cfg, s, "任意", async () => "decline");
+    const { result } = await run(cfg, s, "任意", async () => ({
+      decision: "decline" as const,
+    }));
     expect(["completed", "error"]).toContain(result.reason);
     const logLines = readFileSync(s.file, "utf8")
       .trim()
@@ -615,5 +634,39 @@ describe("E2E against mock DeepSeek SSE", () => {
     expect(
       logLines.some((l: { type: string }) => l.type === "approval/request"),
     ).toBe(false); // one_tool uses write_file, no approval
+  });
+  describe("approval feedback reaches the model (ADR 0030)", () => {
+    it("REGRESSION: the user's refusal guidance is in the tool result", async () => {
+      // A bare "用户拒绝了" left the model guessing, so it retried variations of
+      // the same bad command. The user's own words must come back verbatim.
+      scenario = "rm_once";
+      cfg.permissionMode = "workspace-write";
+      const s = Session.create(cfg);
+      await run(cfg, s, "跑个命令", async () => ({
+        decision: "decline" as const,
+        feedback: "不要删，改成移到 .bak 目录",
+      }));
+      const toolMsgs = s
+        .deriveMessages()
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      expect(toolMsgs.join("\n")).toContain("不要删，改成移到 .bak 目录");
+    });
+
+    it("cancel is recorded as cancel, not decline, in the event log", async () => {
+      scenario = "rm_once";
+      cfg.permissionMode = "workspace-write";
+      const s = Session.create(cfg);
+      await run(cfg, s, "跑个命令", async () => ({
+        decision: "cancel" as const,
+      }));
+      const decisions = readFileSync(s.file, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l))
+        .filter((e) => e.type === "approval/decision");
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0].decision).toBe("cancel");
+    });
   });
 });

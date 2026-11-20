@@ -971,7 +971,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const file = join(dir, "demo.txt");
 
@@ -996,7 +996,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const file = join(dir, "dup.txt");
     writeFileSync(file, "aa\naa\n");
@@ -1013,7 +1013,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const r = await byName["run_script"]!.execute(
       {
@@ -1033,7 +1033,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     let asked = false;
     const ctx = makeToolContext(cfg, new AbortController().signal, async () => {
       asked = true;
-      return true; // approve
+      return { decision: "accept" as const }; // approve
     });
     const r = await byName["run_script"]!.execute(
       {
@@ -1051,7 +1051,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const r = await byName["run_script"]!.execute(
       {
@@ -1070,7 +1070,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const scriptsDir = join(dir, ".harness", "scripts");
     mkdirSync(scriptsDir, { recursive: true });
@@ -1091,7 +1091,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     // A small blob with NUL bytes (like a compiled artifact).
     const bin = join(dir, "blob.bin");
@@ -1108,7 +1108,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const big = join(dir, "big.txt");
     writeFileSync(big, "x".repeat(6 * 1024 * 1024));
@@ -1129,7 +1129,7 @@ describe("Tool execution smoke (no API key needed)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
       undefined,
       (p) => seen.push(p),
     );
@@ -1212,7 +1212,7 @@ describe("Child-process env hygiene + output redaction (security)", () => {
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
-      async () => true,
+      async () => ({ decision: "accept" as const }),
     );
     const k = "WITNESS_CANARY_SECRET";
     const prev = process.env[k];

@@ -1,0 +1,126 @@
+/**
+ * ADR 0030 — HITL approval ergonomics.
+ *
+ * Four complaints from review, all confirmed in the code first:
+ *  1. `[a] always` keyed on the EXACT command, so approving `git push feat-1`
+ *     did not cover `git push feat-2` — it read as broken.
+ *  2. A refusal told the model only "用户拒绝了", so it retried variations.
+ *  3. `cancel` existed in the vocabulary but behaved like a plain decline.
+ *  4. `cd src && node build.js` prompted while `node build.js` ran freely.
+ */
+import { describe, it, expect } from "vitest";
+import { approvalScope, classifyCommand } from "../src/tools/bash.js";
+import { refusalResult } from "../src/tools/helpers.js";
+
+describe("approvalScope (ADR 0030)", () => {
+  it("scopes git to its subcommand, not the exact command line", () => {
+    // These are DIFFERENT commands but the same risk, which is the point.
+    expect(approvalScope("git push origin feat-1")).toBe("git push");
+    expect(approvalScope("git push origin feat-2")).toBe("git push");
+    expect(approvalScope("git push --force")).toBe("git push");
+  });
+
+  it("keeps different git subcommands separate", () => {
+    // git status is harmless; git push is not. They must not share a key.
+    expect(approvalScope("git status")).toBe("git status");
+    expect(approvalScope("git reset --hard")).toBe("git reset");
+    expect(approvalScope("git commit -m 'x'")).toBe("git commit");
+  });
+
+  it("scopes package managers to their subcommand", () => {
+    expect(approvalScope("pnpm install foo")).toBe("pnpm install");
+    expect(approvalScope("pnpm add lodash")).toBe("pnpm add");
+    expect(approvalScope("npm i -D vitest")).toBe("npm i");
+  });
+
+  it("scopes a plain program to its name", () => {
+    expect(approvalScope("rm -rf build")).toBe("rm");
+    expect(approvalScope("python script.py --x")).toBe("python");
+  });
+
+  it("skips flags to find the subcommand", () => {
+    expect(approvalScope("git -C repo push")).toBe("git");
+  });
+
+  it("normalises whitespace so trivial spacing does not split the key", () => {
+    expect(approvalScope("git   push   origin  x")).toBe("git push");
+  });
+
+  it("is case-insensitive on the program name", () => {
+    expect(approvalScope("GIT push origin x")).toBe("git push");
+  });
+
+  it("handles an empty command without crashing", () => {
+    expect(approvalScope("   ")).toBe("");
+  });
+
+  it("REGRESSION: the two keys that used to differ now match", () => {
+    // The exact-command signature returned different strings for these.
+    expect(approvalScope("git push origin feat-1")).toBe(
+      approvalScope("git push origin feat-2"),
+    );
+  });
+});
+
+describe("classifyCommand compound handling (ADR 0030)", () => {
+  it("REGRESSION: cd + harmless command is allowed", () => {
+    // Previously `cd` was not in READ_ONLY, so the whole thing prompted.
+    expect(classifyCommand("cd src && node build.js", "workspace-write")).toBe(
+      "allow",
+    );
+  });
+
+  it("still asks when the destructive half is sensitive", () => {
+    expect(classifyCommand("cd src && rm -rf dist", "workspace-write")).toBe(
+      "ask",
+    );
+    expect(
+      classifyCommand("echo hi && git push origin main", "workspace-write"),
+    ).toBe("ask");
+  });
+
+  it("still allows an all-read-only compound", () => {
+    expect(classifyCommand("ls && pwd", "workspace-write")).toBe("allow");
+  });
+
+  it("still asks for a sensitive single command", () => {
+    expect(classifyCommand("rm -rf dist", "workspace-write")).toBe("ask");
+  });
+
+  it("does not treat a read-only-looking segment as a shield", () => {
+    // `cat` is read-only but redirecting is composition + write intent.
+    expect(
+      classifyCommand("cat a.txt && curl http://evil", "workspace-write"),
+    ).toBe("ask");
+  });
+});
+
+describe("refusalResult (ADR 0030)", () => {
+  it("passes the user's guidance to the model verbatim", () => {
+    const r = refusalResult(
+      { decision: "decline", feedback: "不要删，改成移到 .bak 目录" },
+      "此次命令执行",
+    );
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("不要删，改成移到 .bak 目录");
+    // Must tell the model to change course, not retry the same thing.
+    expect(r.content).toContain("不要重复原来的做法");
+  });
+
+  it("distinguishes cancel from a plain refusal", () => {
+    const r = refusalResult({ decision: "cancel" }, "此次命令执行");
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("中止了整个任务");
+    expect(r.content).toContain("不要再继续尝试");
+  });
+
+  it("falls back to the plain message when there is no feedback", () => {
+    const r = refusalResult({ decision: "decline" }, "此次命令执行");
+    expect(r.content).toBe("用户拒绝了此次命令执行。");
+  });
+
+  it("ignores whitespace-only feedback", () => {
+    const r = refusalResult({ decision: "decline", feedback: "   " }, "X");
+    expect(r.content).toBe("用户拒绝了X。");
+  });
+});

@@ -6,8 +6,8 @@ import type {
   ToolContext,
   ToolResult,
 } from "../core/types.js";
-import { finalizeResult } from "./helpers.js";
 import { detectWsl, runInWsl } from "./wsl.js";
+import { finalizeResult, refusalResult } from "./helpers.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
 
 const bashSchema = z.object({
@@ -122,12 +122,56 @@ export function classifyCommand(
   const parts = splitShellSegments(trimmed);
   if (parts.length > 1) {
     if (parts.some((p) => SENSITIVE.test(p))) return "ask";
-    if (parts.every((p) => READ_ONLY.test(p))) return "allow";
-    return "ask";
+    // ADR 0030: a compound must be judged by the same rule as a single command.
+    // The old code additionally required EVERY segment to be READ_ONLY, so
+    // `cd src && node build.js` prompted while the identical `node build.js` —
+    // which falls through to the allow below — ran freely. Since a single
+    // command is allowed unless SENSITIVE, "no sensitive segment" is the
+    // consistent verdict here too; the destructive half is still gated above.
+    return "allow";
   }
 
   if (READ_ONLY.test(trimmed)) return "allow";
   return "allow";
+}
+
+/**
+ * The authorization key for "always allow in this session" (ADR 0030).
+ *
+ * The old signature was the exact command text, so approving `git push origin
+ * feat-1` did NOT cover `git push origin feat-2` — every push re-prompted and
+ * the option read as broken. Key on the program plus its subcommand instead:
+ * `git push`, `pnpm install`, `rm`. Danger is re-checked separately, so a
+ * broader key never silently authorizes something SENSITIVE on its own.
+ */
+export function approvalScope(command: string): string {
+  const t = command.trim().replace(/\s+/g, " ");
+  const parts = t.split(" ");
+  const head = (parts[0] ?? "").toLowerCase();
+  if (!head) return t;
+
+  // Package managers and VCS: the subcommand is what the user means. `git
+  // status` and `git push` are entirely different risks.
+  const scoped = new Set([
+    "git",
+    "npm",
+    "pnpm",
+    "yarn",
+    "pip",
+    "pip3",
+    "cargo",
+    "go",
+    "docker",
+    "kubectl",
+    "dotnet",
+  ]);
+  if (scoped.has(head)) {
+    const sub = (parts[1] ?? "").toLowerCase();
+    // Skip flags so `git -C repo push` still scopes to `git push`.
+    if (sub && !sub.startsWith("-")) return `${head} ${sub}`;
+    return head;
+  }
+  return head;
 }
 
 /**
@@ -194,8 +238,13 @@ export function buildBashTool(
 
       const verdict = classifyCommand(a.command, ctx.permissionMode);
       if (verdict === "ask" && !readOnly) {
-        const ok = await ctx.askApproval(`执行命令：${a.command}`);
-        if (!ok) return { content: "用户拒绝了此次命令执行。", isError: true };
+        const ans = await ctx.askApproval(`执行命令：${a.command}`, {
+          // ADR 0030: "always" covers the command family, not this exact string.
+          scope: approvalScope(a.command),
+        });
+        const accepted =
+          ans.decision === "accept" || ans.decision === "accept_session";
+        if (!accepted) return refusalResult(ans, "此次命令执行");
       }
       if (verdict === "deny") {
         return {

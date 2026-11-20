@@ -39,7 +39,7 @@ async function run(command: string) {
     workspaceRoot: dir,
     signal: new AbortController().signal,
     permissionMode: "danger-full-access",
-    askApproval: async () => true,
+    askApproval: async () => ({ decision: "accept" as const }),
     resolvePath: (p: string) => resolve(dir, p),
   };
   try {

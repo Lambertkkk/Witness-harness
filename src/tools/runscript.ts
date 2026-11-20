@@ -8,7 +8,7 @@ import type {
   ToolContext,
   ToolResult,
 } from "../core/types.js";
-import { finalizeResult } from "./helpers.js";
+import { finalizeResult, refusalResult } from "./helpers.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
 
 const runScriptSchema = z.object({
@@ -66,12 +66,22 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           ? "ask"
           : "allow";
       if (verdict === "ask") {
-        const ok = await ctx.askApproval(
-          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符，含危险操作）：${a.code.slice(0, 120)}`,
+        // ADR 0030: this used to show the first 120 characters and hide the
+        // rest, so approving a destructive script meant rubber-stamping the part
+        // you could not see. Show the WHOLE script, capped generously, and say
+        // so explicitly when the cap bites.
+        const HEAD = 2000;
+        const shown =
+          a.code.length <= HEAD
+            ? a.code
+            : `${a.code.slice(0, HEAD)}\n… 后面还有 ${a.code.length - HEAD} 字符未显示`;
+        const ans = await ctx.askApproval(
+          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符，含危险操作）：\n${shown}`,
+          { scope: `script:${isPy ? "python" : "node"}` },
         );
-        if (!ok) {
-          return { content: "用户拒绝了此脚本的运行。", isError: true };
-        }
+        const accepted =
+          ans.decision === "accept" || ans.decision === "accept_session";
+        if (!accepted) return refusalResult(ans, "此脚本的运行");
       }
 
       // Write the script into the workspace temp area so fs is confined.
