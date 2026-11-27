@@ -49,8 +49,8 @@ export function buildExploreSubagentTool(
       "子 Agent **没有写权限**，不能改文件；需要改动请你自己动手。" +
       `单个子 Agent 最多 ${SUBAGENT_MAX_STEPS} 步。`,
     parameters: toJSONSchema(exploreSchema),
-    // Serialize: sub-agents are heavy and their progress lines would interleave.
-    parallel: false,
+    // ADR 0033: allow parallel exploration subagents (batch-grouped by loop)
+    parallel: true,
     category: "read",
     async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
       const a = exploreSchema.parse(args);

@@ -40,7 +40,7 @@ describe("Welcome screen (ADR 0019)", () => {
       .join("\n");
 
     // what: brand + model + permission + thinking
-    expect(out).toContain("HARNESS");
+    expect(out).toContain("WITNESS");
     expect(out).toContain("deepseek-flash");
     expect(out).toContain("workspace-write");
     expect(out).toContain("thinking");

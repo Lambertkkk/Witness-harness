@@ -32,49 +32,74 @@ export type InstructionSource = {
  * Global text is placed FIRST so project rules take precedence by recency.
  */
 export function loadInstructionSources(cfg: Config): InstructionSource[] {
-  const sources: InstructionSource[] = [];
   const budget = cfg.instructionMaxBytes;
   let used = 0;
 
-  const add = (
-    scope: "global" | "project",
-    name: string,
-    path: string,
-  ): void => {
-    if (!existsSync(path)) return;
-    if (statSync(path).size > budget) {
-      sources.push({
-        scope,
+  // Process project-level files FIRST for budget allocation so global instructions cannot starve project rules
+  const projectSources: InstructionSource[] = [];
+  for (const name of cfg.instructionFiles) {
+    const p = join(cfg.cwd, name);
+    if (!existsSync(p)) continue;
+    if (statSync(p).size > budget) {
+      projectSources.push({
+        scope: "project",
         name,
-        path,
+        path: p,
         text: "",
         skipped: `${name} 超过大小上限，已跳过`,
       });
-      return;
+      continue;
     }
-    const text = readFileSync(path, "utf8").trim();
-    if (!text) return;
+    const text = readFileSync(p, "utf8").trim();
+    if (!text) continue;
     if (used + text.length > budget) {
-      sources.push({
-        scope,
+      projectSources.push({
+        scope: "project",
         name,
-        path,
+        path: p,
         text: "",
         skipped: `${name} 因总大小上限被截断`,
       });
-      return;
+      continue;
     }
     used += text.length;
-    sources.push({ scope, name, path, text });
-  };
+    projectSources.push({ scope: "project", name, path: p, text });
+  }
 
-  // User-level FIRST (stable, cross-project).
-  add("global", "AGENTS.md (全局)", globalInstructionsFile());
-  // Project-level SECOND (more specific, wins by recency).
-  for (const name of cfg.instructionFiles)
-    add("project", name, join(cfg.cwd, name));
+  // Then process global instructions with remaining budget
+  const globalSources: InstructionSource[] = [];
+  const globalPath = globalInstructionsFile();
+  if (existsSync(globalPath)) {
+    const name = "AGENTS.md (全局)";
+    if (statSync(globalPath).size > budget) {
+      globalSources.push({
+        scope: "global",
+        name,
+        path: globalPath,
+        text: "",
+        skipped: `${name} 超过大小上限，已跳过`,
+      });
+    } else {
+      const text = readFileSync(globalPath, "utf8").trim();
+      if (text) {
+        if (used + text.length > budget) {
+          globalSources.push({
+            scope: "global",
+            name,
+            path: globalPath,
+            text: "",
+            skipped: `${name} 因总大小上限被截断`,
+          });
+        } else {
+          used += text.length;
+          globalSources.push({ scope: "global", name, path: globalPath, text });
+        }
+      }
+    }
+  }
 
-  return sources;
+  // Return global sources FIRST, followed by project sources (so project rules win by recency in LLM context)
+  return [...globalSources, ...projectSources];
 }
 
 export function loadInstructions(cfg: Config): string {

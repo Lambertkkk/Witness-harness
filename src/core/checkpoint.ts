@@ -197,6 +197,13 @@ export class ShadowRepo {
     return commit.out;
   }
 
+  /** Return HEAD commit hash or null if no commits yet or git error. */
+  headCommit(): string | null {
+    if (!this.ensure()) return null;
+    const r = this.git(["rev-parse", "--verify", "HEAD"]);
+    return r.ok && r.out ? r.out : null;
+  }
+
   /** Restore the workspace to a given commit. Returns false on git failure. */
   restore(commit: string): boolean {
     if (!this.ensure()) return false;
@@ -262,33 +269,44 @@ export async function undoLastTurn(
     ? (rollbacks[rollbacks.length - 1]!.atSeq as number)
     : Number.POSITIVE_INFINITY;
 
-  const checkpoints = events.filter(
+  const turns = events.filter(
     (e): e is Extract<Event, { type: "turn/start" }> =>
       e.type === "turn/start" &&
-      !!e.workspaceCommit &&
       (e.seq as number) <= cutoff,
   );
-  if (!checkpoints.length) return { ok: false, reason: "no-checkpoint" };
+  if (!turns.length) return { ok: false, reason: "no-checkpoint" };
 
-  const target = checkpoints[checkpoints.length - 1]!;
+  const target = turns[turns.length - 1]!;
   const atSeq = (target.seq as number) - 1;
-  const commit = target.workspaceCommit!;
 
-  // Restore disk FIRST. If it fails, do NOT touch the conversation — better to
-  // keep the two in their current (matching) state than to desync them.
-  if (!repo.restore(commit)) return { ok: false, reason: "restore-failed" };
+  // ADR 0035: Checkpoint may be on turn/start (legacy) or turn/checkpoint (lazy CoW).
+  const turnCheckpoint = events.find(
+    (e): e is Extract<Event, { type: "turn/checkpoint" }> =>
+      e.type === "turn/checkpoint" &&
+      e.turnId === target.turnId &&
+      (e.seq as number) <= cutoff,
+  );
+  const commit = target.workspaceCommit ?? turnCheckpoint?.workspaceCommit;
+
+  if (commit) {
+    // Restore disk FIRST. If it fails, do NOT touch the conversation — better to
+    // keep the two in their current (matching) state than to desync them.
+    if (!repo.restore(commit)) return { ok: false, reason: "restore-failed" };
+  }
+
+  const effectiveCommit = commit ?? repo.headCommit() ?? "clean";
 
   session.append({
     type: "thread/rollback",
     atSeq: atSeq as Seq,
     toTurnId: target.turnId,
-    workspaceCommit: commit,
+    workspaceCommit: effectiveCommit,
   } as Omit<Event, "seq"> as Event);
 
   return {
     ok: true,
     toTurnId: target.turnId,
-    commit,
+    commit: effectiveCommit,
     atSeq,
     files: await repo.fileCount(),
   };

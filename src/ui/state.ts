@@ -35,6 +35,12 @@ export type ConfirmState = {
   selected: 0 | 1 | 2 | 3;
 };
 
+export type CompletionState = {
+  items: { label: string; hint?: string }[];
+  selected: number;
+  hintLine?: string;
+};
+
 export type ThinkingState = {
   text: string;
   startedAt: number;
@@ -72,6 +78,7 @@ export class ViewState {
   private toolIndex = new Map<string, ToolRun>();
 
   confirm: ConfirmState | null = null;
+  completion: CompletionState | null = null;
 
   /** Streaming assistant text buffer (rendered above the composer). */
   answer = "";
@@ -99,6 +106,7 @@ export class ViewState {
     this.tools = [];
     this.toolIndex.clear();
     this.confirm = null;
+    this.completion = null;
     this.answer = "";
     this.running = true;
     this.startedAt = Date.now();

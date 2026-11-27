@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type {
   Config,
   ContentBlock,
@@ -7,6 +8,7 @@ import type {
   ToolDef,
   ToolResult,
   CallId,
+  TurnId,
   ApprovalDecision,
   ApprovalAnswer,
 } from "./types.js";
@@ -21,6 +23,7 @@ import { buildExploreSubagentTool } from "../tools/subagent.js";
 import { makeToolContext, finalizeResult } from "../tools/helpers.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 import { classifyFailure } from "./failure.js";
+import { runVerificationCommand, formatDiagnosticOutput } from "./verification.js";
 
 /**
  * Hard ceiling for model round-trips inside ONE turn. Long tasks legitimately
@@ -125,7 +128,7 @@ function skippedResult(
 
 export class AgentLoop {
   private adapter: DeepSeekAdapter;
-  private tools: ToolDef[];
+  readonly tools: ToolDef[];
   private systemPrompt: string;
   private context: ContextManager;
   private loopDetector: LoopDetector;
@@ -136,15 +139,53 @@ export class AgentLoop {
   readonly shadow: ShadowRepo;
   /** Files newly created by write_file in the current run (visibility only). */
   private createdFiles = new Set<string>();
+  /** Files modified or created in the current run (for verification hooks). */
+  private modifiedFiles = new Set<string>();
+  /** Number of times the Stop Hook verification gate has failed and re-opened the turn. */
+  private verifyGateAttempts = 0;
+  /** ADR 0035/0036: In-flight snapshot promise to guard concurrent modifying tools. */
+  private snapshotPromise: Promise<string | undefined> | null = null;
+  private maxSteps: number;
+  private allowAutoContinue: boolean;
+
+  /**
+   * ADR 0035/0036: Lazy Copy-on-Write workspace checkpoint.
+   * Defers shadow-git snapshot until the first modifying tool execution in a turn.
+   * Concurrent tools in the same batch await the same in-flight snapshot promise.
+   */
+  private async ensureSnapshot(turnId: TurnId): Promise<string | undefined> {
+    if (this.snapshotPromise) return this.snapshotPromise;
+    this.snapshotPromise = (async () => {
+      const commit =
+        (await this.shadow.snapshot(`turn ${turnId}`)) ?? undefined;
+      if (commit) {
+        this.session.append({
+          type: "turn/checkpoint",
+          turnId,
+          workspaceCommit: commit,
+        } as Omit<Event, "seq"> as Event);
+      }
+      return commit;
+    })();
+    return this.snapshotPromise;
+  }
 
   constructor(
     private cfg: Config,
     private session: Session,
     extraTools: ToolDef[] = [],
     extraPromptSections: string[] = [],
-    opts: { allowSubagent?: boolean } = {},
+    opts: {
+      allowSubagent?: boolean;
+      adapter?: DeepSeekAdapter;
+      tools?: ToolDef[];
+      maxSteps?: number;
+      allowAutoContinue?: boolean;
+    } = {},
   ) {
-    this.adapter = new DeepSeekAdapter(cfg);
+    this.maxSteps = opts.maxSteps ?? MAX_STEPS;
+    this.allowAutoContinue = opts.allowAutoContinue ?? true;
+    this.adapter = opts.adapter ?? new DeepSeekAdapter(cfg);
     this.adapter.onRetry = (attempt, maxRetries, delayMs, status) =>
       this.emit({ type: "retry", attempt, maxRetries, delayMs, status });
     // ADR 0016: server web tools require thinking mode (live-verified 400).
@@ -160,17 +201,19 @@ export class AgentLoop {
           "内置联网工具需要思考模式，当前已关闭，本轮不会联网。用 /think on 开启后再试。",
       });
     };
-    this.tools = [
-      ...buildTools(cfg, {
-        onTodos: (t) => this.currentInput?.onTodos?.(t),
-      }),
-      // ADR 0015: only the TOP-level agent may dispatch sub-agents
-      // (allowSubagent defaults to true). Child loops pass false -> no recursion.
-      ...(opts.allowSubagent === false
-        ? []
-        : [buildExploreSubagentTool(cfg, session)]),
-      ...extraTools,
-    ];
+    this.tools = opts.tools
+      ? [...opts.tools, ...extraTools]
+      : [
+          ...buildTools(cfg, {
+            onTodos: (t) => this.currentInput?.onTodos?.(t),
+          }),
+          // ADR 0015: only the TOP-level agent may dispatch sub-agents
+          // (allowSubagent defaults to true). Child loops pass false -> no recursion.
+          ...(opts.allowSubagent === false
+            ? []
+            : [buildExploreSubagentTool(cfg, session)]),
+          ...extraTools,
+        ];
     this.systemPrompt =
       buildSystemPrompt(cfg, this.tools) +
       (extraPromptSections.length
@@ -215,6 +258,8 @@ export class AgentLoop {
   async run(input: RunInput): Promise<RunResult> {
     this.currentInput = input;
     this.createdFiles.clear(); // per-run visibility, not persisted history
+    this.modifiedFiles.clear();
+    this.verifyGateAttempts = 0;
     const { signal } = input;
     this.emit({ type: "agent_start", sessionId: this.session.id });
     this.logHeader(this.cfg.permissionMode);
@@ -238,15 +283,11 @@ export class AgentLoop {
         }
 
         const turnId = this.session.newTurnId();
-        // Snapshot the workspace BEFORE the turn runs. This is the restore
-        // point /undo uses to keep disk state in sync with the conversation.
-        const workspaceCommit =
-          (await this.shadow.snapshot(`turn ${turnId}`)) ?? undefined;
+        this.snapshotPromise = null;
         this.session.append({
           type: "turn/start",
           turnId,
           trigger: prompt === input.prompt ? "user" : "steer",
-          ...(workspaceCommit ? { workspaceCommit } : {}),
         } as Omit<Event, "seq"> as Event);
         if (skipUserAppend) {
           skipUserAppend = false; // only the first turn reuses the old message
@@ -282,6 +323,7 @@ export class AgentLoop {
           // detector stopped it (auto-continuing a stuck loop makes it worse).
           if (
             finalReason === "budget" &&
+            this.allowAutoContinue &&
             !this.budgetStuckInLoop &&
             !signal.aborted &&
             budgetContinues < MAX_BUDGET_CONTINUES
@@ -291,7 +333,7 @@ export class AgentLoop {
               type: "notice",
               level: "warn",
               message:
-                `单轮步数预算已用完（${MAX_STEPS} 步），自动继续未完成的任务` +
+                `单轮步数预算已用完（${this.maxSteps} 步），自动继续未完成的任务` +
                 `（${budgetContinues}/${MAX_BUDGET_CONTINUES}）`,
             });
             prompt = "继续";
@@ -362,6 +404,7 @@ export class AgentLoop {
   ): Promise<RunResult["reason"]> {
     let step = 0;
     this.budgetStuckInLoop = false;
+    let lastBatchHadError = false;
 
     // Soft heartbeat: a single-line "still working" indicator so a slow model
     // or a long tool doesn't look like a frozen TUI. Emits `waiting` every 2s;
@@ -389,7 +432,7 @@ export class AgentLoop {
     let nudges = 0;
 
     try {
-      while (step++ < MAX_STEPS) {
+      while (step++ < this.maxSteps) {
         if (signal.aborted) return "aborted";
 
         // Zero-LLM-cost compaction before each model request.
@@ -398,7 +441,30 @@ export class AgentLoop {
         }
 
         markPhase("stream");
-        const stream = this.adapter.stream(this.messages(), this.tools, signal);
+
+        // ADR 0036: Adaptive Phase-based Thinking (/think auto).
+        // Step 1: full thinking for planning and problem decomposition.
+        // Step 2+: intermediate execution steps minimize reasoning overhead.
+        // Error / verification recovery: re-enable full thinking to diagnose and fix.
+        let stepThinking = this.cfg.thinking;
+        let stepReasoningEffort = this.cfg.reasoningEffort;
+        if (this.cfg.thinking && this.cfg.thinkingMode === "auto") {
+          const isFirstStep = step === 1;
+          if (isFirstStep || lastBatchHadError || this.verifyGateAttempts > 0) {
+            stepThinking = true;
+            stepReasoningEffort = "high";
+          } else {
+            stepThinking = false;
+            stepReasoningEffort = "low";
+          }
+        }
+
+        const stream = this.adapter.stream(
+          this.messages(),
+          this.tools,
+          signal,
+          { thinking: stepThinking, reasoningEffort: stepReasoningEffort },
+        );
         let done: Awaited<ReturnType<typeof stream.next>> | undefined;
         let content = "";
         let reasoning: string | undefined;
@@ -542,6 +608,65 @@ export class AgentLoop {
             this.emit({ type: "notice", level: "info", message: "继续执行…" });
             continue;
           }
+
+          // ADR 0033: Stop Hook / Verification Gate
+          const maxRetries = this.cfg.maxVerifyRetries ?? 2;
+          if (
+            this.cfg.verifyCommand &&
+            this.modifiedFiles.size > 0 &&
+            this.verifyGateAttempts < maxRetries &&
+            !signal.aborted
+          ) {
+            this.emit({
+              type: "verification_start",
+              command: this.cfg.verifyCommand,
+              kind: "gate",
+            });
+            this.emit({
+              type: "notice",
+              level: "info",
+              message: `正在执行验证门禁：${this.cfg.verifyCommand}…`,
+            });
+            const vRes = await runVerificationCommand(
+              this.cfg.verifyCommand,
+              this.cfg.cwd,
+              60_000,
+              signal,
+            );
+            this.emit({
+              type: "verification_end",
+              command: this.cfg.verifyCommand,
+              kind: "gate",
+              ok: vRes.ok,
+              durationMs: vRes.durationMs,
+            });
+
+            if (!vRes.ok) {
+              this.verifyGateAttempts++;
+              const formatted = formatDiagnosticOutput(vRes.output, 80);
+              this.emit({
+                type: "notice",
+                level: "warn",
+                message: `验证门禁未通过 (${this.verifyGateAttempts}/${maxRetries})，自动打回修复…`,
+              });
+              this.session.append({
+                type: "item/user",
+                turnId,
+                content:
+                  `【验证门禁未通过】在任务完成前执行了项目验证命令 \`${this.cfg.verifyCommand}\`，结果失败 (exit code: ${vRes.exitCode})。\n` +
+                  `报错日志如下：\n\`\`\`\n${formatted}\n\`\`\`\n` +
+                  `请仔细分析上述失败信息，直接使用工具修改修复代码，直到测试或检查通过。不要只在文本里解释。`,
+              } as Omit<Event, "seq"> as Event);
+              continue;
+            } else {
+              this.emit({
+                type: "notice",
+                level: "info",
+                message: `✅ 项目验证门禁已通过 (${vRes.durationMs}ms)`,
+              });
+            }
+          }
+
           return "completed";
         }
 
@@ -559,6 +684,7 @@ export class AgentLoop {
 
         markPhase("tool");
         const batch = await this.executeBatch(toolCalls, turnId, signal);
+        lastBatchHadError = batch.some((r) => !r.ok);
         for (const r of batch) {
           this.session.append({
             type: "item/toolResult",
@@ -743,7 +869,10 @@ export class AgentLoop {
         signal,
         askApproval,
         undefined,
-        (path) => this.createdFiles.add(path),
+        (path) => {
+          this.createdFiles.add(path);
+          this.modifiedFiles.add(path);
+        },
         (e) => this.emit(e),
       );
       let res: ToolResult;
@@ -756,10 +885,25 @@ export class AgentLoop {
           armTimer();
         });
         try {
+          // ADR 0035: Lazy Copy-on-Write snapshot before first modifying tool
+          if (
+            tool.category === "write" ||
+            tool.name === "run_script" ||
+            tool.name === "bash"
+          ) {
+            await this.ensureSnapshot(turnId);
+          }
           res = await Promise.race([
             Promise.resolve(tool.execute(args, ctx)),
             timeoutPromise,
           ]);
+          if (!res.isError) {
+            if (res.details?.path) this.modifiedFiles.add(String(res.details.path));
+            else if (tool.category === "write") {
+              const p = (args as { path?: string })?.path;
+              if (p) this.modifiedFiles.add(p);
+            }
+          }
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -838,10 +982,42 @@ export class AgentLoop {
       let j = i;
       while (j < calls.length && isParallel(calls[j]!)) j++;
       const run = calls.slice(i, j);
+
+      // ADR 0036: Path-bucketed concurrency.
+      // Calls targeting the SAME file path must run sequentially in source order.
+      // Calls targeting DIFFERENT paths (or path-independent tools) run in parallel.
+      const FILE_OPS = new Set(["read_file", "write_file", "edit_file"]);
+      const getCallTargetPath = (c: {
+        name: string;
+        arguments: string;
+      }): string | null => {
+        if (!FILE_OPS.has(c.name)) return null;
+        try {
+          const parsed = JSON.parse(c.arguments || "{}");
+          if (typeof parsed.path === "string" && parsed.path.trim()) {
+            const abs = resolve(this.cfg.cwd, parsed.path.trim());
+            return process.platform === "win32" ? abs.toLowerCase() : abs;
+          }
+        } catch {
+          // ignore
+        }
+        return null;
+      };
+
+      const pathChains = new Map<string, Promise<unknown>>();
       for (let k = 0; k < run.length; k += this.cfg.maxParallelToolCalls) {
         if (signal.aborted) break;
         const chunk = run.slice(k, k + this.cfg.maxParallelToolCalls);
-        const rs = await Promise.all(chunk.map(runOne));
+        const rs = await Promise.all(
+          chunk.map(async (c) => {
+            const targetPath = getCallTargetPath(c);
+            if (!targetPath) return runOne(c);
+            const prev = pathChains.get(targetPath) ?? Promise.resolve();
+            const current = prev.then(() => runOne(c));
+            pathChains.set(targetPath, current.catch(() => {}));
+            return current;
+          }),
+        );
         for (const c of chunk) {
           const r = rs.find((x) => (x.callId as string) === c.id);
           if (r) out.push(r);
@@ -859,6 +1035,53 @@ export class AgentLoop {
 
     // Restore assistant source order across the whole batch.
     const byId = new Map(out.map((r) => [r.callId as string, r]));
+
+    // ADR 0033: Batch-Tail Diagnostics Hook
+    const hasSuccessfulWrite = calls.some((c) => {
+      const tool = registry.get(c.name);
+      const res = byId.get(c.id);
+      return tool?.category === "write" && res?.ok;
+    });
+
+    if (
+      hasSuccessfulWrite &&
+      this.cfg.postEditCommand &&
+      !signal.aborted &&
+      this.modifiedFiles.size > 0
+    ) {
+      this.emit({
+        type: "verification_start",
+        command: this.cfg.postEditCommand,
+        kind: "diagnostic",
+      });
+      const diag = await runVerificationCommand(
+        this.cfg.postEditCommand,
+        this.cfg.cwd,
+        15_000,
+        signal,
+      );
+      this.emit({
+        type: "verification_end",
+        command: this.cfg.postEditCommand,
+        kind: "diagnostic",
+        ok: diag.ok,
+        durationMs: diag.durationMs,
+      });
+
+      if (!diag.ok && diag.output) {
+        const lastWriteCall = [...calls]
+          .reverse()
+          .find((c) => registry.get(c.name)?.category === "write");
+        if (lastWriteCall) {
+          const targetRes = byId.get(lastWriteCall.id);
+          if (targetRes) {
+            const formatted = formatDiagnosticOutput(diag.output, 60);
+            targetRes.content += `\n\n⚠️ [Post-Edit 增量诊断警告]: 执行 \`${this.cfg.postEditCommand}\` 检测到异常：\n\`\`\`\n${formatted}\n\`\`\`\n请在下一步中修复该问题。`;
+          }
+        }
+      }
+    }
+
     return calls
       .map((c) => byId.get(c.id))
       .filter((r): r is (typeof out)[number] => !!r);

@@ -7,7 +7,7 @@
  * model to re-read the file.
  */
 import { describe, it, expect } from "vitest";
-import { locateForEdit } from "../src/tools/filesystem.js";
+import { locateForEdit, formatEditSnippet } from "../src/tools/filesystem.js";
 
 describe("locateForEdit (ADR 0029)", () => {
   it("level 0: exact match is reported as exact", () => {
@@ -144,5 +144,30 @@ describe("REGRESSION: in-line fuzzy match must not swallow the line (ADR 0031)",
         hay.slice(0, r.index) + "deep = 2;" + hay.slice(r.index + r.length);
       expect(out.trim()).toBe("deep = 2;");
     }
+  });
+
+  it("REGRESSION: multi-line fuzzy match refuses when last line is only partially matched", () => {
+    // Needle has trailing spaces on line 1 so exact match fails and fuzzy triggers.
+    // Line 2 in file has subsequent code `extra = 1;`.
+    // Needle only contains `line 2;` without `extra = 1;`.
+    // Must NOT widen to whole last line and swallow `extra = 1;`.
+    const hay = "line 1\nline 2; extra = 1;\n";
+    const needle = "line 1  \nline 2;";
+    const r = locateForEdit(hay, needle);
+    expect(r.count).toBe(0);
+  });
+
+  it("formatEditSnippet renders line numbers and bounded context around modified region", () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+    const text = lines.join("\n");
+    // Modify line 15
+    const idx = text.indexOf("line 15");
+    const snippet = formatEditSnippet(text, idx, "line 15".length, 3);
+    expect(snippet).toContain("--- 修改后局部上下文");
+    expect(snippet).toContain("15 | line 15");
+    expect(snippet).toContain("12 | line 12");
+    expect(snippet).toContain("18 | line 18");
+    // Outside padding should be excluded
+    expect(snippet).not.toContain("10 | line 10");
   });
 });

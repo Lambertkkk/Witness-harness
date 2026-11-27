@@ -19,6 +19,7 @@ import {
   width,
   clip,
   pad,
+  isColorEnabled,
 } from "./theme.js";
 import type { DiffLine, ToolRun, ViewState } from "./state.js";
 
@@ -65,7 +66,7 @@ export function renderWelcome(w: WelcomeInfo, cols: number): string[] {
   // --- 1. Brand line -------------------------------------------------------
   // Priority when space is tight: brand > model > permission > thinking.
   const seg = (s: string) => T.muted(s);
-  const parts: string[] = [bold(T.primary("HARNESS"))];
+  const parts: string[] = [bold(T.primary("WITNESS"))];
   const add = (s: string) => {
     const candidate = parts.join(seg(`  ${G.mid}  `)) + seg(`  ${G.mid}  `) + s;
     if (width(candidate) <= cols - 2) parts.push(s);
@@ -148,7 +149,7 @@ export function renderHeader(v: ViewState, cols: number, tick = 0): string[] {
   const elapsed =
     v.running && v.startedAt ? fmtDuration(Date.now() - v.startedAt) : "";
   const left = [
-    bold(T.primary("HARNESS")),
+    bold(T.primary("WITNESS")),
     T.secondary(v.model || "—"),
     T.muted(v.branch || ""),
     elapsed ? T.accent(elapsed) : "",
@@ -213,8 +214,13 @@ function fmtTokens(n: number): string {
 // ---------- B. Stream ----------
 
 export function renderUserInput(prompt: string): string[] {
-  const first = `${MARGIN}${T.accent(G.caret)} ${bold(T.primary(prompt))}`;
-  return [first, ""];
+  const lines = prompt.split(/\r?\n/);
+  const out = lines.map((line, i) => {
+    const prefix = i === 0 ? `${MARGIN}${T.accent(G.caret)} ` : `${MARGIN}  `;
+    return `${prefix}${bold(T.primary(line))}`;
+  });
+  out.push("");
+  return out;
 }
 
 export function renderThinking(v: ViewState, tick: number): string[] {
@@ -388,25 +394,36 @@ export function renderWaiting(v: ViewState): string[] {
   ];
 }
 
-/** Completion popup drawn above the composer (no border, dark block only). */
+/** Completion popup drawn below/above the composer (no border, dark block only). */
 export function renderCompletions(
   items: { label: string; hint?: string }[],
   selected: number,
   cols: number,
 ): string[] {
   if (!items.length) return [];
+  const labelW = Math.min(
+    Math.max(...items.map((it) => width(it.label))),
+    Math.max(8, Math.floor((cols - 8) * 0.45)),
+  );
+  const maxRowW = Math.max(12, cols - 1);
   const out: string[] = [];
   for (const [i, it] of items.entries()) {
     const mark = i === selected ? T.accent(G.caret) : " ";
+    const rawLabel = clip(it.label, labelW);
+    const paddedLabel = pad(rawLabel, labelW);
     const label =
-      i === selected ? bold(T.primary(it.label)) : T.secondary(it.label);
-    const hint = it.hint ? T.muted(` ${it.hint}`) : "";
-    const body = `${MARGIN}  ${mark} ${label}${hint}`;
-    // Dark block behind the selected row, padded to full width minus margin.
+      i === selected ? bold(T.primary(paddedLabel)) : T.secondary(paddedLabel);
+    const prefixW = width(`${MARGIN}  ${mark} ${paddedLabel}`);
+    const hintBudget = maxRowW - prefixW - 2;
+    const hintText =
+      it.hint && hintBudget >= 4 ? `  ${clip(it.hint, hintBudget)}` : "";
+    const body = `${MARGIN}  ${mark} ${label}${hintText ? T.muted(hintText) : ""}`;
+    // Dark block behind the selected row only when ANSI color is active; in
+    // plain/NO_COLOR mode avoid trailing spaces (ADR 0018).
     out.push(
-      i === selected
-        ? T.codeBg(pad(body, Math.max(width(body), cols - 1)))
-        : body,
+      i === selected && isColorEnabled()
+        ? T.codeBg(pad(body, Math.max(width(body), maxRowW)))
+        : body.trimEnd(),
     );
   }
   return out;

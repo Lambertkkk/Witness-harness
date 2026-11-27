@@ -18,6 +18,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolDef, ToolContext, ToolResult, Config } from "./types.js";
+import { cleanChildEnv } from "../tools/env.js";
 
 type JsonRpcResponse = {
   jsonrpc: "2.0";
@@ -118,7 +119,7 @@ export class McpClient {
     }
     const child = spawn(cmd, server.args ?? [], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...server.env },
+      env: cleanChildEnv(server.env),
       shell: process.platform === "win32",
     });
     this.processes.set(server.name, child);

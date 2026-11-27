@@ -35,7 +35,7 @@ function frame(v: ViewState, tick: number): string {
   }
   if (v.confirm) lines.push(...renderConfirm(v.confirm));
   lines.push(...renderComposer(v.expanded, cols));
-  lines.push(renderFooter(v.permissionMode || "auto-edit"));
+  lines.push(renderFooter(v.permissionMode || "workspace-write"));
   return lines.join("\n");
 }
 
@@ -46,7 +46,7 @@ export async function runDemo(): Promise<void> {
   v.branch = "main*";
   v.tokens = 14_200;
   v.contextWindow = 200_000;
-  v.permissionMode = "auto-edit";
+  v.permissionMode = "workspace-write";
 
   let tick = 0;
   let painted = 0;

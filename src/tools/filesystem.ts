@@ -56,11 +56,41 @@ const listDirSchema = z.object({
   path: z.string().optional().describe("目录路径，默认工作区"),
 });
 
-/** Minimal glob -> regex, supporting **, *, ?, and character classes. */
-function globToRegex(pattern: string): RegExp {
+/** Minimal glob -> regex, supporting **, *, ?, and character classes [abc] / [!abc] / []a] / [!]]. */
+export function globToRegex(pattern: string): RegExp {
   let out = "^";
+  let inClass = false;
+
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!;
+    if (inClass) {
+      if (c === "]") {
+        out += "]";
+        inClass = false;
+      } else if (c === "\\" && i + 1 < pattern.length) {
+        out += "\\" + pattern[++i];
+      } else {
+        out += c;
+      }
+      continue;
+    }
+
+    if (i === 0 && pattern.startsWith("**/")) {
+      out += "(?:.*[/\\\\])?";
+      i += 2;
+      continue;
+    }
+    if (c === "/" && pattern.slice(i, i + 4) === "/**/") {
+      out += "[/\\\\](?:.*[/\\\\])?";
+      i += 3;
+      continue;
+    }
+    if (c === "/" && i + 3 === pattern.length && pattern.slice(i) === "/**") {
+      out += "(?:[/\\\\].*)?";
+      i += 2;
+      continue;
+    }
+
     if (c === "*") {
       if (pattern[i + 1] === "*") {
         out += ".*";
@@ -69,7 +99,36 @@ function globToRegex(pattern: string): RegExp {
     } else if (c === "?") out += "[^/\\\\]";
     else if (c === ".") out += "\\.";
     else if (c === "/") out += "[/\\\\]";
-    else out += c.replace(/[+^${}()|[\]\\]/g, "\\$&");
+    else if (c === "[") {
+      let nextIdx = i + 1;
+      let negated = false;
+      if (pattern[nextIdx] === "!" || pattern[nextIdx] === "^") {
+        negated = true;
+        nextIdx++;
+      }
+      let searchStart = nextIdx;
+      if (pattern[searchStart] === "]") {
+        searchStart++;
+      }
+      const closing = pattern.indexOf("]", searchStart);
+      if (closing !== -1) {
+        inClass = true;
+        out += "[";
+        if (negated) {
+          out += "^";
+        }
+        if (pattern[nextIdx] === "]") {
+          out += "\\]";
+          i = nextIdx;
+        } else {
+          i = nextIdx - 1;
+        }
+      } else {
+        out += "\\[";
+      }
+    } else {
+      out += c.replace(/[+^${}()|[\]\\]/g, "\\$&");
+    }
   }
   return new RegExp(out + "$");
 }
@@ -291,10 +350,14 @@ function matchNormalized(
     firstLine + 1 < lineStarts.length
       ? lineStarts[firstLine + 1]! - 1
       : normalized.text.length;
+  const normLastLineEnd =
+    lastLine + 1 < lineStarts.length
+      ? lineStarts[lastLine + 1]! - 1
+      : normalized.text.length;
   const isWholeFirstLine =
     startChar === normLineStart && endChar >= normLineEnd;
   const isWholeLastLine =
-    lastLine === firstLine ? isWholeFirstLine : endChar >= normLineEnd;
+    lastLine === firstLine ? isWholeFirstLine : endChar >= normLastLineEnd;
 
   if (firstLine === lastLine && !isWholeFirstLine) {
     // In-line substring. Only safe when normalisation left the text BEFORE it
@@ -316,6 +379,54 @@ function matchNormalized(
   // Use contentEnd so the file's own \r / \n terminator is not consumed.
   const spanEnd = normalized.spans[lastLine]!.contentEnd;
   return { count: 1, index: spanStart, length: spanEnd - spanStart };
+}
+
+/** Format a code snippet centered around the modified region (ADR 0034). */
+export function formatEditSnippet(
+  newText: string,
+  spliceIndex: number,
+  newLength: number,
+  padding = 6,
+): string {
+  const lines = newText.split(/\r?\n/);
+  if (!lines.length) return "";
+
+  let startLine = lines.length - 1;
+  let endLine = lines.length - 1;
+  const endIndex = spliceIndex + Math.max(0, newLength - 1);
+
+  let curr = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const nextCurr = curr + lines[i]!.length + 1;
+    if (spliceIndex < nextCurr) {
+      startLine = i;
+      break;
+    }
+    curr = nextCurr;
+  }
+
+  curr = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const nextCurr = curr + lines[i]!.length + 1;
+    if (endIndex < nextCurr) {
+      endLine = i;
+      break;
+    }
+    curr = nextCurr;
+  }
+
+  if (endLine < startLine) endLine = startLine;
+
+  const from = Math.max(0, startLine - padding);
+  const to = Math.min(lines.length - 1, endLine + padding);
+
+  const numWidth = String(to + 1).length;
+  const snippet: string[] = [];
+  for (let i = from; i <= to; i++) {
+    const num = String(i + 1).padStart(numWidth, " ");
+    snippet.push(`${num} | ${lines[i]}`);
+  }
+  return `\n--- 修改后局部上下文 (${from + 1}–${to + 1} 行) ---\n` + snippet.join("\n");
 }
 
 function toRel(p: string, cfg: Config): string {
@@ -370,9 +481,15 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       "把完整内容写入文件（覆盖）。对已有文件必须先 read_file。" +
       "路径会被限制在工作区内。",
     parameters: toJSONSchema(writeFileSchema),
-    parallel: false,
+    parallel: true,
     category: "write",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
+      if (ctx.permissionMode === "read-only") {
+        return {
+          content: "权限拒绝：当前处于 read-only 模式，禁止修改文件。",
+          isError: true,
+        };
+      }
       const a = writeFileSchema.parse(args);
       const file = ctx.resolvePath(a.path);
       return withFileLock(file, false, "write", () => {
@@ -399,9 +516,15 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       "用精确字符串替换修改文件：old_string 必须与文件内容完全一致、且在文件中只出现一次。" +
       "必须先 read_file。若匹配不唯一，本工具会拒绝修改并给出提示，请提供更长的上下文再试。",
     parameters: toJSONSchema(editFileSchema),
-    parallel: false,
+    parallel: true,
     category: "write",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
+      if (ctx.permissionMode === "read-only") {
+        return {
+          content: "权限拒绝：当前处于 read-only 模式，禁止修改文件。",
+          isError: true,
+        };
+      }
       const a = editFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "write", () => {
@@ -423,19 +546,18 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         // `$&`, `$1`, `$'`, `` $` `` in the replacement as capture patterns, so
         // editing code that itself contains regex/shell `$1` silently corrupted
         // it. A function's return value is inserted verbatim.
-        writeFileSync(
-          file,
+        const newText =
           text.slice(0, found.index) +
-            a.new_string +
-            text.slice(found.index + found.length),
-          "utf8",
-        );
+          a.new_string +
+          text.slice(found.index + found.length);
+        writeFileSync(file, newText, "utf8");
         const note =
           found.mode === "exact"
             ? ""
             : `（已按 ${found.mode} 归一化匹配，原文与 old_string 存在差异）`;
+        const snippet = formatEditSnippet(newText, found.index, a.new_string.length);
         return {
-          content: `已修改 ${toRel(file, cfg)}${note}`,
+          content: `已修改 ${toRel(file, cfg)}${note}\n${snippet}`,
           details: { path: file },
         };
       });

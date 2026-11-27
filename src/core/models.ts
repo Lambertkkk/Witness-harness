@@ -37,7 +37,7 @@ const PROVIDER_ALIASES: Record<string, Provider> = {
   longcat: "longcat",
   long: "longcat",
   lc: "longcat",
-  "龙猫": "longcat",
+  龙猫: "longcat",
 };
 
 /** Case-insensitive aliases that let the user type a friendly name. */
@@ -47,7 +47,7 @@ const MODEL_ALIASES: Record<string, string> = {
   "v4.1flash": "deepseek-flash",
   "v4.1-flash": "deepseek-flash",
   "v4-flash": "deepseek-flash",
-  "v4pro": "deepseek-v4-pro",
+  v4pro: "deepseek-v4-pro",
   "v4-pro": "deepseek-v4-pro",
   pro: "deepseek-v4-pro",
   chat: "deepseek-chat",

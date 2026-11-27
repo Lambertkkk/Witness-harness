@@ -5,6 +5,7 @@ import {
   StreamIdleTimeoutError,
 } from "../src/llm/stream-watchdog.js";
 import { findFlushPoint } from "../src/tools/text.js";
+import { DeepSeekAdapter } from "../src/llm/deepseek.js";
 
 describe("Failure classification (ADR 0014)", () => {
   it("classifies auth / rate-limit / overloaded with actionable advice", () => {
@@ -111,5 +112,63 @@ describe("Progressive line flush (TUI fluidity)", () => {
   });
   it("returns -1 when nothing to flush yet", () => {
     expect(findFlushPoint("短", 80)).toBe(-1);
+  });
+});
+
+describe("DeepSeekAdapter stream retry behavior", () => {
+  it("re-throws immediately if an error occurs mid-stream after chunks have been yielded", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      yield { type: "text", text: "chunk1" };
+      const err = new Error("Connection reset mid-stream");
+      (err as any).code = "ECONNRESET";
+      throw err;
+    };
+
+    const chunks: any[] = [];
+    await expect(async () => {
+      for await (const c of adapter.stream([], [], new AbortController().signal)) {
+        chunks.push(c);
+      }
+    }).rejects.toThrow("Connection reset mid-stream");
+
+    expect(chunks).toHaveLength(1);
+    expect(attempts).toBe(1); // did NOT retry and duplicate!
+  });
+
+  it("retries if an error occurs before any chunk is yielded", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      if (attempts === 1) {
+        const err = new Error("Gateway timeout");
+        (err as any).status = 502;
+        throw err;
+      }
+      yield { type: "text", text: "ok" };
+      return { finishReason: "stop" };
+    };
+
+    const chunks: any[] = [];
+    for await (const c of adapter.stream([], [], new AbortController().signal)) {
+      chunks.push(c);
+    }
+    expect(attempts).toBe(2);
+    expect(chunks).toHaveLength(1);
   });
 });

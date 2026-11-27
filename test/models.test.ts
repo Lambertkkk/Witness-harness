@@ -25,7 +25,11 @@ describe("Model catalog (ADR 0022)", () => {
     expect(ids).toContain("deepseek-v4-pro");
     expect(ids).toContain("deepseek-chat");
     expect(ids).toContain("deepseek-reasoner");
-    expect(builtinModels().every((m) => m.provider === "deepseek" || m.provider === "longcat")).toBe(true);
+    expect(
+      builtinModels().every(
+        (m) => m.provider === "deepseek" || m.provider === "longcat",
+      ),
+    ).toBe(true);
   });
 
   it("resolves provider keywords to their default model", () => {
@@ -51,7 +55,9 @@ describe("Model catalog (ADR 0022)", () => {
   });
 
   it("keeps an arbitrary NEW model id verbatim (forward compatible)", () => {
-    expect(resolveModel("deepseek-v5-ultra", "deepseek").model).toBe("deepseek-v5-ultra");
+    expect(resolveModel("deepseek-v5-ultra", "deepseek").model).toBe(
+      "deepseek-v5-ultra",
+    );
     expect(resolveModel("LongCat-3.0", "deepseek")).toEqual({
       provider: "longcat",
       model: "LongCat-3.0",
@@ -98,6 +104,14 @@ describe("Model catalog (ADR 0022)", () => {
     expect(next.apiKey).not.toBe("ak-longcat");
     expect(next.baseURL).not.toBe(cfg.baseURL); // endpoint re-derived too
   });
+
+  it("ADR 0036: parses thinkingMode on/off/auto", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lh-models-"));
+    const c1 = loadConfig({ cwd: dir, workspaceRoot: dir, thinkingMode: "auto" });
+    expect(c1.thinkingMode).toBe("auto");
+    const c2 = loadConfig({ cwd: dir, workspaceRoot: dir, thinkingMode: "off" });
+    expect(c2.thinkingMode).toBe("off");
+  });
 });
 
 describe("GET /models discovery", () => {
@@ -111,7 +125,14 @@ describe("GET /models discovery", () => {
     globalThis.fetch = (async (u: string | URL | Request) => {
       seen = String(u);
       return new Response(
-        JSON.stringify({ data: [{ id: "deepseek-flash" }, { id: "new-model" }, { id: "new-model" }, { id: "" }] }),
+        JSON.stringify({
+          data: [
+            { id: "deepseek-flash" },
+            { id: "new-model" },
+            { id: "new-model" },
+            { id: "" },
+          ],
+        }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }) as typeof fetch;
@@ -126,7 +147,8 @@ describe("GET /models discovery", () => {
 
   it("returns [] for a non-2xx response", async () => {
     const original = globalThis.fetch;
-    globalThis.fetch = (async () => new Response("nope", { status: 401 })) as typeof fetch;
+    globalThis.fetch = (async () =>
+      new Response("nope", { status: 401 })) as typeof fetch;
     try {
       expect(await fetchModels("https://api.example.com", "sk-x")).toEqual([]);
     } finally {

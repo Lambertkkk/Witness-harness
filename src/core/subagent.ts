@@ -76,17 +76,28 @@ export function parseReport(raw: string): {
   nextSteps: string[];
 } {
   const text = raw.trim();
+
+  // Match section headers at line boundaries only, avoiding false positives from body text
+  const findSection = (
+    str: string,
+    label: string,
+  ): { start: number; contentStart: number } | null => {
+    const re = new RegExp(
+      `(?:^|\\n)[ \\t]*(?:#{1,4}\\s*|\\*\\*)?${label}(?:\\*\\*)?[ \\t]*[：:]?`,
+    );
+    const m = re.exec(str);
+    if (!m) return null;
+    return { start: m.index, contentStart: m.index + m[0].length };
+  };
+
   const grab = (label: string, nextLabels: string[]): string[] => {
-    const start = text.indexOf(label);
-    if (start < 0) return [];
-    // Skip the label AND an immediately-following separator (`：` / `:`), so
-    // the colon itself never becomes a bogus list item.
-    let after = text.slice(start + label.length);
-    after = after.replace(/^[ \t]*[：:][ \t]*/, "");
+    const sec = findSection(text, label);
+    if (!sec) return [];
+    const after = text.slice(sec.contentStart);
     let end = after.length;
     for (const n of nextLabels) {
-      const i = after.indexOf(n);
-      if (i >= 0 && i < end) end = i;
+      const nextSec = findSection(after, n);
+      if (nextSec && nextSec.start < end) end = nextSec.start;
     }
     return after
       .slice(0, end)
@@ -95,9 +106,8 @@ export function parseReport(raw: string): {
       .filter(Boolean);
   };
 
-  // 结论 is a single-line answer: take the first non-empty line only.
-  const conclusionParts = grab("结论", ["证据"]);
-  const answer = conclusionParts[0] ?? "";
+  const conclusionParts = grab("结论", ["证据", "建议下一步", "已读文件数"]);
+  const answer = conclusionParts.join("\n").trim();
   const evidence = grab("证据", ["建议下一步", "已读文件数"]);
   const nextSteps = grab("建议下一步", ["已读文件数"]);
 
@@ -132,9 +142,14 @@ export async function runExploreSubagent(
   const loop = new AgentLoop(
     cfg,
     child,
-    buildExploreTools(cfg),
+    [],
     [buildChildPrompt(objective)],
-    { allowSubagent: false },
+    {
+      allowSubagent: false,
+      tools: buildExploreTools(cfg),
+      maxSteps: SUBAGENT_MAX_STEPS,
+      allowAutoContinue: false,
+    },
   );
 
   const result = await loop.run({

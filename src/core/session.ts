@@ -21,6 +21,18 @@ import type {
 } from "./types.js";
 import { asSeq, asSessionId, asTurnId, asCallId } from "./types.js";
 
+export type SessionSummary = {
+  id: SessionId;
+  file: string;
+  createdAt: string;
+  updatedAt?: string;
+  model: string;
+  provider?: string;
+  title?: string;
+  firstPrompt?: string;
+  turnCount: number;
+};
+
 /**
  * Append-only event log. The log is the single source of truth; model-facing
  * messages are a *projection* of it, never the primary storage.
@@ -28,6 +40,16 @@ import { asSeq, asSessionId, asTurnId, asCallId } from "./types.js";
  * Compaction/pruning uses `surface/replace` to MASK a region without deleting
  * the underlying events — so audit, resume, fork and eval replay all survive.
  */
+const MAX_SESSION_CACHE = 500;
+const sessionSummaryCache = new Map<
+  string,
+  { mtimeMs: number; summary: SessionSummary }
+>();
+
+const IS_TURN_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"(?:turn\/start|turn\/user)"/;
+const IS_TITLE_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"thread\/title"/;
+const IS_USER_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"(?:item\/user|turn\/user)"/;
+
 export class Session {
   readonly id: SessionId;
   readonly file: string;
@@ -61,42 +83,158 @@ export class Session {
     for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
       const t = line.trim();
       if (!t) continue;
-      events.push(JSON.parse(t) as Event);
+      try {
+        const parsed = JSON.parse(t) as Event;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          typeof (parsed as any).type === "string"
+        ) {
+          events.push(parsed);
+        }
+      } catch {
+        // Skip corrupted / truncated lines (e.g. from crash or power loss)
+      }
     }
-    if (!events.length) throw new Error(`会话文件为空：${file}`);
-    const id = (events[0] as Extract<Event, { type: "thread/meta" }>).sessionId;
+    if (!events.length) throw new Error(`会话文件为空或无有效事件：${file}`);
+    const meta = events.find((e) => e.type === "thread/meta") as
+      | Extract<Event, { type: "thread/meta" }>
+      | undefined;
+    const id = meta?.sessionId ?? (events[0] as any).sessionId;
+    if (!id) throw new Error(`会话文件缺少 thread/meta 事件：${file}`);
     return new Session(id, file, events);
   }
 
-  static list(
-    cfg: Config,
-  ): { id: SessionId; file: string; createdAt: string; model: string }[] {
+  static listDetailed(cfg: Config): SessionSummary[] {
     if (!existsSync(cfg.sessionsDir)) return [];
     return readdirSync(cfg.sessionsDir)
       .filter((f) => f.endsWith(".jsonl"))
       .flatMap((f) => {
+        const filePath = join(cfg.sessionsDir, f);
         try {
-          const first = readFileSync(join(cfg.sessionsDir, f), "utf8")
-            .split(/\r?\n/)
-            .find((l) => l.trim());
-          if (!first) return [];
-          const e = JSON.parse(first) as Extract<
+          const stat = statSync(filePath);
+          const cached = sessionSummaryCache.get(filePath);
+          if (cached && cached.mtimeMs === stat.mtimeMs) {
+            return [cached.summary];
+          }
+
+          const content = readFileSync(filePath, "utf8");
+          const lines = content.split(/\r?\n/).filter((l) => l.trim());
+          if (!lines.length) return [];
+          const first = JSON.parse(lines[0]!) as Extract<
             Event,
             { type: "thread/meta" }
           >;
-          return [
-            {
-              id: e.sessionId,
-              file: join(cfg.sessionsDir, f),
-              createdAt: e.createdAt,
-              model: e.model,
-            },
-          ];
+          let title: string | undefined;
+          let firstPrompt: string | undefined;
+          let turnCount = 0;
+
+          // Fast string scanning: only JSON.parse metadata and first prompt lines, avoid parsing heavy tool calls
+          for (let i = 1; i < lines.length; i++) {
+            const line = lines[i]!;
+            if (IS_TURN_EVENT.test(line)) {
+              turnCount++;
+            }
+            if (!title && IS_TITLE_EVENT.test(line)) {
+              try {
+                const e = JSON.parse(line);
+                if (e.type === "thread/title" && typeof e.title === "string") {
+                  title = e.title;
+                }
+              } catch {}
+            }
+            if (!firstPrompt && IS_USER_EVENT.test(line)) {
+              try {
+                const e = JSON.parse(line);
+                if (e.type === "item/user") {
+                  if (typeof e.content === "string") {
+                    firstPrompt = e.content.replace(/\s+/g, " ").trim();
+                  } else if (Array.isArray(e.content)) {
+                    const tb = (e.content as any[]).find(
+                      (b) =>
+                        b && b.type === "text" && typeof b.text === "string",
+                    );
+                    if (tb) firstPrompt = tb.text.replace(/\s+/g, " ").trim();
+                  }
+                } else if (typeof e.prompt === "string") {
+                  firstPrompt = e.prompt.replace(/\s+/g, " ").trim();
+                }
+              } catch {}
+            }
+          }
+
+          const updatedAt = new Date(stat.mtimeMs).toISOString();
+          const summary: SessionSummary = {
+            id: first.sessionId,
+            file: filePath,
+            createdAt: first.createdAt,
+            updatedAt,
+            model: first.model,
+            provider: first.provider,
+            title,
+            firstPrompt,
+            turnCount,
+          };
+
+          if (sessionSummaryCache.size >= MAX_SESSION_CACHE) {
+            const oldest = sessionSummaryCache.keys().next().value;
+            if (oldest) sessionSummaryCache.delete(oldest);
+          }
+          sessionSummaryCache.set(filePath, { mtimeMs: stat.mtimeMs, summary });
+          return [summary];
         } catch {
           return [];
         }
       })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => {
+        const diff = (b.updatedAt ?? b.createdAt).localeCompare(
+          a.updatedAt ?? a.createdAt,
+        );
+        if (diff !== 0) return diff;
+        return (b.createdAt || "").localeCompare(a.createdAt || "");
+      });
+  }
+
+  static list(cfg: Config): SessionSummary[] {
+    return Session.listDetailed(cfg);
+  }
+
+  /**
+   * Resolve a query (1-based index, UUID prefix, or full ID) to a session summary.
+   */
+  static resolve(
+    cfg: Config,
+    query: string,
+    sessions?: SessionSummary[],
+  ): { target?: SessionSummary; error?: string } {
+    const list = sessions ?? Session.listDetailed(cfg);
+    const q = query.trim().toLowerCase();
+    if (!q) return { error: "请提供会话序号或 ID 前缀" };
+
+    if (/^\d+$/.test(q)) {
+      const idx = parseInt(q, 10);
+      if (idx >= 1 && idx <= list.length) {
+        return { target: list[idx - 1] };
+      }
+      return {
+        error: `序号超出会话范围 (1 ~ ${list.length})，输入 /sessions 查看列表`,
+      };
+    }
+
+    const exact = list.find((s) => (s.id as string).toLowerCase() === q);
+    if (exact) return { target: exact };
+
+    const matches = list.filter((s) =>
+      (s.id as string).toLowerCase().startsWith(q),
+    );
+    if (matches.length === 1) return { target: matches[0] };
+    if (matches.length > 1) {
+      return {
+        error: `匹配到 ${matches.length} 个以 "${query}" 开头的会话，请输入更长的 ID 前缀`,
+      };
+    }
+
+    return { error: `未找到匹配 "${query}" 的会话，输入 /sessions 查看列表` };
   }
 
   /** Delete sessions older than `maxAgeDays`. Returns number deleted. */
@@ -222,7 +360,8 @@ export class Session {
         e.type === "approval/decision" ||
         e.type === "inbox/splice" ||
         e.type === "thread/rollback" ||
-        e.type === "thread/title"
+        e.type === "thread/title" ||
+        e.type === "turn/checkpoint"
       )
         continue;
       if (e.type === "surface/replace") {

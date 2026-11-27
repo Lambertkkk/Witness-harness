@@ -10,6 +10,22 @@ import { detectWsl, runInWsl } from "./wsl.js";
 import { finalizeResult, refusalResult } from "./helpers.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
 
+/** Slices the trailing `maxBytes` from an array of chunks in O(1) without full concat. */
+function getBufferTail(chunks: Buffer[], maxBytes = 2000): Buffer {
+  if (!chunks.length) return Buffer.alloc(0);
+  let bytes = 0;
+  let start = chunks.length - 1;
+  while (start >= 0 && bytes < maxBytes) {
+    bytes += chunks[start]!.length;
+    start--;
+  }
+  const slice = chunks.slice(start + 1);
+  const combined = Buffer.concat(slice);
+  return combined.length > maxBytes
+    ? combined.subarray(combined.length - maxBytes)
+    : combined;
+}
+
 const bashSchema = z.object({
   command: z.string().describe("要执行的命令"),
   cwd: z.string().optional().describe("工作目录，默认当前工作区"),
@@ -28,10 +44,6 @@ const READ_ONLY =
 /** Patterns that always require a one-shot approval, even in workspace-write. */
 const SENSITIVE =
   /\b(rm|rmdir|del|erase|mv|move|cp|copy|chmod|chown|sudo|su|runas|npm\s+(install|i|ci|uninstall|publish)|pnpm\s+(add|install|i|remove|publish)|yarn\s+add|pip\s+install|apt|brew|curl|wget|Invoke-WebRequest|iwr|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash)|docker|kill|taskkill|shutdown|reboot|reg|netsh|schtasks|Set-ExecutionPolicy|Format-Volume|diskpart|ssh|scp|rsync)\b/i;
-
-/** Dangerous shell composition that can hide a sensitive command. */
-const SHELL_COMPOSITION =
-  /(&&|\|\||;|\||`|\$\(|>\s*\/|>>\s*\/|\beval\b|\bexec\b|Invoke-Expression|\biex\b)/;
 
 /**
  * Generic scanner: split on top-level separator characters, IGNORING anything
@@ -109,6 +121,66 @@ export function rewriteWindowsSeparators(command: string): string {
   return parts.join(" && ");
 }
 
+/**
+ * Detect unquoted file redirection operators (>, >>, &>, 1>, 2> out.txt).
+ * Explicitly ignores file descriptor duplication (>&1, 2>&1, 2>&-, >&2).
+ */
+export function hasUnquotedRedirect(command: string): boolean {
+  let quote: string | null = null;
+  let escaped = false;
+  const chars = [...command];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") {
+      // Check if this is file descriptor redirection like `>&1`, `2>&1`, `>&-`
+      if (
+        chars[i + 1] === "&" &&
+        (/\d/.test(chars[i + 2] ?? "") || chars[i + 2] === "-")
+      ) {
+        i += 2;
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Test whether a command or segment is potentially destructive or sensitive.
+ * Checks direct regex, flag-stripped approvalScope (e.g. `git -C repo push`, `npm --silent install`),
+ * destructive find flags (`-delete`, `-exec`), and inline script executions (`node -e`, `python -c`).
+ */
+export function isSensitiveCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  if (SENSITIVE.test(trimmed)) return true;
+  const scope = approvalScope(trimmed);
+  if (scope && SENSITIVE.test(scope)) return true;
+  if (/\bfind\b.*\s(-delete|-exec\b)/i.test(trimmed)) return true;
+  if (
+    /\b(node\s+(-e|--eval)|python\d*\s+-c|bash\s+-c|sh\s+-c)\b/i.test(trimmed)
+  )
+    return true;
+  return false;
+}
+
 export function classifyCommand(
   command: string,
   mode: Config["permissionMode"],
@@ -116,12 +188,12 @@ export function classifyCommand(
   if (mode === "danger-full-access") return "allow";
   if (mode === "read-only") return "ask";
   const trimmed = command.trim();
-  if (SENSITIVE.test(trimmed)) return "ask";
+  if (isSensitiveCommand(trimmed)) return "ask";
 
   // Quote-aware segments: `grep -E "a|b"` must not split, `git status | head` must.
   const parts = splitShellSegments(trimmed);
   if (parts.length > 1) {
-    if (parts.some((p) => SENSITIVE.test(p))) return "ask";
+    if (parts.some((p) => isSensitiveCommand(p))) return "ask";
     // ADR 0030: a compound must be judged by the same rule as a single command.
     // The old code additionally required EVERY segment to be READ_ONLY, so
     // `cd src && node build.js` prompted while the identical `node build.js` —
@@ -251,10 +323,16 @@ export function buildBashTool(
       // ADR 0015: the explore sub-agent may only run read-only commands.
       // Hard DENY (no approval path) — it has no user to ask.
       if (readOnly) {
+        if (hasUnquotedRedirect(a.command)) {
+          return {
+            content: `[只读子 Agent] 拒绝执行重定向写文件命令：${a.command}`,
+            isError: true,
+          };
+        }
         const segs = splitShellSegments(a.command.trim());
         const allReadOnly =
           segs.length > 0 &&
-          segs.every((s) => READ_ONLY.test(s) && !SENSITIVE.test(s));
+          segs.every((s) => READ_ONLY.test(s) && !isSensitiveCommand(s));
         if (!allReadOnly) {
           return {
             content:
@@ -370,14 +448,17 @@ export function buildBashTool(
           isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
         /** Bytes accumulated so far, cheaply, for the progress preview only. */
         let outBytes = 0;
+        let lastUpdate = 0;
 
         child.stdout?.on("data", (d: Buffer) => {
           outChunks.push(d);
           outBytes += d.length;
           // Stream partial output for long-running commands (redacted too).
-          // Decode only the tail window, never the whole buffer.
-          if (outBytes > 5000) {
-            const tail = Buffer.concat(outChunks).subarray(-2000);
+          // Decode only the tail window (O(1) tail slice, never the whole buffer).
+          const now = Date.now();
+          if (outBytes > 5000 && now - lastUpdate > 100) {
+            lastUpdate = now;
+            const tail = getBufferTail(outChunks, 2000);
             ctx.onUpdate?.(redactSecrets(decode(tail).slice(-500)));
           }
         });

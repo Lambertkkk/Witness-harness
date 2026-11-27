@@ -184,4 +184,33 @@ describe("tool execution order (ADR 0026)", () => {
     // All three ran; source order is preserved in the recorded results.
     expect(names.filter((n) => n === "list_dir").length).toBe(3);
   }, 40_000);
+
+  it("ADR 0036: parallel write to multiple files and same-file ordered chaining", async () => {
+    const cwd = mkdtempSync(join(dir, "case3-"));
+    await withCalls([
+      { name: "write_file", arguments: { path: "a.txt", content: "a1" } },
+      { name: "write_file", arguments: { path: "b.txt", content: "b1" } },
+      { name: "write_file", arguments: { path: "a.txt", content: "a2" } },
+      { name: "read_file", arguments: { path: "a.txt" } },
+      { name: "read_file", arguments: { path: "b.txt" } },
+    ]);
+
+    const cfg = makeCfg(cwd);
+    const session = Session.create(cfg);
+    const loop = new AgentLoop(cfg, session, buildTools(cfg), []);
+    const results: string[] = [];
+    await loop.run({
+      prompt: "path-bucketed concurrency test",
+      signal: new AbortController().signal,
+      askApproval: async () => "accept" as never,
+      onEvent: (e) => {
+        if (e.type === "tool_end") results.push(e.summary);
+      },
+    });
+
+    expect(readFileSync(join(cwd, "a.txt"), "utf8")).toBe("a2");
+    expect(readFileSync(join(cwd, "b.txt"), "utf8")).toBe("b1");
+    expect(results.some((r) => r.includes("a2"))).toBe(true);
+    expect(results.some((r) => r.includes("b1"))).toBe(true);
+  }, 40_000);
 });

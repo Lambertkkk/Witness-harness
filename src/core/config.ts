@@ -2,6 +2,7 @@ import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadDotenv } from "dotenv";
 import type { Config, PermissionMode, Provider } from "./types.js";
+import { extractWorkspaceVerification } from "./verification.js";
 
 /** Harness install root (…/llm-harness), independent of where the CLI is invoked.
  * src/core/config.ts -> ../../ = repo root. Works for both tsx (src) and tsc (dist). */
@@ -180,6 +181,25 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     preset.contextWindow,
   );
 
+  const rawThinking =
+    overrides.thinking ?? (process.env.HARNESS_THINKING ?? "on");
+  const thinking =
+    typeof rawThinking === "boolean" ? rawThinking : rawThinking !== "off";
+
+  const envMode = process.env.HARNESS_THINKING_MODE;
+  const validModes = new Set(["auto", "on", "off"]);
+  let thinkingMode: Config["thinkingMode"] = overrides.thinkingMode;
+  if (!thinkingMode && envMode && validModes.has(envMode)) {
+    thinkingMode = envMode as Config["thinkingMode"];
+  }
+  if (!thinkingMode) {
+    thinkingMode = rawThinking === "auto" ? "auto" : thinking ? "on" : "off";
+  }
+  // Mutual exclusion: if thinking is explicitly disabled, thinkingMode MUST be "off"
+  if (!thinking) {
+    thinkingMode = "off";
+  }
+
   return {
     provider,
     apiKey,
@@ -194,8 +214,8 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     ),
     workspaceRoot,
     cwd,
-    thinking:
-      overrides.thinking ?? (process.env.HARNESS_THINKING ?? "on") !== "off",
+    thinking,
+    thinkingMode,
     reasoningEffort: (overrides.reasoningEffort ??
       process.env.HARNESS_REASONING_EFFORT ??
       "high") as Config["reasoningEffort"],
@@ -275,6 +295,19 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
       overrides.thinkingMaxLines?.toString() ??
         process.env.HARNESS_THINKING_MAX_LINES,
       6,
+    ),
+    verifyCommand:
+      overrides.verifyCommand ??
+      process.env.HARNESS_VERIFY_COMMAND ??
+      extractWorkspaceVerification(workspaceRoot).verifyCommand,
+    postEditCommand:
+      overrides.postEditCommand ??
+      process.env.HARNESS_POST_EDIT_COMMAND ??
+      extractWorkspaceVerification(workspaceRoot).postEditCommand,
+    maxVerifyRetries: num(
+      overrides.maxVerifyRetries?.toString() ??
+        process.env.HARNESS_MAX_VERIFY_RETRIES,
+      2,
     ),
   };
 }

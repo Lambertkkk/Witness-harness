@@ -47,6 +47,11 @@ function parseFrontmatter(raw: string): {
   return { meta, content: match[2]!.trim() };
 }
 
+function getGlobalSkillsDir(): string {
+  const base = process.env.HARNESS_HOME || join(homedir(), ".witness-harness");
+  return join(base, "skills");
+}
+
 export class SkillRegistry {
   private skills = new Map<string, Skill>();
 
@@ -57,7 +62,7 @@ export class SkillRegistry {
     this.skills.clear();
     const dirs = [
       {
-        path: join(homedir(), ".witness-harness", "skills"),
+        path: getGlobalSkillsDir(),
         source: "global" as const,
       },
       {
@@ -127,7 +132,7 @@ export class SkillRegistry {
     }
     const dir =
       target === "global"
-        ? join(homedir(), ".witness-harness", "skills")
+        ? getGlobalSkillsDir()
         : join(this.workspaceRoot, ".harness", "skills");
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${name}.md`);

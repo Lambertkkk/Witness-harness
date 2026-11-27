@@ -136,12 +136,21 @@ export function onKey(
 export function installTerminalGuards(
   input: ReadStream,
   output: WriteStream,
-  opts: { handleSignals?: boolean } = {},
+  opts: { handleSignals?: boolean; bracketedPaste?: boolean } = {},
 ): () => void {
   const wasRaw = input.isRaw;
+  const bracketedPaste = opts.bracketedPaste === true;
+  if (bracketedPaste) {
+    try {
+      output.write("\x1b[?2004h");
+    } catch {
+      /* stream not writable */
+    }
+  }
 
   const restore = () => {
     try {
+      if (bracketedPaste) output.write("\x1b[?2004l");
       output.write("\x1b[?25h"); // show cursor
       output.write("\x1b[0m"); // reset attributes
       if (input.setRawMode) input.setRawMode(wasRaw ?? false);

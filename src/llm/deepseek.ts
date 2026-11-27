@@ -59,7 +59,7 @@ export class DeepSeekAdapter {
    *  declared (live-verified API constraint). Lets the UI warn once. */
   onBuiltinUnavailable?: () => void;
 
-  constructor(private cfg: Config) {
+  constructor(public readonly cfg: Config) {
     requireApiKey(cfg);
     this.client = new OpenAI({ apiKey: cfg.apiKey, baseURL: cfg.baseURL });
   }
@@ -147,13 +147,27 @@ export class DeepSeekAdapter {
     messages: Message[],
     tools: ToolDef[],
     signal: AbortSignal,
+    overrides?: {
+      thinking?: boolean;
+      reasoningEffort?: "low" | "high" | "max" | "none";
+    },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const maxRetries = 3;
     let lastErr: Error | undefined;
+    let yieldedAny = false;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        return yield* this.streamOnce(messages, tools, signal);
+        const gen = this.streamOnce(messages, tools, signal, overrides);
+        while (true) {
+          const next = await gen.next();
+          if (next.done) return next.value;
+          yieldedAny = true;
+          yield next.value;
+        }
       } catch (err: any) {
+        // If tokens were already emitted downstream, retrying from token 0 would
+        // duplicate reasoning/content in logs and TUI. Fail closed immediately.
+        if (yieldedAny) throw err;
         lastErr = err;
         // ADR 0027: an idle timeout is often a transient stall (proxy, cold
         // start, very long TTFT), not a dead endpoint. Retry it ONCE, then give
@@ -186,6 +200,10 @@ export class DeepSeekAdapter {
     messages: Message[],
     tools: ToolDef[],
     signal: AbortSignal,
+    overrides?: {
+      thinking?: boolean;
+      reasoningEffort?: "low" | "high" | "max" | "none";
+    },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const body: Record<string, unknown> = {
       model: this.cfg.model,
@@ -206,16 +224,17 @@ export class DeepSeekAdapter {
     // So in non-thinking mode we must NOT declare the server tools; witness
     // still has its client-side tools, and webMode stays "tools" for those
     // users. Handled here so a misconfiguration degrades instead of 400-ing.
+    const activeThinking = overrides?.thinking ?? this.cfg.thinking;
     const canUseBuiltin =
       this.cfg.webMode === "builtin" &&
       this.cfg.supportsWebTools &&
-      this.cfg.thinking;
+      activeThinking;
     if (canUseBuiltin) {
       const wire = body["tools"] as unknown[];
       wire.push({ type: "deepseek_web_search", name: "deepseek_web_search" });
       wire.push({ type: "deepseek_read_url", name: "deepseek_read_url" });
       if (this.cfg.requestTitle) body["title"] = { enabled: true };
-    } else if (this.cfg.webMode === "builtin" && !this.cfg.thinking) {
+    } else if (this.cfg.webMode === "builtin" && !activeThinking) {
       // Surface the downgrade once per request so it is never silent.
       this.onBuiltinUnavailable?.();
     }
@@ -223,14 +242,14 @@ export class DeepSeekAdapter {
     // not needed here). Both DeepSeek and LongCat-2.5 use this shape.
     // Verified: DeepSeek https://api-docs.deepseek.com/api/create-chat-completion
     //           LongCat  https://longcat.chat/platform/docs/zh/api/chat
-    body["thinking"] = this.cfg.thinking
+    body["thinking"] = activeThinking
       ? { type: "enabled" }
       : { type: "disabled" };
     // DeepSeek honors reasoning_effort; LongCat explicitly IGNORES it (official
     // FAQ +实测：传 none 仍思考). Sending it would only mislead the logs.
     if (this.cfg.supportsReasoningEffort) {
-      body["reasoning_effort"] = this.cfg.thinking
-        ? this.cfg.reasoningEffort
+      body["reasoning_effort"] = activeThinking
+        ? (overrides?.reasoningEffort ?? this.cfg.reasoningEffort)
         : "none";
     }
 
@@ -243,7 +262,7 @@ export class DeepSeekAdapter {
     let finishReason: string | null = null;
     let usage: LLMDone["usage"];
     let conversationTitle: string | undefined;
-    const thinkingEnabled = this.cfg.thinking;
+    const thinkingEnabled = activeThinking;
 
     // Combine the caller's signal with an internal one the idle watchdog can
     // abort, so a stalled SSE connection is actually torn down (not just
@@ -266,16 +285,32 @@ export class DeepSeekAdapter {
     });
 
     let stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>;
+    const createReq = () =>
+      (
+        this.client.chat.completions.create as unknown as (
+          b: Record<string, unknown>,
+          o: { signal: AbortSignal },
+        ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
+      )(body, { signal: combined });
+
     try {
-      stream = await Promise.race([
-        (
-          this.client.chat.completions.create as unknown as (
-            b: Record<string, unknown>,
-            o: { signal: AbortSignal },
-          ) => Promise<AsyncIterable<OpenAI.Chat.ChatCompletionChunk>>
-        )(body, { signal: combined }),
-        fetchIdle,
-      ]);
+      try {
+        stream = await Promise.race([createReq(), fetchIdle]);
+      } catch (err: any) {
+        // ADR 0036: Gateway 400 parameter fallback defense
+        if (
+          err?.status === 400 &&
+          body["thinking"] &&
+          /unknown.*thinking|unsupported.*thinking|extra fields.*thinking/i.test(
+            err?.message ?? "",
+          )
+        ) {
+          delete body["thinking"];
+          stream = await Promise.race([createReq(), fetchIdle]);
+        } else {
+          throw err;
+        }
+      }
     } finally {
       clearTimeout(fetchTimer);
     }

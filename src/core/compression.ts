@@ -54,11 +54,12 @@ export class ContextManager {
       .map((e) => e.seq as number)
       .sort((a, b) => a - b);
 
-    if (!resultSeqs.length) return [];
+    // Need at least 2 unmasked results to compress; never fold the sole remaining tool result.
+    if (resultSeqs.length < 2) return [];
 
     // Keep the most recent 40% of tool results intact.
-    const keepFrom = Math.floor(resultSeqs.length * 0.6);
-    const toMask = resultSeqs.slice(0, Math.max(1, keepFrom));
+    const keepFrom = Math.max(1, Math.floor(resultSeqs.length * 0.6));
+    const toMask = resultSeqs.slice(0, keepFrom);
     if (!toMask.length) return [];
 
     // CRITICAL: prune at ASSISTANT-GROUP granularity, never per result.

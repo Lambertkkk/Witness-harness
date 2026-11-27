@@ -3,8 +3,12 @@
  * must be configurable.
  */
 import { describe, it, expect, afterEach } from "vitest";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { UsageTracker } from "../src/core/usage.js";
-import { mcpTimeoutMs } from "../src/core/mcp.js";
+import { mcpTimeoutMs, McpClient } from "../src/core/mcp.js";
+import { loadConfig } from "../src/core/config.js";
 
 describe("UsageTracker.merge (ADR 0028)", () => {
   it("adds a child tracker's tokens and cost to the parent", () => {
@@ -66,6 +70,91 @@ describe("mcpTimeoutMs (ADR 0028)", () => {
     for (const bad of ["", "abc", "0", "-5"]) {
       process.env.HARNESS_MCP_TIMEOUT_MS = bad;
       expect(mcpTimeoutMs(), bad).toBe(60_000);
+    }
+  });
+});
+
+describe("MCP process security", () => {
+  it("sanitizes process.env and strips API keys when spawning MCP server", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lh-mcp-env-"));
+    const harnessDir = join(dir, ".harness");
+    mkdirSync(harnessDir, { recursive: true });
+
+    const serverScript = join(dir, "mcp-probe.js");
+    const probeLog = join(dir, "probe.log");
+    writeFileSync(
+      serverScript,
+      `
+const fs = require('fs');
+const readline = require('readline');
+
+fs.writeFileSync(
+  ${JSON.stringify(probeLog)},
+  JSON.stringify({
+    deepseek: process.env.DEEPSEEK_API_KEY ?? null,
+    secretToken: process.env.MY_SECRET_TOKEN ?? null,
+    custom: process.env.CUSTOM_MCP_VAR ?? null,
+  })
+);
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  try {
+    const msg = JSON.parse(line);
+    if (msg.id !== undefined) {
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } }) + '\\n');
+      } else if (msg.method === 'tools/list') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } }) + '\\n');
+      }
+    }
+  } catch {}
+});
+`,
+    );
+
+    writeFileSync(
+      join(harnessDir, "mcp.json"),
+      JSON.stringify({
+        servers: [
+          {
+            name: "test-probe",
+            command: process.execPath,
+            args: [serverScript],
+            env: { CUSTOM_MCP_VAR: "allowed" },
+          },
+        ],
+      }),
+    );
+
+    const prevKey = process.env.DEEPSEEK_API_KEY;
+    const prevSecret = process.env.MY_SECRET_TOKEN;
+    process.env.DEEPSEEK_API_KEY = "sk-deepseek-supersecret";
+    process.env.MY_SECRET_TOKEN = "secret-1234567890";
+
+    try {
+      const cfg = loadConfig({
+        cwd: dir,
+        workspaceRoot: dir,
+        apiKey: "sk-test",
+      });
+      const client = new McpClient(cfg);
+      const statuses = await client.connectAll();
+      expect(statuses[0]?.connected).toBe(true);
+
+      const logContent = JSON.parse(
+        require("node:fs").readFileSync(probeLog, "utf8"),
+      );
+      expect(logContent.deepseek).toBeNull();
+      expect(logContent.secretToken).toBeNull();
+      expect(logContent.custom).toBe("allowed");
+      client.disconnect();
+    } finally {
+      if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = prevKey;
+      if (prevSecret === undefined) delete process.env.MY_SECRET_TOKEN;
+      else process.env.MY_SECRET_TOKEN = prevSecret;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

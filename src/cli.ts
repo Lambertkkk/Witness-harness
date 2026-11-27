@@ -44,23 +44,31 @@ import {
   globalInstructionsFile,
 } from "./core/prompt.js";
 import { ShadowRepo, undoLastTurn } from "./core/checkpoint.js";
+import { DeepSeekAdapter } from "./llm/deepseek.js";
 import { buildSymbolMap } from "./core/symbols.js";
 import { uploadFile, fileBlock, detectAttachment } from "./core/files.js";
 import type { ContentBlock } from "./core/types.js";
 import { ViewState } from "./ui/state.js";
-import { T, MARGIN, setColorEnabled, bold } from "./ui/theme.js";
+import { T, G, MARGIN, setColorEnabled, bold } from "./ui/theme.js";
 import {
   renderHeader,
   renderUserInput,
   renderThinking,
   renderTools,
   renderConfirm,
+  renderCompletions,
   renderComposer,
   renderFooter,
   renderWelcome,
   renderWaiting,
   composerPrompt,
 } from "./ui/ui.js";
+import {
+  SLASH_COMMANDS,
+  matchSlashCommands,
+  resolveTabCompletion,
+  windowCompletions,
+} from "./ui/completion.js";
 import {
   drawRegion,
   INITIAL_PAINT_STATE,
@@ -186,10 +194,15 @@ class InteractiveState {
   lastConfirmAt = 0;
   /** Real TTY (or HARNESS_TTY=1): full in-place painter instead of plain frames. */
   ttyMode = false;
+  /** True while inside a terminal bracketed-paste sequence (\x1b[200~ .. \x1b[201~). */
+  inPaste = false;
+  /** Hook installed by interactive() to discard queued lines/paste on Ctrl+C abort. */
+  onAbortInput: ((clearOnly?: boolean) => boolean) | null = null;
   renderer: Renderer | null = null;
   rl: RLInterface | null = null;
   cfg: Config | null = null;
   session: Session | null = null;
+  adapter: DeepSeekAdapter | null = null;
   skills: SkillRegistry | null = null;
   mcp: McpClient | null = null;
   activeSkills: Set<string> = new Set();
@@ -201,6 +214,9 @@ class InteractiveState {
   /** Drained by the agent loop at step boundaries (next-step injection). */
   popSteer(): string | undefined {
     return this.steerQueue.shift();
+  }
+  clearSteer(): void {
+    this.steerQueue = [];
   }
   /** Last run that failed, so /retry can re-run the identical prompt. */
   lastFailure: {
@@ -278,6 +294,23 @@ class Renderer {
     this.view.foldReasoning = n > 0;
     this.view.thinkingMaxLines = n;
     this.paint();
+  }
+
+  reset(): void {
+    this.gotUsage = false;
+    this.hasFailureDetail = false;
+    this.currentPrompt = "";
+    this.tailOffset = 0;
+    this.flushAllPending = false;
+    this.view.expanded = false;
+    this.view.userPrompt = "";
+    this.view.answer = "";
+    this.view.thinking = null;
+    this.view.tools = [];
+    this.view.confirm = null;
+    this.view.running = false;
+    this.view.tokens = 0;
+    this.view.waiting = null;
   }
 
   /**
@@ -365,7 +398,13 @@ class Renderer {
     out.push(...renderThinking(v, this.tick));
     out.push(...renderTools(v, this.tick));
     if (v.answer) {
-      for (const l of v.answer.split("\n")) out.push(MARGIN + T.primary(l));
+      const rendered = renderMarkdown(v.answer, {
+        cols: TERM_COLS(),
+        streaming: v.running,
+      });
+      for (const l of rendered.split("\n")) {
+        out.push(l ? MARGIN + l : "");
+      }
       out.push("");
     }
     return out;
@@ -397,7 +436,19 @@ class Renderer {
       above: v.confirm
         ? renderConfirm(v.confirm)
         : [...renderHeader(v, cols, this.tick), ...renderWaiting(v)],
-      below: [renderFooter(v.permissionMode || "auto-edit")],
+      below: [
+        ...(v.completion
+          ? [
+              ...renderCompletions(
+                v.completion.items,
+                v.completion.selected,
+                cols,
+              ),
+              ...(v.completion.hintLine ? [v.completion.hintLine] : []),
+            ]
+          : []),
+        renderFooter(v.permissionMode || "workspace-write"),
+      ],
       append: tuiBuf.appended.splice(0),
       prompt: tuiBuf.prompt,
       input: rl?.line ?? "",
@@ -434,7 +485,7 @@ class Renderer {
     if (v.confirm) out.push(...renderConfirm(v.confirm));
     out.push(...renderWaiting(v));
     out.push(...renderComposer(v.expanded, cols));
-    out.push(renderFooter(v.permissionMode || "auto-edit"));
+    out.push(renderFooter(v.permissionMode || "workspace-write"));
 
     const lines = out;
     const buf: string[] = [];
@@ -747,6 +798,8 @@ async function askInteractive(
         if (state.pendingConfirm?.resolve !== resolve) return;
         const k = key?.name;
         const ch = (s ?? "").toLowerCase();
+        // Never treat bracketed-paste markers or pasted characters as a single-key confirm.
+        if (state.inPaste || k === "paste-start" || k === "paste-end") return;
 
         // Enter is handled by the `line` event: it submits the highlighted
         // option. An empty answer no longer means "decline".
@@ -825,7 +878,11 @@ function clearConfirmEcho(rl: RLInterface): void {
 }
 
 function askJson(): Promise<ApprovalAnswer> {
-  return Promise.resolve({ decision: "decline" });
+  return Promise.resolve({
+    decision: "decline",
+    feedback:
+      "非交互式 (headless) 模式无法进行人工审批交互，敏感操作已自动拒绝",
+  });
 }
 
 // ---------- Runs ----------
@@ -893,7 +950,19 @@ async function runOnce(
     }
   }
 
-  const loop = new AgentLoop(cfg, session, mcpTools, skillSections);
+  if (
+    !state.adapter ||
+    state.adapter.cfg.provider !== cfg.provider ||
+    state.adapter.cfg.baseURL !== cfg.baseURL ||
+    state.adapter.cfg.apiKey !== cfg.apiKey ||
+    state.adapter.cfg.model !== cfg.model
+  ) {
+    state.adapter = new DeepSeekAdapter(cfg);
+  }
+
+  const loop = new AgentLoop(cfg, session, mcpTools, skillSections, {
+    adapter: state.adapter,
+  });
   if (renderer) renderer.usageTracker = loop.usage;
   try {
     await loop.run({
@@ -977,6 +1046,8 @@ function handleSigint(rl: RLInterface): void {
   });
   state.lastInterruptAt = lastInterruptAt;
   if (decision.action === "abort") {
+    state.onAbortInput?.(false);
+    state.clearSteer();
     state.running?.abort();
     output.write(pc.yellow("\n^C 已中断（2 秒内再按一次退出）\n"));
     return;
@@ -986,30 +1057,59 @@ function handleSigint(rl: RLInterface): void {
     rl.close();
     return;
   }
+  if (state.onAbortInput?.(true)) {
+    output.write(pc.dim("\n^C 已清空当前输入\n"));
+    rl.prompt();
+    return;
+  }
   output.write(pc.dim("\n^C 没有运行中的任务。/exit 或 Ctrl+D 退出\n"));
   rl.prompt();
+}
+
+function printSessionList(cfg: Config, currentSessionId: string): void {
+  const sessions = Session.listDetailed(cfg);
+  if (!sessions.length) {
+    output.write(pc.dim("  没有找到任何历史会话。\n"));
+    return;
+  }
+
+  const limit = 10;
+  const shown = sessions.slice(0, limit);
+  output.write(
+    pc.bold(`\n  历史会话 (共 ${sessions.length} 个，显示最近 ${shown.length} 个)\n\n`),
+  );
+
+  for (let i = 0; i < shown.length; i++) {
+    const s = shown[i]!;
+    const isCurrent = (s.id as string) === currentSessionId;
+    const mark = isCurrent ? pc.green("*") : " ";
+    const idxStr = pc.cyan(`[${i + 1}]`.padEnd(5));
+    const shortId = pc.yellow((s.id as string).slice(0, 8));
+    const age = pc.dim(relAge(s.updatedAt ?? s.createdAt).padEnd(6));
+    const model = pc.dim((s.model || "unknown").padEnd(16));
+    const turns = pc.dim(`${s.turnCount} 轮`.padEnd(6));
+    const previewRaw = s.title || s.firstPrompt || "（空会话）";
+    const preview = pc.white(truncate(previewRaw, 45));
+    const currentTag = isCurrent ? pc.green(" [当前]") : "";
+
+    output.write(
+      `  ${mark} ${idxStr} ${shortId}  ${age} ${model} ${turns} ${preview}${currentTag}\n`,
+    );
+  }
+
+  output.write(
+    pc.dim(
+      `\n  切换会话：/session <序号或ID前缀>，例如 /session 1 或 /session ${(shown[0]?.id as string).slice(0, 8)}\n\n`,
+    ),
+  );
 }
 
 // ---------- Help ----------
 
 function printHelp(): void {
   const rows: [string, string][] = [
-    ["/model [id]", "选择模型（同一 key 下全系列可选）"],
-    ["/models", "从服务端刷新可用模型列表"],
-    ["/think [on|off]", "切换 thinking"],
-    ["/fold [n|off]", "思考链自动折叠行数（默认 6，off 关闭）"],
-    ["/status", "当前状态"],
-    ["/skill [name]", "查看/激活 skill"],
-    ["/mcp", "MCP server 状态"],
-    ["/memory", "查看生效的长期记忆"],
-    ["/remember [g|p] 文本", "写入记忆（需确认；g=全局 p=项目）"],
-    ["/attach", "查看/清空待发送附件"],
-    ["/undo", "撤销上一轮：对话与工作区一起回滚"],
-    ["/retry", "重试上一次失败的指令"],
-    ["/new", "新会话"],
-    ["/cleanup", "清理旧会话"],
-    ["/help", "显示帮助"],
-    ["/exit", "退出"],
+    ...SLASH_COMMANDS.map((c): [string, string] => [c.usage, c.hint]),
+    ["Tab", "斜杠命令自动补全"],
     ["Ctrl+R", "展开思维链"],
     ["Ctrl+C", "中断（两次退出）"],
     ["\\ + Enter", "多行输入"],
@@ -1142,7 +1242,10 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
   // ADR 0018 §4: any exit path restores cursor + raw mode. Signals stay with
   // handleSigint (interrupt first, double-press to exit).
-  installTerminalGuards(input, output, { handleSignals: false });
+  installTerminalGuards(input, output, {
+    handleSignals: false,
+    bracketedPaste: state.ttyMode,
+  });
   process.on("SIGTERM", () => process.exit(130));
   // Node's default for a stray promise rejection is a hard crash with no TUI
   // explanation — exactly the "长任务运行到一半就没下文" failure. Show it and
@@ -1153,12 +1256,188 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     state.renderer?.paint();
   });
 
+  let multilineBuf = "";
+  let inBracketedPaste = false;
+  let bracketedLines: string[] = [];
+  let burstLines: string[] = [];
+  let burstTimer: NodeJS.Timeout | null = null;
+  let queueEpoch = 0;
+
+  let compSelected = 0;
+  let compNavigated = false;
+  let compDismissedLine: string | null = null;
+  let lastCompLine = "";
+  let handledByTtyWrite = false;
+
+  const resetCompletions = () => {
+    compSelected = 0;
+    compNavigated = false;
+    compDismissedLine = null;
+    lastCompLine = "";
+    if (state.renderer) state.renderer.view.completion = null;
+  };
+
+  const syncCompletions = () => {
+    const renderer = state.renderer;
+    if (!state.ttyMode || !renderer) return;
+    const curLine = (rl as unknown as { line?: string }).line ?? "";
+    if (curLine !== lastCompLine) {
+      lastCompLine = curLine;
+      compSelected = 0;
+      compNavigated = false;
+      if (compDismissedLine !== null && compDismissedLine !== curLine) {
+        compDismissedLine = null;
+      }
+    }
+    if (
+      multilineBuf !== "" ||
+      state.pendingConfirm ||
+      state.inPaste ||
+      compDismissedLine === curLine
+    ) {
+      renderer.view.completion = null;
+      return;
+    }
+    const matches = matchSlashCommands(curLine);
+    if (!matches.length) {
+      compSelected = 0;
+      compNavigated = false;
+      renderer.view.completion = null;
+      return;
+    }
+    compSelected = Math.max(0, Math.min(compSelected, matches.length - 1));
+    const win = windowCompletions(matches, compSelected, 8);
+    const pos = `${compSelected + 1}/${matches.length}`;
+    renderer.view.completion = {
+      items: win.visible.map((m) => ({ label: m.usage, hint: m.hint })),
+      selected: win.selectedInWindow,
+      hintLine:
+        MARGIN +
+        T.muted(`${pos} ${G.mid} tab 补全 ${G.mid} ↑↓ 选择 ${G.mid} esc 关闭`),
+    };
+  };
+
+  const applyLineEdit = (next: string) => {
+    const edit = rl as unknown as { line: string; cursor: number };
+    edit.line = next;
+    edit.cursor = next.length;
+  };
+
+  if (state.ttyMode) {
+    const rlAny = rl as unknown as {
+      _ttyWrite?: (
+        s: string,
+        key?: { name?: string; ctrl?: boolean; shift?: boolean },
+      ) => void;
+    };
+    if (typeof rlAny._ttyWrite === "function") {
+      const origTtyWrite = rlAny._ttyWrite.bind(rl);
+      rlAny._ttyWrite = (s, key) => {
+        const k = key?.name;
+        if (!state.pendingConfirm && !state.inPaste && multilineBuf === "") {
+          const curLine = (rl as unknown as { line?: string }).line ?? "";
+          const matches = matchSlashCommands(curLine);
+          if (k === "tab" && matches.length > 0) {
+            handledByTtyWrite = true;
+            const res = resolveTabCompletion(
+              curLine,
+              matches,
+              compSelected,
+              compNavigated,
+            );
+            if (res) {
+              applyLineEdit(res.nextLine);
+              compDismissedLine = null;
+              compSelected = 0;
+              compNavigated = false;
+              lastCompLine = res.nextLine;
+              syncCompletions();
+              state.renderer?.paintNow();
+            }
+            return;
+          }
+          if (
+            (k === "up" || k === "down") &&
+            matches.length > 0 &&
+            compDismissedLine !== curLine
+          ) {
+            handledByTtyWrite = true;
+            compNavigated = true;
+            compSelected =
+              k === "down"
+                ? (compSelected + 1) % matches.length
+                : (compSelected - 1 + matches.length) % matches.length;
+            syncCompletions();
+            state.renderer?.paintNow();
+            return;
+          }
+          if (
+            k === "escape" &&
+            matches.length > 0 &&
+            compDismissedLine !== curLine
+          ) {
+            handledByTtyWrite = true;
+            compDismissedLine = curLine;
+            syncCompletions();
+            state.renderer?.paintNow();
+            return;
+          }
+          if (
+            (k === "return" || k === "enter") &&
+            matches.length > 0 &&
+            compNavigated &&
+            compDismissedLine !== curLine
+          ) {
+            const picked = matches[compSelected];
+            if (picked && picked.name !== curLine) {
+              if (picked.hasArgs) {
+                handledByTtyWrite = true;
+                applyLineEdit(`${picked.name} `);
+                resetCompletions();
+                state.renderer?.paintNow();
+                return;
+              }
+              applyLineEdit(picked.name);
+            }
+          }
+        }
+        return origTtyWrite(s, key);
+      };
+    }
+  }
+
   const onSigint = () => handleSigint(rl);
   process.on("SIGINT", onSigint);
   // Raw-mode Ctrl+C arrives as a readline keypress, not a real signal.
   rl.on("SIGINT", onSigint);
   const onKeypress = (_s: string, key: { name?: string; ctrl?: boolean }) => {
+    if (handledByTtyWrite) {
+      handledByTtyWrite = false;
+      return;
+    }
+    if (key?.name === "paste-start") {
+      inBracketedPaste = true;
+      state.inPaste = true;
+      bracketedLines = [];
+      resetCompletions();
+      return;
+    }
+    if (key?.name === "paste-end") {
+      inBracketedPaste = false;
+      state.inPaste = false;
+      if (bracketedLines.length > 0) {
+        multilineBuf += bracketedLines.join("\n") + "\n";
+        bracketedLines = [];
+        const count = multilineBuf.split("\n").length - 1;
+        rl.setPrompt(pc.cyan(`… [+${count}行 · Enter发送] `));
+      }
+      syncCompletions();
+      if (state.ttyMode) state.renderer?.paint();
+      return;
+    }
+    if (inBracketedPaste) return;
     if (key?.ctrl && key.name === "r") state.renderer?.toggleReasoning();
+    syncCompletions();
     // Every keystroke repaints the composer (the painter draws rl.line).
     if (state.ttyMode) state.renderer?.paint();
   };
@@ -1215,8 +1494,9 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     // existing rl.prompt() call sites become plain repaints.
     const origSetPrompt = rl.setPrompt.bind(rl);
     rl.setPrompt = (s: string) => {
+      const hint = s.match(/\[\+\d+行[^\]]*\]/)?.[0];
       tuiBuf.prompt = s.includes("…")
-        ? MARGIN + T.muted("… ")
+        ? MARGIN + T.muted(hint ? `… ${hint} ` : "… ")
         : composerPrompt();
       origSetPrompt(s);
     };
@@ -1231,29 +1511,108 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
   new Renderer(cfg);
   if (state.ttyMode) state.renderer?.paint();
 
-  let multilineBuf = "";
-
   // ADR 0029: readline does NOT await an async listener, so lines are handled
   // concurrently. With piped input (`printf '/undo\n/exit\n' | witness`) that
   // meant `/exit` closed the REPL before an awaited command had written its
   // output — /undo silently printed nothing. Queue each line behind the last.
   let lineQueue: Promise<void> = Promise.resolve();
 
-  rl.on("line", (line) => {
+  const dispatchLine = (textLine: string) => {
     // INTERRUPT-class input must bypass the queue: a pending HITL confirmation
     // and a mid-run steering message are both consumed WHILE runOnce is still
     // executing. Queueing them would deadlock — the queue is waiting on the very
     // run that is waiting for this line.
+    if (state.pendingConfirm || state.running) {
+      void handleLine(textLine).catch(() => {});
+      return;
+    }
+    const epoch = queueEpoch;
+    lineQueue = lineQueue
+      .then(() => {
+        if (epoch !== queueEpoch) return;
+        return handleLine(textLine);
+      })
+      .catch(() => {});
+  };
+
+  const PASTE_BURST_MS = 35;
+  const flushBurst = () => {
+    if (burstTimer) {
+      clearTimeout(burstTimer);
+      burstTimer = null;
+    }
+    const lines = burstLines;
+    burstLines = [];
+    if (!lines.length) return;
+    if (lines.length === 1) {
+      dispatchLine(lines[0]!);
+      return;
+    }
+    // Multiple lines arrived inside PASTE_BURST_MS in an interactive TTY
+    // without bracketed-paste markers (e.g. legacy conhost / ConPTY burst):
+    // coalesce them into one multi-line input instead of running line-by-line
+    // or spamming mid-run steering.
+    const rlPartial = (rl as unknown as { line?: string }).line ?? "";
+    if (rlPartial) {
+      multilineBuf += lines.join("\n") + "\n";
+      const count = multilineBuf.split("\n").length - 1;
+      rl.setPrompt(pc.cyan(`… [+${count}行 · Enter发送] `));
+      state.renderer?.paint();
+      return;
+    }
+    dispatchLine(lines.join("\n"));
+  };
+
+  state.onAbortInput = (clearOnly = false) => {
+    const hadStaged =
+      multilineBuf.length > 0 ||
+      bracketedLines.length > 0 ||
+      burstLines.length > 0 ||
+      inBracketedPaste;
+    if (!clearOnly) queueEpoch++;
+    multilineBuf = "";
+    bracketedLines = [];
+    burstLines = [];
+    inBracketedPaste = false;
+    state.inPaste = false;
+    if (burstTimer) {
+      clearTimeout(burstTimer);
+      burstTimer = null;
+    }
+    const edit = rl as unknown as { line?: string; cursor?: number };
+    const hadCurrentLine = (edit.line?.length ?? 0) > 0;
+    if (clearOnly && !hadStaged && !hadCurrentLine) return false;
+    edit.line = "";
+    edit.cursor = 0;
+    resetCompletions();
+    rl.setPrompt(pc.cyan("❯ "));
+    return true;
+  };
+
+  rl.on("line", (line) => {
     if (process.env.DBG_LINE)
       process.stderr.write(
-        `[line] q=${JSON.stringify(line)} pc=${!!state.pendingConfirm} run=${!!state.running}` +
+        `[line] q=${JSON.stringify(line)} pc=${!!state.pendingConfirm} run=${!!state.running} paste=${inBracketedPaste}` +
           "\n",
       );
-    if (state.pendingConfirm || state.running) {
+    // Inside terminal bracketed paste (\x1b[200~ .. \x1b[201~): keep every
+    // newline inside the paste buffer instead of submitting line by line.
+    if (inBracketedPaste) {
+      bracketedLines.push(line);
+      return;
+    }
+    // HITL single-line/confirmation replies never wait for the burst window.
+    if (state.pendingConfirm) {
       void handleLine(line).catch(() => {});
       return;
     }
-    lineQueue = lineQueue.then(() => handleLine(line)).catch(() => {});
+    if (state.ttyMode) {
+      burstLines.push(line);
+      if (burstTimer) clearTimeout(burstTimer);
+      burstTimer = setTimeout(flushBurst, PASTE_BURST_MS);
+      return;
+    }
+    dispatchLine(line);
   });
 
   async function handleLine(line: string): Promise<void> {
@@ -1276,7 +1635,11 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       state.renderer?.paint();
       return;
     }
-    if (line.endsWith("\\") && !line.trimStart().startsWith("/")) {
+    if (
+      !line.includes("\n") &&
+      line.endsWith("\\") &&
+      !line.trimStart().startsWith("/")
+    ) {
       multilineBuf += line.slice(0, -1) + "\n";
       rl.setPrompt(pc.cyan("… "));
       rl.prompt();
@@ -1284,15 +1647,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     }
     const text = (multilineBuf + line).trim();
     multilineBuf = "";
+    resetCompletions();
     rl.setPrompt(pc.cyan("❯ "));
 
     if (!text) {
       rl.prompt();
       return;
     }
+    const isSlash = text.startsWith("/") && !text.includes("\n");
     // ADR 0017: a dropped file path or a pasted URL becomes an attachment for
     // the NEXT message instead of being sent as a prompt.
-    if (!text.startsWith("/")) {
+    if (!isSlash) {
       const att = detectAttachment(text);
       if (att) {
         state.pendingFiles.push({ kind: att.kind, ref: att.ref });
@@ -1312,7 +1677,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     // must be committed to scrollback explicitly. Plain prompts are echoed by
     // the turn transcript (renderUserInput) — commands and live steering are
     // echoed here, once.
-    if (state.ttyMode && (text.startsWith("/") || state.running))
+    if (state.ttyMode && (isSlash || state.running))
       tuiBuf.appended.push(...renderUserInput(text));
 
     if (text === "/exit" || text === "/quit") {
@@ -1338,10 +1703,37 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       rl.prompt();
       return;
     }
+    if (
+      state.running &&
+      isSlash &&
+      (text.startsWith("/new") ||
+        text.startsWith("/session") ||
+        text.startsWith("/resume") ||
+        text.startsWith("/undo") ||
+        text.startsWith("/retry") ||
+        text.startsWith("/cleanup") ||
+        text.startsWith("/model") ||
+        text.startsWith("/skill"))
+    ) {
+      output.write(
+        pc.yellow(
+          "  当前有任务正在运行中，请等待完成或按 Ctrl+C 中断后再执行该命令。\n",
+        ),
+      );
+      rl.prompt();
+      return;
+    }
     if (text === "/new") {
       const fresh = Session.create(cfg);
       state.session = fresh;
       session = fresh;
+      state.clearSteer();
+      state.sessionApprovals.clear();
+      state.lastFailure = null;
+      state.pendingFiles = [];
+      if (state.renderer) {
+        state.renderer.reset();
+      }
       output.write(pc.dim(`  新会话 ${fresh.id.slice(0, 8)}\n`));
       rl.prompt();
       return;
@@ -1349,6 +1741,60 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     if (text === "/cleanup") {
       const deleted = Session.cleanup(cfg, 30);
       output.write(pc.dim(`  已清理 ${deleted} 个旧会话\n`));
+      rl.prompt();
+      return;
+    }
+    if (
+      text === "/session" ||
+      text.startsWith("/session ") ||
+      text === "/sessions" ||
+      text.startsWith("/sessions ") ||
+      text === "/resume" ||
+      text.startsWith("/resume ")
+    ) {
+      const parts = text.split(/\s+/);
+      const arg = parts.slice(1).join(" ").trim();
+      if (!arg) {
+        printSessionList(cfg, session.id as string);
+        rl.prompt();
+        return;
+      }
+      const res = Session.resolve(cfg, arg);
+      if (res.error || !res.target) {
+        output.write(pc.red(`  ${res.error}\n`));
+        rl.prompt();
+        return;
+      }
+      const target = res.target;
+      if ((target.id as string) === (session.id as string)) {
+        output.write(
+          pc.yellow(`  当前已处于该会话 (${(target.id as string).slice(0, 8)})\n`),
+        );
+        rl.prompt();
+        return;
+      }
+      try {
+        const resumed = Session.resume(cfg, target.id);
+        session = resumed;
+        state.session = resumed;
+        state.clearSteer();
+        state.sessionApprovals.clear();
+        state.lastFailure = null;
+        state.pendingFiles = [];
+        if (state.renderer) {
+          state.renderer.reset();
+          const count = new ContextManager(cfg).estimateTokens(resumed);
+          state.renderer.view.tokens = count;
+        }
+        const preview = target.title || target.firstPrompt || "（无提问记录）";
+        output.write(
+          pc.green(`  ✔ 已切换到历史会话 ${(target.id as string).slice(0, 8)}`) +
+            pc.dim(`（共 ${target.turnCount} 轮，模型 ${target.model}）\n`) +
+            pc.dim(`    主题：${truncate(preview, 60)}\n`),
+        );
+      } catch (err: any) {
+        output.write(pc.red(`  切换会话失败：${err.message}\n`));
+      }
       rl.prompt();
       return;
     }
@@ -1670,6 +2116,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         return;
       }
       Object.assign(cfg, switched);
+      state.adapter = null;
       if (state.renderer) {
         state.renderer.view.model = cfg.model;
         state.renderer.view.provider = cfg.provider;
@@ -1686,23 +2133,45 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
 
     if (text === "/think" || text.startsWith("/think ")) {
       const arg = text.slice(6).trim().toLowerCase();
-      if (arg === "on" || arg === "off") {
-        cfg.thinking = arg === "on";
-        output.write(
-          pc.dim(`  thinking 已${cfg.thinking ? "开启" : "关闭"}\n`),
-        );
+      if (arg === "on" || arg === "off" || arg === "auto") {
+        const nextTurnNote = state.running
+          ? pc.dim("（将在下一轮生效）")
+          : "";
+        if (arg === "auto") {
+          cfg.thinking = true;
+          cfg.thinkingMode = "auto";
+          output.write(
+            pc.dim(
+              "  thinking 已设为 auto（首步思考，工具执行快行，遇错恢复）",
+            ) +
+              nextTurnNote +
+              "\n",
+          );
+        } else {
+          cfg.thinking = arg === "on";
+          cfg.thinkingMode = arg as "on" | "off";
+          output.write(
+            pc.dim(`  thinking 已${cfg.thinking ? "开启" : "关闭"}`) +
+              nextTurnNote +
+              "\n",
+          );
+        }
       } else if (arg === "") {
+        const modeDesc =
+          cfg.thinkingMode === "auto"
+            ? "auto (自适应)"
+            : cfg.thinking
+              ? "开启"
+              : "关闭";
         output.write(
-          pc.dim(
-            `  thinking：${cfg.thinking ? "开启" : "关闭"}（/think on|off）\n`,
-          ),
+          pc.dim(`  thinking：${modeDesc}（/think on|off|auto）\n`),
         );
-      } else output.write(pc.yellow("  用法：/think [on|off]\n"));
+      } else output.write(pc.yellow("  用法：/think [on|off|auto]\n"));
       rl.prompt();
       return;
     }
 
-    if (text.startsWith("/")) {
+    if (text.startsWith("/") && !text.includes("\n")) {
       output.write(pc.yellow(`  未知命令 ${text}（/help 查看）\n`));
       rl.prompt();
       return;
@@ -1732,6 +2201,8 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
   }
 
   rl.on("close", () => {
+    flushBurst();
+    state.onAbortInput = null;
     process.removeListener("SIGINT", onSigint);
     input.removeListener("keypress", onKeypress);
     // ADR 0029: let any in-flight line finish writing before exiting, otherwise
@@ -1785,7 +2256,19 @@ program
       try {
         const overrides: Partial<Config> = {};
         if (opts.cwd) overrides.cwd = resolve(opts.cwd);
-        overrides.permissionMode = opts.mode as Config["permissionMode"];
+        if (opts.mode) {
+          const validModes = new Set([
+            "read-only",
+            "workspace-write",
+            "danger-full-access",
+          ]);
+          if (!validModes.has(opts.mode)) {
+            throw new Error(
+              `无效的 permissionMode「${opts.mode}」，可选：read-only | workspace-write | danger-full-access`,
+            );
+          }
+          overrides.permissionMode = opts.mode as Config["permissionMode"];
+        }
         if (opts.provider)
           overrides.provider =
             opts.provider === "deepseek" ? "deepseek" : "longcat";

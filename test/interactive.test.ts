@@ -23,6 +23,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -387,8 +388,8 @@ describe("Interactive UX (ADR 0006)", () => {
   it("startup welcome screen shows identity + capabilities (ADR 0019)", () => {
     const r = runInteractive("/exit\n", dir);
     // 1. What am I: brand + model + permission mode.
-    expect(r.stdout).toContain("HARNESS");
-    expect(r.stdout).toMatch(/HARNESS {2}· {2}\S+/);
+    expect(r.stdout).toContain("WITNESS");
+    expect(r.stdout).toMatch(/WITNESS {2}· {2}\S+/);
     expect(r.stdout).toContain("workspace-write");
     // 2. What can I do: a capability rail (tools always shown).
     expect(r.stdout).toContain("│");
@@ -417,7 +418,7 @@ describe("Interactive UX (ADR 0006)", () => {
       // Identify the header by its identity token, not by box glyphs.
       const banner = r.stdout
         .split("\n")
-        .filter((l) => l.includes("HARNESS") || /^\s*─+\s*$/.test(l));
+        .filter((l) => l.includes("WITNESS") || /^\s*─+\s*$/.test(l));
       expect(banner.length, `no banner at COLUMNS=${cols}`).toBeGreaterThan(0);
       for (const l of banner) {
         expect(dw(l), `overflows at ${cols}: ${l}`).toBeLessThanOrEqual(cols);
@@ -682,6 +683,103 @@ describe("Interactive UX (ADR 0006)", () => {
     const out = runInteractive("/retry\n/exit\n", dir).stdout;
     expect(out).toContain("没有失败的指令可重试");
   });
+
+  describe("historical session management and switching (ADR 0039)", () => {
+    it("/sessions lists historical sessions and /session switches active session", () => {
+      const sessDir = join(dir, ".harness", "sessions");
+      mkdirSync(sessDir, { recursive: true });
+
+      const s1 = join(sessDir, "11111111-aaaa-bbbb-cccc-111111111111.jsonl");
+      writeFileSync(
+        s1,
+        [
+          JSON.stringify({
+            seq: 1,
+            type: "thread/meta",
+            sessionId: "11111111-aaaa-bbbb-cccc-111111111111",
+            createdAt: new Date(Date.now() - 3600000).toISOString(),
+            model: "deepseek-flash",
+          }),
+          JSON.stringify({
+            seq: 2,
+            type: "turn/start",
+            turnId: "turn_1",
+            trigger: "user",
+          }),
+          JSON.stringify({
+            seq: 3,
+            type: "item/user",
+            turnId: "turn_1",
+            content: "帮我写个快速排序",
+          }),
+          JSON.stringify({
+            seq: 4,
+            type: "item/assistant",
+            turnId: "turn_1",
+            content: "好的，这是快排实现",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const s2 = join(sessDir, "22222222-aaaa-bbbb-cccc-222222222222.jsonl");
+      writeFileSync(
+        s2,
+        [
+          JSON.stringify({
+            seq: 1,
+            type: "thread/meta",
+            sessionId: "22222222-aaaa-bbbb-cccc-222222222222",
+            createdAt: new Date(Date.now() - 1800000).toISOString(),
+            model: "deepseek-flash",
+          }),
+          JSON.stringify({
+            seq: 2,
+            type: "turn/start",
+            turnId: "turn_1",
+            trigger: "user",
+          }),
+          JSON.stringify({
+            seq: 3,
+            type: "item/user",
+            turnId: "turn_1",
+            content: "设计微服务数据库架构",
+          }),
+          JSON.stringify({
+            seq: 4,
+            type: "item/assistant",
+            turnId: "turn_1",
+            content: "这是架构设计方案",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      utimesSync(s1, nowSec - 3600, nowSec - 3600);
+      utimesSync(s2, nowSec - 1800, nowSec - 1800);
+
+      const out = runInteractive(
+        ["/sessions", "/session 2", "/status", "/exit"].join("\n"),
+        dir,
+      ).stdout;
+
+      expect(out).toContain("历史会话");
+      expect(out).toContain("11111111");
+      expect(out).toContain("22222222");
+      expect(out).toContain("设计微服务数据库架构");
+      expect(out).toContain("✔ 已切换到历史会话 22222222");
+      expect(out).toContain("会话 22222222");
+    });
+
+    it("/session warns when switching to current session", () => {
+      const out = runInteractive("/session 1\n/exit\n", dir).stdout;
+      expect(out).toContain("当前已处于该会话");
+    });
+
+    it("/session handles non-existent or ambiguous session cleanly", () => {
+      const out = runInteractive("/session 999\n/exit\n", dir).stdout;
+      expect(out).toContain("超出会话范围");
+    });
+  });
   describe("piped-input command ordering (ADR 0029)", () => {
     it("REGRESSION: /undo writes its output before /exit quits", () => {
       // readline does not await an async listener. Before the fix, `/exit` closed
@@ -697,7 +795,7 @@ describe("Interactive UX (ADR 0006)", () => {
       // itself waiting for this line. The approval tests above cover the happy
       // path; this asserts the timeout-free invariant directly.
       const out = runInteractive("/status\n/exit\n", dir).stdout;
-      expect(out).toContain("HARNESS");
+      expect(out).toContain("WITNESS");
       expect(out).not.toContain("已注入矫正");
     });
   });

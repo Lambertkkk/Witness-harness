@@ -39,11 +39,11 @@ export class UsageTracker {
     this.stats.cachedTokens += cachedTokens;
     this.stats.totalTokens += inputTokens + outputTokens;
     const price = PRICING[model] ?? PRICING["deepseek-flash"]!;
-    // Cache hits are cheaper
+    // Cache hits are cheaper (e.g. $0.003 vs $0.15 for DeepSeek, ratio ~0.02)
     const effectiveInput = inputTokens - cachedTokens;
     this.stats.estimatedCost +=
       effectiveInput * price.input +
-      cachedTokens * price.input * 0.1 +
+      cachedTokens * price.input * 0.02 +
       outputTokens * price.output;
   }
 

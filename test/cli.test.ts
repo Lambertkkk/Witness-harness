@@ -186,4 +186,17 @@ describe("CLI E2E (mock server, no real key)", () => {
     expect(events[0]?.type).toBe("agent_start");
     expect(events.at(-1)?.type).toBe("agent_end");
   });
+
+  it("--mode validates permissionMode against canonical enum", () => {
+    const invalid = runCli(["--mode", "invalid-mode", "--print", "hi"], dir);
+    expect(invalid.status).not.toBe(0);
+    const out = invalid.stdout + invalid.stderr;
+    expect(out).toContain("无效的 permissionMode「invalid-mode」");
+    expect(out).toContain(
+      "可选：read-only | workspace-write | danger-full-access",
+    );
+
+    const valid = runCli(["--mode", "read-only", "--print", "hi"], dir);
+    expect(valid.status, `stderr: ${valid.stderr}`).toBe(0);
+  });
 });

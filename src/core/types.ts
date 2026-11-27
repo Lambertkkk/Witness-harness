@@ -89,6 +89,12 @@ export type Event =
     }
   | {
       seq: Seq;
+      type: "turn/checkpoint";
+      turnId: TurnId;
+      workspaceCommit: string;
+    }
+  | {
+      seq: Seq;
       type: "item/user";
       turnId: TurnId;
       content: string | ContentBlock[];
@@ -250,6 +256,16 @@ export type StreamEvent =
       steps: number;
       ok: boolean;
     }
+  /** Verification command is in progress (ADR 0033). */
+  | { type: "verification_start"; command: string; kind: "gate" | "diagnostic" }
+  /** Verification command completed. */
+  | {
+      type: "verification_end";
+      command: string;
+      kind: "gate" | "diagnostic";
+      ok: boolean;
+      durationMs: number;
+    }
   | { type: "error"; message: string };
 
 // ---------- Tool definition ----------
@@ -327,6 +343,8 @@ export type Config = {
   cwd: string;
   /** Enable DeepSeek thinking mode. */
   thinking: boolean;
+  /** ADR 0036: Thinking mode policy: on (always), off (never), auto (adaptive per phase). */
+  thinkingMode?: "on" | "off" | "auto";
   reasoningEffort: "low" | "high" | "max";
   /** Fraction of contextWindow that triggers pruning. */
   compactThreshold: number;
@@ -376,6 +394,12 @@ export type Config = {
    * prompt assembly is synchronous. Empty/absent disables the section.
    */
   symbolMap?: string;
+  /** Command to run before declaring a task finished (Stop Hook / Verification Gate). */
+  verifyCommand?: string;
+  /** Command to run after tool batches modify files (Post-Edit Diagnostics). */
+  postEditCommand?: string;
+  /** Max times a failed verify command may auto-reopen the task (default: 2). */
+  maxVerifyRetries?: number;
 };
 
 export type ApprovalDecision =

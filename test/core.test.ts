@@ -31,12 +31,15 @@ import {
 import {
   splitShellSegments,
   rewriteWindowsSeparators,
+  hasUnquotedRedirect,
+  isSensitiveCommand,
 } from "../src/tools/bash.js";
 import { SkillRegistry } from "../src/core/skills.js";
 import { sanitizeMcpName } from "../src/core/mcp.js";
 import { withFileLock, overlap } from "../src/core/pathlock.js";
 import { renderMarkdown, displayWidth } from "../src/tools/markdown.js";
 import { cleanChildEnv, redactSecrets } from "../src/tools/env.js";
+import { parseCliArgs } from "../src/tools/runscript.js";
 import { ShadowRepo, undoLastTurn } from "../src/core/checkpoint.js";
 
 function makeCfg(dir: string): Config {
@@ -172,6 +175,30 @@ describe("Session: event log + projection", () => {
     expect(r.id).toBe(s.id);
     expect(r.all.length).toBe(s.all.length);
   });
+
+  it("resume tolerates and skips corrupt/truncated lines gracefully", () => {
+    const s = Session.create(cfg);
+    // Append a corrupted JSON line (e.g. from crash during write)
+    writeFileSync(s.file, readFileSync(s.file, "utf8") + '{"seq":2,"type":"item/user","content":"half-wr\n', "utf8");
+    const r = Session.resume(cfg, s.id as string);
+    expect(r.id).toBe(s.id);
+  });
+
+  it("listDetailed counts turns accurately without false positives from tool output", () => {
+    const s = Session.create(cfg);
+    // Write 1 real turn, and a toolResult containing '"type":"turn/start"' in text
+    const lines = [
+      JSON.stringify({ seq: 1, type: "thread/meta", sessionId: s.id, createdAt: new Date().toISOString(), model: "deepseek-chat" }),
+      JSON.stringify({ seq: 2, type: "turn/start", turnId: "turn_1", trigger: "user" }),
+      JSON.stringify({ seq: 3, type: "item/user", turnId: "turn_1", content: "cat session.jsonl" }),
+      JSON.stringify({ seq: 4, type: "item/toolResult", turnId: "turn_1", content: 'file content contains {"type":"turn/start"} and {"turn/start": true}' }),
+    ];
+    writeFileSync(s.file, lines.join("\n") + "\n", "utf8");
+    const list = Session.listDetailed(cfg);
+    const item = list.find((x) => (x.id as string) === (s.id as string));
+    expect(item).toBeDefined();
+    expect(item!.turnCount).toBe(1); // exactly 1, not 2 or 3!
+  });
 });
 
 describe("Path confinement", () => {
@@ -276,6 +303,37 @@ describe("Command classification (D8)", () => {
       "ask",
     );
   });
+
+  it("catches flag-injected sensitive commands via approvalScope and dangerous constructs", () => {
+    expect(classifyCommand("git -C repo push", "workspace-write")).toBe("ask");
+    expect(classifyCommand("npm --silent install", "workspace-write")).toBe(
+      "ask",
+    );
+    expect(
+      classifyCommand("pnpm --filter app add lodash", "workspace-write"),
+    ).toBe("ask");
+    expect(classifyCommand("find . -delete", "workspace-write")).toBe("ask");
+    expect(classifyCommand("find . -exec rm {} +", "workspace-write")).toBe(
+      "ask",
+    );
+    expect(classifyCommand("node -e 'console.log(1)'", "workspace-write")).toBe(
+      "ask",
+    );
+    expect(classifyCommand("python -c 'print(1)'", "workspace-write")).toBe(
+      "ask",
+    );
+  });
+
+  it("hasUnquotedRedirect correctly identifies file redirection", () => {
+    expect(hasUnquotedRedirect("echo foo > out.txt")).toBe(true);
+    expect(hasUnquotedRedirect("echo foo >> out.txt")).toBe(true);
+    expect(hasUnquotedRedirect("cmd 2> err.txt")).toBe(true);
+    expect(hasUnquotedRedirect("cmd 2>&1")).toBe(false);
+    expect(hasUnquotedRedirect("cmd >&2")).toBe(false);
+    expect(hasUnquotedRedirect('echo "hello > world"')).toBe(false);
+    expect(hasUnquotedRedirect("echo 'a > b'")).toBe(false);
+    expect(hasUnquotedRedirect("echo foo \\> bar")).toBe(false);
+  });
 });
 
 describe("Bash Windows separator rewriting (REG)", () => {
@@ -351,6 +409,70 @@ describe("Markdown rendering (TUI width correctness)", () => {
     expect(out).toContain("粗体");
     expect(out).not.toContain("**");
     expect(strip(renderMarkdown("- 条目"))).toContain("•");
+  });
+
+  it("aligns table columns with displayWidth in complete mode", () => {
+    const tableMd = [
+      "| 名称 | 状态 | 描述 |",
+      "| :--- | :---: | :--- |",
+      "| a | ok | 简短 |",
+      "| witness-harness | running | 这是一个比较长的中文说明 |",
+    ].join("\n");
+
+    const out = strip(renderMarkdown(tableMd, { streaming: false }));
+    const lines = out.split("\n").filter((l) => l.trim().length > 0);
+    expect(lines.length).toBe(4);
+
+    // Header, separator, and 2 data rows
+    const [header, sep, row1, row2] = lines;
+    expect(sep).toContain("─┼─");
+
+    // All vertical dividers '│' must align at the exact same visual terminal columns
+    const visualBarColumns = (line: string) => {
+      const cols: number[] = [];
+      let i = -1;
+      while ((i = line.indexOf("│", i + 1)) !== -1) {
+        cols.push(displayWidth(line.slice(0, i)));
+      }
+      return cols;
+    };
+
+    const headerBars = visualBarColumns(header!);
+    const row1Bars = visualBarColumns(row1!);
+    const row2Bars = visualBarColumns(row2!);
+
+    expect(headerBars.length).toBe(2);
+    expect(row1Bars).toEqual(headerBars);
+    expect(row2Bars).toEqual(headerBars);
+
+    // ADR 0018: no trailing whitespace on any rendered line (including the last column)
+    for (const l of lines) {
+      expect(l).toBe(l.trimEnd());
+    }
+  });
+
+  it("renders lightweight table in streaming mode without delimiter line", () => {
+    const tableMd = [
+      "| 字段 | 值 |",
+      "| --- | --- |",
+      "| key | value |",
+    ].join("\n");
+
+    const out = strip(renderMarkdown(tableMd, { streaming: true }));
+    expect(out).toContain("字段");
+    expect(out).toContain("value");
+    expect(out).not.toContain("─┼─");
+  });
+
+  it("adapts code block width to cols option", () => {
+    const long = "const x = '" + "y".repeat(120) + "';";
+    const outNarrow = strip(renderMarkdown(["```ts", long, "```"].join("\n"), { cols: 60 }));
+    const rowNarrow = outNarrow.split("\n").find((l) => l.includes("const x"))!;
+    expect(displayWidth(rowNarrow)).toBeLessThanOrEqual(58);
+
+    const outWide = strip(renderMarkdown(["```ts", long, "```"].join("\n"), { cols: 120 }));
+    const rowWide = outWide.split("\n").find((l) => l.includes("const x"))!;
+    expect(displayWidth(rowWide)).toBeGreaterThan(70);
   });
 });
 
@@ -912,6 +1034,17 @@ describe("Default working directory (ADR 0010 follow-up)", () => {
     });
   });
 
+  it("thinking=off forces thinkingMode=off even if HARNESS_THINKING_MODE=auto", () => {
+    withEnv(
+      { HARNESS_THINKING: "off", HARNESS_THINKING_MODE: "auto" },
+      () => {
+        const cfg = loadConfig({});
+        expect(cfg.thinking).toBe(false);
+        expect(cfg.thinkingMode).toBe("off");
+      },
+    );
+  });
+
   it("HARNESS_DEFAULT_CWD wins over process.cwd()", () => {
     withEnv({ HARNESS_CWD: undefined, HARNESS_DEFAULT_CWD: dir }, () => {
       const cfg = loadConfig({});
@@ -1065,6 +1198,33 @@ describe("Tool execution smoke (no API key needed)", () => {
     expect(r.content).toContain("--dry-run,src/a.ts");
   });
 
+  it("REGRESSION: run_script parses quoted arguments with spaces correctly", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => ({ decision: "accept" as const }),
+    );
+    const r = await byName["run_script"]!.execute(
+      {
+        language: "js",
+        code: `console.log(JSON.stringify(process.argv.slice(2)))`,
+        args: '--msg "hello world" --flag \'single quoted\' normal',
+      },
+      ctx,
+    );
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain('["--msg","hello world","--flag","single quoted","normal"]');
+  });
+
+  it("parseCliArgs handles quotes, escaped chars, and whitespace", () => {
+    expect(parseCliArgs('--name "Alice Bob"')).toEqual(["--name", "Alice Bob"]);
+    expect(parseCliArgs("--flag 'foo bar'")).toEqual(["--flag", "foo bar"]);
+    expect(parseCliArgs('a\\"b c')).toEqual(['a"b', "c"]);
+    expect(parseCliArgs('   --empty ""  ')).toEqual(["--empty", ""]);
+    expect(parseCliArgs("")).toEqual([]);
+  });
+
   it("REGRESSION: run_script cleans up its temp script (no stale files)", async () => {
     const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
     const ctx = makeToolContext(
@@ -1147,6 +1307,36 @@ describe("Tool execution smoke (no API key needed)", () => {
       ctx,
     );
     expect(seen).toHaveLength(1);
+  });
+
+  it("enforces permissionMode: 'read-only' on write_file and edit_file", async () => {
+    const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
+    const ctx = {
+      ...makeToolContext(
+        cfg,
+        new AbortController().signal,
+        async () => ({ decision: "accept" as const }),
+      ),
+      permissionMode: "read-only" as const,
+    };
+    const f = join(dir, "readonly-test.txt");
+    writeFileSync(f, "original content", "utf8");
+
+    const wRes = await byName["write_file"]!.execute(
+      { path: f, content: "hacked" },
+      ctx,
+    );
+    expect(wRes.isError).toBe(true);
+    expect(wRes.content).toContain("权限拒绝：当前处于 read-only 模式");
+    expect(readFileSync(f, "utf8")).toBe("original content");
+
+    const eRes = await byName["edit_file"]!.execute(
+      { path: f, old_string: "original", new_string: "modified" },
+      ctx,
+    );
+    expect(eRes.isError).toBe(true);
+    expect(eRes.content).toContain("权限拒绝：当前处于 read-only 模式");
+    expect(readFileSync(f, "utf8")).toBe("original content");
   });
 });
 
@@ -1358,5 +1548,84 @@ describe("Shadow git checkpoints + /undo (ADR 0013)", () => {
     expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("0");
     // No checkpoint left before that one -> fail closed.
     expect((await undoLastTurn(s, repo)).ok).toBe(false);
+  });
+
+  it("ADR 0035: rolls back turns with lazy turn/checkpoint events", async () => {
+    writeFileSync(join(dir, "f.txt"), "v0");
+    const repo = new ShadowRepo(dir);
+    const s = Session.create(cfg);
+
+    // Turn 1: writes f.txt
+    const t1 = s.newTurnId();
+    s.append({ type: "turn/start", turnId: t1, trigger: "user" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t1, content: "msg1" } as Omit<Event, "seq"> as Event);
+    const c1 = (await repo.snapshot("turn 1"))!;
+    s.append({ type: "turn/checkpoint", turnId: t1, workspaceCommit: c1 } as Omit<Event, "seq"> as Event);
+    writeFileSync(join(dir, "f.txt"), "v1");
+    s.append({ type: "turn/end", turnId: t1, reason: "completed" } as Omit<Event, "seq"> as Event);
+
+    // Turn 2: writes f.txt
+    const t2 = s.newTurnId();
+    s.append({ type: "turn/start", turnId: t2, trigger: "user" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t2, content: "msg2" } as Omit<Event, "seq"> as Event);
+    const c2 = (await repo.snapshot("turn 2"))!;
+    s.append({ type: "turn/checkpoint", turnId: t2, workspaceCommit: c2 } as Omit<Event, "seq"> as Event);
+    writeFileSync(join(dir, "f.txt"), "v2");
+    s.append({ type: "turn/end", turnId: t2, reason: "completed" } as Omit<Event, "seq"> as Event);
+
+    // Undo Turn 2
+    const r1 = await undoLastTurn(s, repo);
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(r1.toTurnId).toBe(t2);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("v1");
+    expect(s.deriveMessages().some((m) => m.content === "msg2")).toBe(false);
+    expect(s.deriveMessages().some((m) => m.content === "msg1")).toBe(true);
+
+    // Undo Turn 1
+    const r2 = await undoLastTurn(s, repo);
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(r2.toTurnId).toBe(t1);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("v0");
+    expect(s.deriveMessages().some((m) => m.content === "msg1")).toBe(false);
+
+    // No turns left
+    expect((await undoLastTurn(s, repo)).ok).toBe(false);
+  });
+
+  it("ADR 0035: handles undo on read-only turns without corrupting disk state", async () => {
+    writeFileSync(join(dir, "f.txt"), "v0");
+    const repo = new ShadowRepo(dir);
+    const s = Session.create(cfg);
+
+    // Turn 1: modifies disk
+    const t1 = s.newTurnId();
+    s.append({ type: "turn/start", turnId: t1, trigger: "user" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t1, content: "write v1" } as Omit<Event, "seq"> as Event);
+    const c1 = (await repo.snapshot("turn 1"))!;
+    s.append({ type: "turn/checkpoint", turnId: t1, workspaceCommit: c1 } as Omit<Event, "seq"> as Event);
+    writeFileSync(join(dir, "f.txt"), "v1");
+    s.append({ type: "turn/end", turnId: t1, reason: "completed" } as Omit<Event, "seq"> as Event);
+
+    // Turn 2: read-only (no checkpoint)
+    const t2 = s.newTurnId();
+    s.append({ type: "turn/start", turnId: t2, trigger: "user" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/user", turnId: t2, content: "read only" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "item/assistant", turnId: t2, content: "read result" } as Omit<Event, "seq"> as Event);
+    s.append({ type: "turn/end", turnId: t2, reason: "completed" } as Omit<Event, "seq"> as Event);
+
+    // Undo Turn 2 (read-only): disk stays v1, conversation removes Turn 2
+    const r1 = await undoLastTurn(s, repo);
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(r1.toTurnId).toBe(t2);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("v1");
+    expect(s.deriveMessages().some((m) => m.content === "read only")).toBe(false);
+    expect(s.deriveMessages().some((m) => m.content === "write v1")).toBe(true);
+
+    // Undo Turn 1: disk restored to v0, conversation removes Turn 1
+    const r2 = await undoLastTurn(s, repo);
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(r2.toTurnId).toBe(t1);
+    expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("v0");
+    expect(s.deriveMessages().some((m) => m.content === "write v1")).toBe(false);
   });
 });

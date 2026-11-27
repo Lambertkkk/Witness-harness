@@ -6,9 +6,16 @@ import {
   renderThinking,
   renderTools,
   renderConfirm,
+  renderCompletions,
   renderFooter,
   wrap,
 } from "../src/ui/ui.js";
+import {
+  SLASH_COMMANDS,
+  matchSlashCommands,
+  resolveTabCompletion,
+  windowCompletions,
+} from "../src/ui/completion.js";
 import { setColorEnabled, width } from "../src/ui/theme.js";
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -23,7 +30,7 @@ describe("Swiss-minimal header (ADR 0018)", () => {
     v.tokens = 14_200;
     v.contextWindow = 200_000;
     const [line1, line2] = renderHeader(v, 80).map(strip);
-    expect(line1).toContain("HARNESS");
+    expect(line1).toContain("WITNESS");
     expect(line1).toContain("deepseek-flash");
     expect(line1).toContain("main*");
     expect(line1).toContain("14.2k / 200k (7%)");
@@ -190,7 +197,9 @@ describe("Thinking trace", () => {
     const v = new ViewState();
     v.thinkingMaxLines = 2;
     v.appendThinking(LONG);
-    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("earlier lines");
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain(
+      "earlier lines",
+    );
     v.toggleExpanded();
     const text = renderThinking(v, 0).map(strip).join("\n");
     expect(text).toContain("step 11");
@@ -210,7 +219,9 @@ describe("Thinking trace", () => {
     const v = new ViewState();
     v.thinkingMaxLines = 2;
     v.appendThinking("x".repeat(1000)); // one newline, many wrapped lines
-    expect(renderThinking(v, 0).map(strip).join("\n")).toContain("earlier lines");
+    expect(renderThinking(v, 0).map(strip).join("\n")).toContain(
+      "earlier lines",
+    );
   });
 
   it("never emits trailing whitespace on folded lines", () => {
@@ -313,5 +324,97 @@ describe("wrap()", () => {
   it("prefers not to split beyond the budget for CJK", () => {
     const lines = wrap("中文中文中文", 8);
     for (const l of lines) expect(width(l)).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("renderUserInput()", () => {
+  it("keeps multi-line prompts aligned per line without embedded newlines", () => {
+    const out = renderUserInput("line 1\nline 2\nline 3").map(strip);
+    expect(out).toEqual(["  › line 1", "    line 2", "    line 3", ""]);
+  });
+});
+
+describe("Slash command completion", () => {
+  it("lists all commands on '/' and filters by leading letters", () => {
+    expect(matchSlashCommands("/")).toHaveLength(SLASH_COMMANDS.length);
+    expect(matchSlashCommands("/m").map((c) => c.name)).toEqual([
+      "/model",
+      "/models",
+      "/mcp",
+      "/memory",
+    ]);
+    expect(matchSlashCommands("/se").map((c) => c.name)).toEqual([
+      "/sessions",
+      "/session",
+    ]);
+    expect(matchSlashCommands("/model deepseek")).toEqual([]);
+    expect(matchSlashCommands("hello")).toEqual([]);
+    expect(matchSlashCommands("/unknown")).toEqual([]);
+  });
+
+  it("completes single match, arg-trailing space, and longest common prefix on Tab", () => {
+    const undo = matchSlashCommands("/u");
+    expect(resolveTabCompletion("/u", undo, 0, false)).toEqual({
+      nextLine: "/undo",
+      keepOpen: false,
+    });
+
+    const think = matchSlashCommands("/th");
+    expect(resolveTabCompletion("/th", think, 0, false)).toEqual({
+      nextLine: "/think ",
+      keepOpen: false,
+    });
+
+    const se = matchSlashCommands("/se");
+    // Un-navigated /se expands LCP to /session and keeps popup open for /sessions vs /session.
+    expect(resolveTabCompletion("/se", se, 0, false)).toEqual({
+      nextLine: "/session",
+      keepOpen: true,
+    });
+    // Explicitly navigated to /sessions -> completes /sessions.
+    expect(resolveTabCompletion("/se", se, 0, true)).toEqual({
+      nextLine: "/sessions",
+      keepOpen: false,
+    });
+
+    const mo = matchSlashCommands("/mo");
+    // /model has longer sibling /models -> keeps popup open without trailing space.
+    expect(resolveTabCompletion("/mo", mo, 0, false)).toEqual({
+      nextLine: "/model",
+      keepOpen: true,
+    });
+    expect(resolveTabCompletion("/mo", mo, 1, true)).toEqual({
+      nextLine: "/models",
+      keepOpen: false,
+    });
+  });
+
+  it("windows long lists around selected item", () => {
+    const items = Array.from({ length: 20 }, (_, i) => i);
+    const w0 = windowCompletions(items, 0, 8);
+    expect(w0.visible).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(w0.selectedInWindow).toBe(0);
+
+    const w15 = windowCompletions(items, 15, 8);
+    expect(w15.visible).toHaveLength(8);
+    expect(w15.visible[w15.selectedInWindow]).toBe(15);
+  });
+
+  it("renderCompletions aligns labels, fits terminal width, and avoids trailing spaces in plain mode", () => {
+    const rows = renderCompletions(
+      [
+        { label: "/model [id]", hint: "选择模型（同一 key 下全系列可选）" },
+        { label: "/mcp", hint: "MCP server 状态" },
+      ],
+      0,
+      45,
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("› /model [id]");
+    expect(rows[1]).toContain("  /mcp");
+    for (const r of rows) {
+      expect(width(r)).toBeLessThanOrEqual(44);
+      expect(r).toBe(r.trimEnd());
+    }
   });
 });

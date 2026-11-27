@@ -10,6 +10,55 @@ import type {
 } from "../core/types.js";
 import { finalizeResult, refusalResult } from "./helpers.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
+import { decodeWindowsOutput } from "./bash.js";
+
+/**
+ * Parse a command-line argument string into an array of arguments,
+ * respecting single and double quotes and escaped characters.
+ */
+export function parseCliArgs(input: string): string[] {
+  const args: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let inToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (ch === "\\" && i + 1 < input.length && quote !== "'") {
+      cur += input[++i];
+      inToken = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      inToken = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(cur);
+        cur = "";
+        inToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    inToken = true;
+  }
+  if (inToken) {
+    args.push(cur);
+  }
+  return args;
+}
 
 const runScriptSchema = z.object({
   language: z
@@ -39,7 +88,7 @@ const runScriptSchema = z.object({
 
 /** Dangerous operations to look for in script source (PTC inherits bash approval). */
 const DANGEROUS =
-  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s)/;
+  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s|require\s*\([^)]*child_process|import\s*\([^)]*child_process|\.\.[/\\]|[a-zA-Z]:[/\\])/i;
 
 /** Build the run_script tool (works for both DeepSeek and LongCat toolsets). */
 export function buildRunScriptTool(cfg: Config): ToolDef {
@@ -50,8 +99,8 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       "直接运行一段几行的本地脚本（不再经过 write_file+bash）。" +
       "适合批量重命名、批量替换、批量生成同构代码等一次性编码任务。" +
       "language 用 js（Node.js, CommonJS）或 py（Python3）。" +
-      "脚本默认以工作区为 cwd，只能读写工作区内的文件。" +
-      "含网络、派生进程、删除、git 写操作等危险行为的脚本会先向你确认。",
+      "脚本默认以工作区为 cwd 在本地进程执行。" +
+      "含网络、派生进程、跨目录写入、删除、git 写操作等危险行为的脚本会先向你确认。",
     parameters: toJSONSchema(runScriptSchema),
     parallel: false, // exclusive: may write files, serialize with other writes
     category: "execute",
@@ -102,9 +151,9 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       const prog = isPy ? (isWin ? "python" : "python3") : process.execPath;
       const pyFallback = isPy && isWin ? "py" : null;
       // Honor `args`: the model may pass CLI arguments the script reads via
-      // process.argv / sys.argv. These used to be silently dropped.
+      // process.argv / sys.argv. Quote-aware parsing preserves strings with spaces.
       const progArgs = [file];
-      if (a.args?.trim()) progArgs.push(...a.args.trim().split(/\s+/));
+      if (a.args?.trim()) progArgs.push(...parseCliArgs(a.args.trim()));
 
       return new Promise((resolve) => {
         // PTC scripts are ephemeral: remove the temp file on EVERY exit path
@@ -126,29 +175,34 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           signal: ctx.signal,
           // A model-generated script must NOT inherit API keys / tokens that
           // dotenv injected into process.env. Deny-list keeps toolchains intact.
-          env: cleanChildEnv(),
+          env: cleanChildEnv({ PYTHONIOENCODING: "utf-8" }),
           stdio: ["ignore", "pipe", "pipe"],
         });
-        let stdout = "";
-        let stderr = "";
+        const outChunks: Buffer[] = [];
+        const errChunks: Buffer[] = [];
+        const decode = (chunks: Buffer[]): string => {
+          if (!chunks.length) return "";
+          const buf = Buffer.concat(chunks);
+          return isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
+        };
         let killed = false;
         let settled = false;
         let timer: NodeJS.Timeout | undefined;
 
         const wire = (c: typeof child, allowFallback: boolean): void => {
-          c.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-          c.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+          c.stdout?.on("data", (d: Buffer) => outChunks.push(d));
+          c.stderr?.on("data", (d: Buffer) => errChunks.push(d));
           c.on("error", (err: NodeJS.ErrnoException) => {
             if (settled) return;
             if (allowFallback && pyFallback && err.code === "ENOENT") {
               // Interpreter not on PATH -> retry once with the fallback binary.
-              stdout = "";
-              stderr = "";
+              outChunks.length = 0;
+              errChunks.length = 0;
               child = spawn(pyFallback, progArgs, {
                 cwd,
                 timeout,
                 signal: ctx.signal,
-                env: cleanChildEnv(),
+                env: cleanChildEnv({ PYTHONIOENCODING: "utf-8" }),
                 stdio: ["ignore", "pipe", "pipe"],
               });
               wire(child, false);
@@ -167,6 +221,8 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             settled = true;
             if (timer) clearTimeout(timer);
             cleanup();
+            const stdout = decode(outChunks);
+            const stderr = decode(errChunks);
             const out = redactSecrets(
               [
                 `$ run_script(${a.language})`,

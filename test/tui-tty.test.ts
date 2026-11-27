@@ -233,8 +233,8 @@ describe("TTY painter end-to-end (ADR 0023)", () => {
     expect(count(snap, "TANGO-42")).toBe(1);
 
     // Real API usage (prompt_tokens=42) is plumbed into the context display.
-    expect(snap.filter((l) => /HARNESS/.test(l)).length).toBeGreaterThan(0);
-    expect(snap.some((l) => /HARNESS/.test(l) && l.includes("42 / 1m"))).toBe(
+    expect(snap.filter((l) => /WITNESS/.test(l)).length).toBeGreaterThan(0);
+    expect(snap.some((l) => /WITNESS/.test(l) && l.includes("42 / 1m"))).toBe(
       true,
     );
 
@@ -262,4 +262,102 @@ describe("TTY painter end-to-end (ADR 0023)", () => {
     expect(count(snap, "mark-XYZ")).toBe(1);
     expect(count(snap, "TANGO-42")).toBe(1);
   }, 35_000);
+
+  it("bracketed paste sends multi-line clipboard block as ONE turn without steering or splitting", async () => {
+    const pasted =
+      "\x1b[200~PASTE-L1\n\nPASTE-L2\n/retry PASTE-L3\x1b[201~";
+    const stdout = await runFullTurn(pasted, dir, 80);
+
+    // Bracketed paste mode is enabled on TTY entry and disabled on exit.
+    expect(stdout).toContain("\x1b[?2004h");
+    expect(stdout).toContain("\x1b[?2004l");
+
+    // Must NOT split into multiple turns or trigger mid-run steering / unknown slash cmd.
+    expect(stdout).not.toContain("已注入矫正");
+    expect(stdout).not.toContain("未知命令");
+
+    const term = new Term(24, 80);
+    term.write(stdout);
+    const snap = term.snapshot();
+    expect(count(snap, "PASTE-L1")).toBe(1);
+    expect(count(snap, "PASTE-L3")).toBe(1);
+    expect(count(snap, "TANGO-42")).toBe(1);
+  }, 35_000);
+
+  it("raw multi-line paste burst without bracketed markers still runs as ONE turn", async () => {
+    const burst = "BURST-L1\nBURST-L2\nBURST-L3";
+    const stdout = await runFullTurn(burst, dir, 80);
+
+    expect(stdout).not.toContain("已注入矫正");
+    const term = new Term(24, 80);
+    term.write(stdout);
+    const snap = term.snapshot();
+    expect(count(snap, "BURST-L1")).toBe(1);
+    expect(count(snap, "BURST-L3")).toBe(1);
+    expect(count(snap, "TANGO-42")).toBe(1);
+  }, 35_000);
+
+  it("typing '/' shows completion popup and Tab completes command by leading letters", async () => {
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const p = spawn(process.execPath, [tsxCli, cli], {
+        cwd: dir,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          HARNESS_PROVIDER: "deepseek",
+          HARNESS_API_KEY: "sk-mock",
+          HARNESS_BASE_URL: BASE,
+          HARNESS_MODEL: "deepseek-flash",
+          HARNESS_SESSIONS_DIR: join(dir, ".harness", "sessions"),
+          HARNESS_FOLD_REASONING: "off",
+          NO_COLOR: "1",
+          FORCE_COLOR: "0",
+          DEEPSEEK_API_KEY: "",
+          LONGCAT_API_KEY: "",
+          DEEPSEEK_BASE_URL: BASE,
+          LONGCAT_BASE_URL: BASE,
+          HARNESS_HOME: join(dir, ".no-global-memory"),
+          HARNESS_CWD: dir,
+          HARNESS_TTY: "1",
+          COLUMNS: "80",
+        },
+      });
+      let out = "";
+      let err = "";
+      p.stdout!.on("data", (d: Buffer) => (out += d.toString()));
+      p.stderr!.on("data", (d: Buffer) => (err += d.toString()));
+      p.stdin.on("error", () => {});
+      const send = (s: string) => {
+        try {
+          p.stdin.write(s);
+        } catch {}
+      };
+      const hard = setTimeout(() => {
+        p.kill();
+        reject(new Error(`timeout; stderr:\n${err}`));
+      }, 20_000);
+      p.on("close", () => {
+        clearTimeout(hard);
+        resolve(out);
+      });
+
+      // Type `/u` -> popup appears, press Tab -> completes `/undo`, press Enter -> runs `/undo`.
+      setTimeout(() => send("/u"), 800);
+      setTimeout(() => send("\t"), 1100);
+      setTimeout(() => send("\r"), 1300);
+      // Type `/s`, press Down once to `/skill`? Test `/st` + Tab + Enter -> `/status`, then `/exit`.
+      setTimeout(() => send("/st"), 1700);
+      setTimeout(() => send("\t"), 1900);
+      setTimeout(() => send("\r"), 2100);
+      setTimeout(() => send("/exit\n"), 2500);
+    });
+
+    const term = new Term(24, 80);
+    term.write(stdout);
+    const all = term.snapshot().join("\n");
+    expect(stdout).toContain("tab 补全");
+    expect(all).toContain("没有可回滚的检查点");
+    expect(all).toContain("deepseek/deepseek-flash");
+    expect(all).not.toContain("未知命令");
+  }, 25_000);
 });

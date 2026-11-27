@@ -6,6 +6,8 @@ import { loadConfig } from "../src/core/config.js";
 import { buildTools, buildExploreTools } from "../src/tools/index.js";
 import { parseReport } from "../src/core/subagent.js";
 import { makeToolContext } from "../src/tools/helpers.js";
+import { Session } from "../src/core/session.js";
+import { AgentLoop } from "../src/core/loop.js";
 import type { Config } from "../src/core/types.js";
 
 function makeCfg(dir: string): Config {
@@ -69,10 +71,52 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     expect(r.content).toContain("hello-sub");
   });
 
+  it("bash in explore subagent blocks output redirection and destructive commands", async () => {
+    const bash = buildExploreTools(cfg).find((t) => t.name === "bash")!;
+    const ctx = makeToolContext(
+      cfg,
+      new AbortController().signal,
+      async () => ({ decision: "accept" as const }),
+    );
+    // Redirection
+    const r1 = await bash.execute({ command: "echo pwn > leaked.txt" }, ctx);
+    expect(r1.isError).toBe(true);
+    expect(r1.content).toContain("拒绝执行重定向写文件命令");
+
+    const r2 = await bash.execute({ command: "echo pwn >> leaked.txt" }, ctx);
+    expect(r2.isError).toBe(true);
+    expect(r2.content).toContain("拒绝执行重定向写文件命令");
+
+    // Destructive / flag injection
+    const r3 = await bash.execute({ command: "git -C repo push" }, ctx);
+    expect(r3.isError).toBe(true);
+    expect(r3.content).toContain("拒绝执行非只读命令");
+
+    const r4 = await bash.execute({ command: "node -e 'console.log(1)'" }, ctx);
+    expect(r4.isError).toBe(true);
+    expect(r4.content).toContain("拒绝执行非只读命令");
+  });
+
   it("the main toolset DOES include explore (12 vs 11)", () => {
     const base = buildTools(cfg).map((t) => t.name);
     expect(base).not.toContain("explore"); // explore is added by AgentLoop
     expect(base).toHaveLength(9); // LongCat default
+  });
+
+  it("REGRESSION: child AgentLoop strictly uses read-only tools without write/edit/run_script", () => {
+    const childSession = Session.create(cfg);
+    const loop = new AgentLoop(cfg, childSession, [], [], {
+      allowSubagent: false,
+      tools: buildExploreTools(cfg),
+    });
+    const loopTools = loop.tools.map((t) => t.name);
+    expect(loopTools).not.toContain("write_file");
+    expect(loopTools).not.toContain("edit_file");
+    expect(loopTools).not.toContain("run_script");
+    expect(loopTools).not.toContain("todo_write");
+    expect(loopTools).not.toContain("explore");
+    expect(loopTools).toContain("read_file");
+    expect(loopTools).toContain("bash");
   });
 });
 
