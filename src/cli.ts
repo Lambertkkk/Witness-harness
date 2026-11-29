@@ -184,6 +184,8 @@ function printSink(): (e: StreamEvent) => void {
 
 class InteractiveState {
   readonly sessionApprovals = new Set<string>();
+  /** When true (danger-full-access / /full-access), all approval prompts auto-approve. */
+  autoApproveAll = false;
   /** GET /models results from the last `/models` refresh (ADR 0022). */
   discoveredModels: { id: string; provider: Provider }[] = [];
   /** Resolver for the HITL confirmation currently awaiting an answer. */
@@ -280,6 +282,7 @@ class Renderer {
 
   constructor(private cfg: Config) {
     state.renderer = this;
+    state.autoApproveAll = cfg.permissionMode === "danger-full-access";
     this.view.model = cfg.model;
     this.view.provider = cfg.provider;
     this.view.contextWindow = cfg.contextWindow;
@@ -293,6 +296,12 @@ class Renderer {
   setThinkingMaxLines(n: number): void {
     this.view.foldReasoning = n > 0;
     this.view.thinkingMaxLines = n;
+    this.paint();
+  }
+
+  /** Live `/sandbox` / `/full-access` changes update the footer immediately. */
+  setPermissionMode(mode: Config["permissionMode"]): void {
+    this.view.permissionMode = mode;
     this.paint();
   }
 
@@ -755,6 +764,9 @@ async function askInteractive(
   reason: string,
   opts?: { scope?: string },
 ): Promise<ApprovalAnswer> {
+  if (state.autoApproveAll) {
+    return { decision: "accept_session" };
+  }
   const rl = state.rl;
   if (!rl) return { decision: "decline" };
   const sig = state.signature(name, reason, opts?.scope);
@@ -878,6 +890,9 @@ function clearConfirmEcho(rl: RLInterface): void {
 }
 
 function askJson(): Promise<ApprovalAnswer> {
+  if (state.autoApproveAll) {
+    return Promise.resolve({ decision: "accept_session" });
+  }
   return Promise.resolve({
     decision: "decline",
     feedback:
@@ -2167,6 +2182,61 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
           pc.dim(`  thinking：${modeDesc}（/think on|off|auto）\n`),
         );
       } else output.write(pc.yellow("  用法：/think [on|off|auto]\n"));
+      rl.prompt();
+      return;
+    }
+
+    if (
+      text === "/sandbox" ||
+      text.startsWith("/sandbox ") ||
+      text === "/full-access" ||
+      text === "/yolo"
+    ) {
+      const applyPermissionMode = (next: Config["permissionMode"]) => {
+        cfg.permissionMode = next;
+        state.autoApproveAll = next === "danger-full-access";
+        state.renderer?.setPermissionMode(next);
+        const desc =
+          next === "danger-full-access"
+            ? "已关闭沙箱，切换为完全权限模式（danger-full-access：全部操作自动通过）"
+            : next === "read-only"
+              ? "已切换为只读沙箱模式（read-only：禁止修改文件）"
+              : "已开启工作区沙箱模式（workspace-write：工作区内可写，敏感操作需确认）";
+        output.write(pc.dim(`  ${desc}\n`));
+      };
+
+      if (text === "/full-access" || text === "/yolo") {
+        applyPermissionMode("danger-full-access");
+      } else {
+        const arg = text.slice(8).trim().toLowerCase();
+        if (arg === "") {
+          const next: Config["permissionMode"] =
+            cfg.permissionMode === "danger-full-access"
+              ? "workspace-write"
+              : "danger-full-access";
+          applyPermissionMode(next);
+        } else if (
+          arg === "on" ||
+          arg === "workspace" ||
+          arg === "workspace-write"
+        ) {
+          applyPermissionMode("workspace-write");
+        } else if (
+          arg === "off" ||
+          arg === "full" ||
+          arg === "danger-full-access"
+        ) {
+          applyPermissionMode("danger-full-access");
+        } else if (arg === "ro" || arg === "read" || arg === "read-only") {
+          applyPermissionMode("read-only");
+        } else {
+          output.write(
+            pc.yellow(
+              "  用法：/sandbox [on|off|ro]（不带参数则在沙箱/完全权限间切换，或用 /full-access）\n",
+            ),
+          );
+        }
+      }
       rl.prompt();
       return;
     }

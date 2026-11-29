@@ -32,6 +32,22 @@ export const SLASH_COMMANDS: SlashCommandSpec[] = [
     hasArgs: true,
   },
   {
+    name: "/sandbox",
+    usage: "/sandbox [on|off|ro]",
+    hint: "切换沙箱模式（on=工作区沙箱 / off=关闭沙箱全权限 / ro=只读）",
+    hasArgs: true,
+  },
+  {
+    name: "/full-access",
+    usage: "/full-access",
+    hint: "切换为完全权限模式（关闭沙箱且全部权限自动通过）",
+  },
+  {
+    name: "/yolo",
+    usage: "/yolo",
+    hint: "同 /full-access（完全权限模式）",
+  },
+  {
     name: "/fold",
     usage: "/fold [n|off]",
     hint: "思考链自动折叠行数（默认 6，off 关闭）",
