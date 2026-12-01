@@ -20,7 +20,7 @@ import { ContextManager, LoopDetector } from "./compression.js";
 import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
 import { buildExploreSubagentTool } from "../tools/subagent.js";
-import { makeToolContext, finalizeResult } from "../tools/helpers.js";
+import { makeToolContext, finalizeResult, confinePath } from "../tools/helpers.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 import { classifyFailure } from "./failure.js";
 import { runVerificationCommand, formatDiagnosticOutput } from "./verification.js";
@@ -141,6 +141,10 @@ export class AgentLoop {
   private createdFiles = new Set<string>();
   /** Files modified or created in the current run (for verification hooks). */
   private modifiedFiles = new Set<string>();
+  /** Per-loop file mtime cache for Read-Before-Edit & staleness checks. */
+  private readTimestamps = new Map<string, number>();
+  /** Last real prompt_tokens reported by the API, used to trigger compaction accurately. */
+  private lastPromptTokens: number | undefined;
   /** Number of times the Stop Hook verification gate has failed and re-opened the turn. */
   private verifyGateAttempts = 0;
   /** ADR 0035/0036: In-flight snapshot promise to guard concurrent modifying tools. */
@@ -435,9 +439,15 @@ export class AgentLoop {
       while (step++ < this.maxSteps) {
         if (signal.aborted) return "aborted";
 
-        // Zero-LLM-cost compaction before each model request.
-        if (this.context.shouldCompact(this.session)) {
-          this.context.compact(this.session);
+        // Context compaction before each model request (uses real prompt_tokens when available).
+        if (this.context.shouldCompact(this.session, this.lastPromptTokens)) {
+          this.emit({
+            type: "notice",
+            level: "info",
+            message: "上下文接近上限，正在压缩早期历史摘要…",
+          });
+          await this.context.compactWithLLM(this.session, this.adapter, signal);
+          this.lastPromptTokens = undefined;
         }
 
         markPhase("stream");
@@ -539,6 +549,9 @@ export class AgentLoop {
               result.usage.completion_tokens ?? 0,
               result.usage.prompt_tokens_details?.cached_tokens ?? 0,
             );
+            if (result.usage.prompt_tokens) {
+              this.lastPromptTokens = result.usage.prompt_tokens;
+            }
             // ADR 0023: the API's own prompt_tokens is the real context size;
             // surface it so the header stops showing char-based estimates.
             this.emit({
@@ -874,6 +887,7 @@ export class AgentLoop {
           this.modifiedFiles.add(path);
         },
         (e) => this.emit(e),
+        this.readTimestamps,
       );
       let res: ToolResult;
       try {
@@ -902,6 +916,10 @@ export class AgentLoop {
             else if (tool.category === "write") {
               const p = (args as { path?: string })?.path;
               if (p) this.modifiedFiles.add(p);
+            } else if (tool.name === "bash" || tool.name === "run_script") {
+              for (const cf of this.shadow.changedFiles()) {
+                this.modifiedFiles.add(cf);
+              }
             }
           }
         } finally {
@@ -995,11 +1013,21 @@ export class AgentLoop {
         try {
           const parsed = JSON.parse(c.arguments || "{}");
           if (typeof parsed.path === "string" && parsed.path.trim()) {
-            const abs = resolve(this.cfg.cwd, parsed.path.trim());
+            const abs = confinePath(parsed.path.trim(), this.cfg, {
+              allowSensitive: true,
+            });
             return process.platform === "win32" ? abs.toLowerCase() : abs;
           }
         } catch {
-          // ignore
+          try {
+            const parsed = JSON.parse(c.arguments || "{}");
+            if (typeof parsed.path === "string" && parsed.path.trim()) {
+              const abs = resolve(this.cfg.cwd, parsed.path.trim());
+              return process.platform === "win32" ? abs.toLowerCase() : abs;
+            }
+          } catch {
+            // ignore
+          }
         }
         return null;
       };

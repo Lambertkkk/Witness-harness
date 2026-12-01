@@ -1,17 +1,38 @@
 {
   "name": "witness-harness",
-  "version": "0.1.0",
-  "description": "My own agent harness, built from scratch",
+  "version": "0.2.0",
+  "description": "A deterministic terminal coding agent harness built from scratch in TypeScript",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lambertkkk/Witness-harness.git"
+  },
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "agent-harness",
+    "llm",
+    "cli",
+    "mcp",
+    "typescript"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.19"
   },
   "bin": {
+    "witness": "./dist/cli.js",
     "harness": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "dev": "tsx src/cli.ts",
     "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "pnpm run build",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",

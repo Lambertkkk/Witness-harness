@@ -104,9 +104,18 @@ export class DeepSeekAdapter {
           return {
             role: "user",
             content: Array.isArray(m.content)
-              ? m.content.map((b) =>
-                  b.type === "file" ? { type: "file", file_id: b.file_id } : b,
-                )
+              ? m.content.map((b) => {
+                  if (b.type === "file") {
+                    return { type: "file", file_id: b.file_id };
+                  }
+                  if (b.type === "image") {
+                    return {
+                      type: "image_url",
+                      image_url: { url: `data:${b.mimeType};base64,${b.data}` },
+                    };
+                  }
+                  return b;
+                })
               : m.content,
           } as unknown as OpenAI.Chat.ChatCompletionUserMessageParam;
         case "tool": {

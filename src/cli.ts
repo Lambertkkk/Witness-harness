@@ -21,7 +21,20 @@ import {
   requireApiKey,
   PROVIDERS,
   switchProvider,
+  applyProfile,
+  harnessRootEnvPath,
 } from "./core/config.js";
+import {
+  ENDPOINT_PRESETS,
+  type EndpointPresetId,
+  loadUserConfig,
+  saveUserConfig,
+  getUserProfile,
+  upsertUserProfile,
+  removeUserProfile,
+  saveKeyToEnvFile,
+  userConfigPath,
+} from "./core/user-config.js";
 import {
   builtinModels,
   defaultModelFor,
@@ -1174,13 +1187,159 @@ function printModelList(
         : "";
     output.write(`    ${pc.cyan(m.id.padEnd(22))} ${pc.dim(m.label)}${cur}\n`);
   }
+  const profiles = loadUserConfig().profiles ?? [];
+  if (profiles.length) {
+    output.write(pc.dim("  ── 自定义模型配置 (~/.witness-harness/config.json)\n"));
+    for (const p of profiles) {
+      const cur =
+        cfg.model === p.model && cfg.baseURL === p.baseURL
+          ? pc.green(" ← 当前")
+          : "";
+      output.write(
+        `    ${pc.cyan(p.name.padEnd(22))} ${pc.dim(`${p.model} @ ${p.baseURL}`)}${cur}\n`,
+      );
+    }
+  }
   output.write(
     pc.dim(
-      "  /model <id|别名>  直接选模型（也接受 v4.1 / flash / pro / 任意官方 ID）\n" +
+      "  /model <id|别名>  直接选模型（也接受 v4.1 / flash / pro / 自定义别名）\n" +
         "  /model longcat | /model deepseek  切到该 provider 的默认模型\n" +
+        "  /model add <别名> <baseURL> <modelId> [apiKey]  添加自定义兼容模型\n" +
+        "  /model rm <别名>  删除自定义配置 · /config  打开配置向导\n" +
         "  /models  从服务端刷新可用模型列表\n\n",
     ),
   );
+}
+
+async function runOnboardingWizard(
+  cfg: Config,
+  askLine: (prompt: string) => Promise<string>,
+): Promise<Config> {
+  const choices: EndpointPresetId[] = [
+    "deepseek",
+    "longcat",
+    "openai",
+    "openrouter",
+    "siliconflow",
+    "ollama",
+    "custom",
+  ];
+  output.write(pc.bold("\n  欢迎使用 witness-harness · 模型与 API Key 配置向导\n"));
+  output.write(pc.dim("  请选择模型供应商（输入序号，默认 1 = DeepSeek）：\n"));
+  choices.forEach((id, idx) => {
+    const p = ENDPOINT_PRESETS[id];
+    output.write(
+      `    ${pc.cyan(`${idx + 1}.`)} ${p.label.padEnd(22)} ${pc.dim(p.defaultModel)}\n`,
+    );
+  });
+
+  const rawChoice = (await askLine(pc.cyan("  选择 [1-7] (默认 1): "))).trim();
+  const choiceIdx = rawChoice ? Number(rawChoice) - 1 : 0;
+  const presetId: EndpointPresetId =
+    Number.isInteger(choiceIdx) && choiceIdx >= 0 && choiceIdx < choices.length
+      ? choices[choiceIdx]!
+      : "deepseek";
+  const preset = ENDPOINT_PRESETS[presetId];
+
+  let baseURL = preset.defaultBaseURL;
+  let model = preset.defaultModel;
+  if (presetId !== "deepseek" && presetId !== "longcat") {
+    const inUrl = (
+      await askLine(pc.cyan(`  Base URL (默认 ${preset.defaultBaseURL}): `))
+    ).trim();
+    if (inUrl) baseURL = inUrl.replace(/\/+$/, "");
+    const inModel = (
+      await askLine(pc.cyan(`  Model ID (默认 ${preset.defaultModel}): `))
+    ).trim();
+    if (inModel) model = inModel;
+  } else {
+    const inModel = (
+      await askLine(pc.cyan(`  Model ID (默认 ${preset.defaultModel}): `))
+    ).trim();
+    if (inModel) model = inModel;
+  }
+
+  if (preset.keyUrl) {
+    output.write(pc.dim(`  API Key 获取地址：${preset.keyUrl}\n`));
+  }
+  let apiKey = "";
+  while (true) {
+    const rawKey = (
+      await askLine(pc.cyan(`  请输入 ${preset.keyEnv} (${preset.keyHint}): `))
+    ).trim();
+    if (rawKey) {
+      apiKey = rawKey;
+      break;
+    }
+    if (preset.keyOptional) {
+      apiKey = "ollama";
+      break;
+    }
+    output.write(pc.yellow("  API Key 不能为空，请重新输入（按 Ctrl+C 取消）。\n"));
+  }
+
+  const saveTarget = (
+    await askLine(
+      pc.cyan("  保存位置：1=全局配置 (~/.witness-harness/config.json, 推荐) / 2=.env [1/2]: "),
+    )
+  ).trim();
+
+  if (saveTarget === "2") {
+    const envPath = harnessRootEnvPath();
+    saveKeyToEnvFile(envPath, preset.keyEnv, apiKey);
+    if (presetId === "deepseek" || presetId === "longcat") {
+      saveKeyToEnvFile(envPath, "HARNESS_PROVIDER", presetId);
+    } else {
+      saveKeyToEnvFile(envPath, "HARNESS_BASE_URL", baseURL);
+      saveKeyToEnvFile(envPath, "HARNESS_MODEL", model);
+      saveKeyToEnvFile(envPath, "HARNESS_API_KEY", apiKey);
+    }
+    output.write(pc.green(`  ✔ 已写入 ${envPath}\n\n`));
+  } else {
+    const userCfg = loadUserConfig();
+    const keys = { ...(userCfg.keys ?? {}), [preset.keyEnv]: apiKey };
+    if (presetId === "deepseek" || presetId === "longcat") {
+      saveUserConfig({
+        ...userCfg,
+        defaultProvider: presetId,
+        defaultModel: model,
+        defaultProfile: undefined,
+        keys,
+      });
+    } else {
+      const profileName = presetId === "custom" ? model : presetId;
+      upsertUserProfile({
+        name: profileName,
+        model,
+        baseURL,
+        apiKey,
+        apiKeyEnv: preset.keyEnv,
+        contextWindow: preset.contextWindow,
+        thinking: false,
+      });
+      const latest = loadUserConfig();
+      saveUserConfig({
+        ...latest,
+        defaultProfile: profileName,
+        keys,
+      });
+    }
+    output.write(pc.green(`  ✔ 已保存到 ${userConfigPath()}\n\n`));
+  }
+
+  const isNative = presetId === "deepseek" || presetId === "longcat";
+  return {
+    ...cfg,
+    provider: isNative ? presetId : cfg.provider,
+    baseURL,
+    model,
+    apiKey,
+    contextWindow: preset.contextWindow,
+    supportsReasoningEffort: preset.supportsReasoningEffort,
+    supportsWebTools: preset.supportsWebTools,
+    thinking: isNative ? cfg.thinking : false,
+    thinkingMode: isNative ? cfg.thinkingMode : "off",
+  };
 }
 
 // ---------- Extensions (skills + MCP): shared by interactive AND headless ----------
@@ -1604,7 +1763,21 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     return true;
   };
 
+  let wizardPromptResolve: ((line: string) => void) | null = null;
+  const askWizardLine = (promptText: string): Promise<string> => {
+    output.write(promptText);
+    return new Promise<string>((resolve) => {
+      wizardPromptResolve = resolve;
+    });
+  };
+
   rl.on("line", (line) => {
+    if (wizardPromptResolve) {
+      const fn = wizardPromptResolve;
+      wizardPromptResolve = null;
+      fn(line);
+      return;
+    }
     if (process.env.DBG_LINE)
       process.stderr.write(
         `[line] q=${JSON.stringify(line)} pc=${!!state.pendingConfirm} run=${!!state.running} paste=${inBracketedPaste}` +
@@ -2104,10 +2277,143 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       return;
     }
 
+    if (text === "/config" || text === "/setup") {
+      if (state.running) {
+        output.write(pc.yellow("  当前有任务正在运行中，请等待完成或按 Ctrl+C 中断后再配置。\n"));
+        rl.prompt();
+        return;
+      }
+      const updated = await runOnboardingWizard(cfg, askWizardLine);
+      Object.assign(cfg, updated);
+      state.adapter = null;
+      if (state.renderer) {
+        state.renderer.view.model = cfg.model;
+        state.renderer.view.provider = cfg.provider;
+        state.renderer.view.contextWindow = cfg.contextWindow;
+      }
+      rl.prompt();
+      return;
+    }
+
+    if (text === "/compact" || text.startsWith("/compact ")) {
+      if (state.running) {
+        output.write(pc.yellow("  当前有任务正在运行中，请等待完成后再压缩。\n"));
+        rl.prompt();
+        return;
+      }
+      if (!session) {
+        output.write(pc.yellow("  没有活动会话\n"));
+        rl.prompt();
+        return;
+      }
+      const focus = text.slice(8).trim() || undefined;
+      output.write(pc.dim("  · 正在压缩早期对话为结构化摘要…\n"));
+      const cm = new ContextManager(cfg);
+      const adapter = state.adapter ?? new DeepSeekAdapter(cfg);
+      state.adapter = adapter;
+      const ac = new AbortController();
+      const masked = await cm.compactWithLLM(session, adapter, ac.signal, focus);
+      if (!masked.length) {
+        output.write(pc.dim("  历史较短，暂不需要压缩。\n"));
+      } else {
+        const after = cm.estimateTokens(session);
+        if (state.renderer) state.renderer.view.tokens = after;
+        output.write(
+          pc.green(`  ✔ 已完成上下文压缩（当前估算 ${humanTokens(after)} tokens）\n`),
+        );
+      }
+      rl.prompt();
+      return;
+    }
+
     if (text === "/model" || text.startsWith("/model ")) {
       const arg = text.slice(6).trim();
       if (!arg) {
         printModelList(cfg, state.discoveredModels);
+        rl.prompt();
+        return;
+      }
+      if (arg.startsWith("add ")) {
+        const parts = arg.slice(4).trim().split(/\s+/);
+        if (parts.length < 3) {
+          output.write(
+            pc.yellow(
+              "  用法：/model add <别名> <baseURL> <modelId> [apiKey]\n" +
+                "  例：/model add gpt4o https://api.openai.com/v1 gpt-4o sk-...\n",
+            ),
+          );
+          rl.prompt();
+          return;
+        }
+        const [alias, baseURL, modelId, inlineKey] = parts as [
+          string,
+          string,
+          string,
+          string | undefined,
+        ];
+        if (!validModelId(modelId)) {
+          output.write(pc.yellow(`  无效的模型 ID「${modelId}」\n`));
+          rl.prompt();
+          return;
+        }
+        const profile = {
+          name: alias,
+          baseURL: baseURL.replace(/\/+$/, ""),
+          model: modelId,
+          ...(inlineKey ? { apiKey: inlineKey } : {}),
+          thinking: false,
+        };
+        upsertUserProfile(profile);
+        const applied = applyProfile(cfg, profile);
+        Object.assign(cfg, applied);
+        state.adapter = null;
+        if (state.renderer) {
+          state.renderer.view.model = cfg.model;
+          state.renderer.view.provider = cfg.provider;
+          state.renderer.view.contextWindow = cfg.contextWindow;
+        }
+        output.write(
+          pc.green(`  ✔ 已保存并切换到自定义模型 ${alias}（${modelId} @ ${profile.baseURL}）\n`),
+        );
+        rl.prompt();
+        return;
+      }
+      if (arg.startsWith("rm ")) {
+        const alias = arg.slice(3).trim();
+        if (!alias) {
+          output.write(pc.yellow("  用法：/model rm <别名>\n"));
+        } else if (removeUserProfile(alias)) {
+          output.write(pc.green(`  ✔ 已删除自定义模型配置「${alias}」\n`));
+        } else {
+          output.write(pc.yellow(`  未找到自定义模型配置「${alias}」\n`));
+        }
+        rl.prompt();
+        return;
+      }
+      const customProfile = getUserProfile(arg);
+      if (customProfile) {
+        const applied = applyProfile(cfg, customProfile);
+        if (!applied.apiKey) {
+          output.write(
+            pc.red(
+              `  自定义配置「${customProfile.name}」缺少 API Key，请运行 /config 或 /model add 重新设置\n`,
+            ),
+          );
+          rl.prompt();
+          return;
+        }
+        Object.assign(cfg, applied);
+        state.adapter = null;
+        if (state.renderer) {
+          state.renderer.view.model = cfg.model;
+          state.renderer.view.provider = cfg.provider;
+          state.renderer.view.contextWindow = cfg.contextWindow;
+        }
+        output.write(
+          pc.green(
+            `  已切换到自定义配置 ${customProfile.name}（${cfg.model} @ ${cfg.baseURL}）\n`,
+          ),
+        );
         rl.prompt();
         return;
       }
@@ -2377,15 +2683,27 @@ program
             output.write(`${s.id}  ${s.createdAt}  ${s.model}  ${s.file}\n`);
           return;
         }
-        requireApiKey(cfg);
-        const session = opts.resume
-          ? Session.resume(cfg, opts.resume)
-          : Session.create(cfg);
         const mode: Mode = opts.json
           ? "json"
           : opts.print
             ? "print"
             : "interactive";
+        if (mode === "interactive" && !cfg.apiKey && input.isTTY && !opts.resume) {
+          const setupRl = createInterface({ input, output });
+          try {
+            const updated = await runOnboardingWizard(
+              cfg,
+              (q) => new Promise((res) => setupRl.question(q, res)),
+            );
+            Object.assign(cfg, updated);
+          } finally {
+            setupRl.close();
+          }
+        }
+        requireApiKey(cfg);
+        const session = opts.resume
+          ? Session.resume(cfg, opts.resume)
+          : Session.create(cfg);
 
         if (promptArg || mode === "print" || mode === "json") {
           await initExtensions(cfg, false);

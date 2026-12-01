@@ -21,6 +21,7 @@ import {
   capResults,
   ensureParentDir,
   describeStat,
+  isSensitiveFilePath,
 } from "./helpers.js";
 import { withFileLock } from "../core/pathlock.js";
 
@@ -197,7 +198,7 @@ function walk(
     if (IGNORE_DIRS.has(e.name)) continue;
     const full = join(root, e.name);
     if (e.isDirectory()) walk(full, cfg, out, depth + 1);
-    else out.push(full);
+    else if (!isSensitiveFilePath(full)) out.push(full);
   }
   return out;
 }
@@ -465,6 +466,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           };
         }
         const all = readFileSync(file, "utf8").split(/\r?\n/);
+        ctx.readTimestamps?.set(file, size >= 0 ? statSync(file).mtimeMs : 0);
         const offset = (a.offset ?? 1) - 1;
         const limit = a.limit ?? 2000;
         const slice = all.slice(offset, offset + limit);
@@ -500,6 +502,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         const isHarnessOwn = rel.split(/[\\/]/)[0] === ".harness";
         ensureParentDir(file);
         writeFileSync(file, a.content, "utf8");
+        ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
         if (isNew && !isHarnessOwn) ctx.onFileCreated?.(rel);
         return {
           content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
@@ -528,6 +531,22 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = editFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "write", () => {
+        if (ctx.readTimestamps) {
+          const lastReadMtime = ctx.readTimestamps.get(file);
+          if (lastReadMtime === undefined) {
+            return {
+              content: `编辑失败：修改 ${toRel(file, cfg)} 前必须先调用 read_file 读取它。`,
+              isError: true,
+            };
+          }
+          const currentMtime = statSync(file).mtimeMs;
+          if (Math.abs(currentMtime - lastReadMtime) > 1) {
+            return {
+              content: `编辑失败：${toRel(file, cfg)} 在最近一次 read_file 后已被外部修改，请重新 read_file 确认最新内容后再编辑。`,
+              isError: true,
+            };
+          }
+        }
         const text = readFileSync(file, "utf8");
         const found = locateForEdit(text, a.old_string);
         if (found.count === 0) {
@@ -551,6 +570,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           a.new_string +
           text.slice(found.index + found.length);
         writeFileSync(file, newText, "utf8");
+        ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
         const note =
           found.mode === "exact"
             ? ""

@@ -3,6 +3,11 @@ import { fileURLToPath } from "node:url";
 import { config as loadDotenv } from "dotenv";
 import type { Config, PermissionMode, Provider } from "./types.js";
 import { extractWorkspaceVerification } from "./verification.js";
+import {
+  loadUserConfig,
+  getUserProfile,
+  type CustomModelProfile,
+} from "./user-config.js";
 
 /** Harness install root (…/llm-harness), independent of where the CLI is invoked.
  * src/core/config.ts -> ../../ = repo root. Works for both tsx (src) and tsc (dist). */
@@ -141,20 +146,37 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   // not from wherever the process happened to be launched.
   loadDotenv({ path: join(cwd, ".env"), quiet: true });
 
+  const userCfg = loadUserConfig();
+  const requestedProfileName = overrides.model ?? process.env.HARNESS_MODEL ?? userCfg.defaultProfile;
+  const activeProfile = requestedProfileName
+    ? getUserProfile(requestedProfileName, userCfg)
+    : undefined;
+
   const provider =
-    overrides.provider ?? parseProvider(process.env.HARNESS_PROVIDER);
+    overrides.provider ??
+    (process.env.HARNESS_PROVIDER
+      ? parseProvider(process.env.HARNESS_PROVIDER)
+      : activeProfile?.provider ?? userCfg.defaultProvider ?? parseProvider(undefined));
   const preset = PROVIDERS[provider];
 
   // Provider-specific key, with a generic HARNESS_API_KEY escape hatch.
   // Backwards compat: DEEPSEEK_* / LONGCAT_* aliases are still honored.
   // Generic HARNESS_* vars take PRIORITY so tests/CI can force a mock endpoint.
+  const profileKey =
+    activeProfile?.apiKey ||
+    (activeProfile?.apiKeyEnv
+      ? envAny(activeProfile.apiKeyEnv) ?? userCfg.keys?.[activeProfile.apiKeyEnv]
+      : undefined);
   const apiKey =
     overrides.apiKey ??
+    envAny("HARNESS_API_KEY") ??
+    profileKey ??
     envAny(
-      "HARNESS_API_KEY",
       preset.keyEnv,
       provider === "deepseek" ? "DEEPSEEK_API_KEY" : "LONGCAT_API_KEY",
     ) ??
+    userCfg.keys?.[preset.keyEnv] ??
+    userCfg.keys?.[provider] ??
     "";
   const baseURL =
     overrides.baseURL ??
@@ -162,13 +184,16 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
       "HARNESS_BASE_URL",
       provider === "deepseek" ? "DEEPSEEK_BASE_URL" : "LONGCAT_BASE_URL",
     ) ??
+    activeProfile?.baseURL ??
     preset.defaultBaseURL;
   const model =
+    activeProfile?.model ??
     overrides.model ??
     envAny(
       "HARNESS_MODEL",
       provider === "deepseek" ? "DEEPSEEK_MODEL" : "LONGCAT_MODEL",
     ) ??
+    (!overrides.provider && !process.env.HARNESS_PROVIDER ? userCfg.defaultModel : undefined) ??
     preset.defaultModel;
   const contextWindow = num(
     overrides.contextWindow?.toString() ??
@@ -177,12 +202,19 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
         provider === "deepseek"
           ? "DEEPSEEK_CONTEXT_WINDOW"
           : "LONGCAT_CONTEXT_WINDOW",
-      ),
+      ) ??
+      activeProfile?.contextWindow?.toString(),
     preset.contextWindow,
   );
 
   const rawThinking =
-    overrides.thinking ?? (process.env.HARNESS_THINKING ?? "on");
+    overrides.thinking ??
+    (process.env.HARNESS_THINKING ??
+      (activeProfile?.thinking !== undefined
+        ? activeProfile.thinking
+          ? "on"
+          : "off"
+        : "on"));
   const thinking =
     typeof rawThinking === "boolean" ? rawThinking : rawThinking !== "off";
 
@@ -331,7 +363,12 @@ export function switchProvider(
     return { ...cfg, model: model || preset.defaultModel };
   }
 
-  const key = envAny(preset.keyEnv, "HARNESS_API_KEY") ?? "";
+  const userCfg = loadUserConfig();
+  const key =
+    envAny(preset.keyEnv, "HARNESS_API_KEY") ??
+    userCfg.keys?.[preset.keyEnv] ??
+    userCfg.keys?.[next] ??
+    "";
   return {
     ...cfg,
     provider: next,
@@ -347,6 +384,40 @@ export function switchProvider(
     // requireApiKey at the CLI boundary.
     apiKey: key,
   };
+}
+
+export function applyProfile(
+  cfg: Config,
+  profile: CustomModelProfile,
+): Config {
+  const userCfg = loadUserConfig();
+  const key =
+    profile.apiKey ||
+    (profile.apiKeyEnv
+      ? envAny(profile.apiKeyEnv) ?? userCfg.keys?.[profile.apiKeyEnv]
+      : undefined) ||
+    cfg.apiKey;
+  const isNativeDeepSeek = profile.baseURL.includes("api.deepseek.com");
+  return {
+    ...cfg,
+    provider: profile.provider ?? (isNativeDeepSeek ? "deepseek" : cfg.provider),
+    baseURL: profile.baseURL,
+    model: profile.model,
+    apiKey: key,
+    contextWindow: profile.contextWindow ?? cfg.contextWindow,
+    supportsReasoningEffort: isNativeDeepSeek,
+    supportsWebTools: isNativeDeepSeek,
+    ...(profile.thinking !== undefined
+      ? {
+          thinking: profile.thinking,
+          thinkingMode: profile.thinking ? "on" : "off",
+        }
+      : {}),
+  };
+}
+
+export function harnessRootEnvPath(): string {
+  return join(HARNESS_ROOT, ".env");
 }
 
 export function requireApiKey(cfg: Config): void {

@@ -33,16 +33,40 @@ import type {
  * passed the prefix check while the OS actually wrote outside the workspace.
  * Resolve the nearest existing ancestor instead, then re-attach the remainder.
  */
+const SAFE_ENV_TEMPLATE = /^\.env\.(example|sample|template)$/i;
+
+/** Files that hold credentials/keys and must never be read/edited directly by the model. */
+export function isSensitiveFilePath(absPath: string): boolean {
+  const norm = absPath.replace(/\\/g, "/");
+  const base = basename(norm);
+  if (/^\.env(\..+)?$/i.test(base) && !SAFE_ENV_TEMPLATE.test(base)) {
+    return true;
+  }
+  if (/^(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.pub)?$/i.test(base)) {
+    return !base.toLowerCase().endsWith(".pub");
+  }
+  if (/\.(pem|key|p12|pfx)$/i.test(base)) return true;
+  if (/^(\.npmrc|\.netrc|_netrc|\.pypirc)$/i.test(base)) return true;
+  if (/(^|\/)\.git\/config$/i.test(norm)) return true;
+  if (/(^|\/)\.harness\/shadow\.git(\/|$)/i.test(norm)) return true;
+  return false;
+}
+
 export function confinePath(
   p: string,
   cfg: Config,
-  opts: { mustExist?: boolean } = {},
+  opts: { mustExist?: boolean; allowSensitive?: boolean } = {},
 ): string {
   const abs = isAbsolute(p) ? resolve(p) : resolve(cfg.cwd, p);
   const canonical = canonicalizeNearest(abs);
 
   const rel = relative(cfg.workspaceRoot, canonical);
   if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    if (!opts.allowSensitive && isSensitiveFilePath(canonical)) {
+      throw new Error(
+        `[sandbox: 敏感凭据文件，拒绝访问 ${p}；如需查看配置请使用环境变量或 .env.example]`,
+      );
+    }
     if (opts.mustExist && !existsSync(canonical))
       throw new Error(`文件不存在：${p}`);
     return canonical;
@@ -120,6 +144,7 @@ export function makeToolContext(
   onUpdate?: (t: string) => void,
   onFileCreated?: (path: string) => void,
   emitEvent?: (e: StreamEvent) => void,
+  readTimestamps?: Map<string, number>,
 ): ToolContext {
   return {
     cwd: cfg.cwd,
@@ -131,6 +156,7 @@ export function makeToolContext(
     onFileCreated,
     emitEvent,
     resolvePath: (p, opts) => confinePath(p, cfg, opts),
+    readTimestamps,
   };
 }
 

@@ -175,9 +175,13 @@ export function isSensitiveCommand(command: string): boolean {
   if (scope && SENSITIVE.test(scope)) return true;
   if (/\bfind\b.*\s(-delete|-exec\b)/i.test(trimmed)) return true;
   if (
-    /\b(node\s+(-e|--eval)|python\d*\s+-c|bash\s+-c|sh\s+-c)\b/i.test(trimmed)
+    /\b(node\s+(-e|--eval)|python\d*\s+-c|bash\s+-c|sh\s+-c|powershell|pwsh|cmd\s+\/c)\b/i.test(
+      trimmed,
+    )
   )
     return true;
+  if (/\bgit\s+[^\n]*\s-c\b/i.test(trimmed)) return true;
+  if (/\$\([^)]+\)|`[^`]+`/.test(trimmed)) return true;
   return false;
 }
 
@@ -186,8 +190,16 @@ export function classifyCommand(
   mode: Config["permissionMode"],
 ): "allow" | "ask" | "deny" {
   if (mode === "danger-full-access") return "allow";
-  if (mode === "read-only") return "ask";
   const trimmed = command.trim();
+  if (mode === "read-only") {
+    if (!trimmed || hasUnquotedRedirect(trimmed)) return "deny";
+    const segs = splitShellSegments(trimmed);
+    const allReadOnly =
+      segs.length > 0 &&
+      segs.every((s) => READ_ONLY.test(s) && !isSensitiveCommand(s));
+    return allReadOnly ? "allow" : "deny";
+  }
+  if (hasUnquotedRedirect(trimmed)) return "ask";
   if (isSensitiveCommand(trimmed)) return "ask";
 
   // Quote-aware segments: `grep -E "a|b"` must not split, `git status | head` must.

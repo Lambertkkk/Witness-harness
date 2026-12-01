@@ -216,6 +216,17 @@ export class ShadowRepo {
     return reset.ok;
   }
 
+  /** Return workspace paths modified/untracked relative to shadow HEAD. */
+  changedFiles(): string[] {
+    if (!this.available || !existsSync(this.gitDir)) return [];
+    const r = this.git(["status", "--porcelain"]);
+    if (!r.ok || !r.out) return [];
+    return r.out
+      .split(/\r?\n/)
+      .map((line) => line.slice(3).trim())
+      .filter(Boolean);
+  }
+
   /** Human-readable file count for the checkpoint banner. */
   async fileCount(): Promise<number> {
     return (await listWorkspaceFiles(this.workspaceRoot)).length;

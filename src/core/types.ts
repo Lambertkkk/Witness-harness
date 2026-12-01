@@ -305,6 +305,8 @@ export type ToolContext = {
   session?: unknown;
   /** Resolve a path and confine it to the workspace. Throws on escape. */
   resolvePath: (p: string, opts?: { mustExist?: boolean }) => string;
+  /** Per-loop file mtime cache for Read-Before-Edit & staleness checks. */
+  readTimestamps?: Map<string, number>;
 };
 
 export type ToolDef = {

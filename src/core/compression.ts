@@ -1,6 +1,7 @@
-import type { Config, Event, Seq } from "./types.js";
+import type { Config, Event, Message } from "./types.js";
 import { asSeq } from "./types.js";
 import type { Session } from "./session.js";
+import type { DeepSeekAdapter } from "../llm/deepseek.js";
 
 /**
  * Two-layer, zero-LLM-cost context management (ADR 0002 / D10).
@@ -25,11 +26,12 @@ export class ContextManager {
     return Math.ceil(chars / 2.5);
   }
 
-  shouldCompact(session: Session): boolean {
-    return (
-      this.estimateTokens(session) >
-      this.cfg.contextWindow * this.cfg.compactThreshold
+  shouldCompact(session: Session, lastPromptTokens?: number): boolean {
+    const tokens = Math.max(
+      this.estimateTokens(session),
+      lastPromptTokens ?? 0,
     );
+    return tokens > this.cfg.contextWindow * this.cfg.compactThreshold;
   }
 
   /**
@@ -143,6 +145,145 @@ export class ContextManager {
         summary: `[上下文裁剪] 已折叠较早的工具调用与结果以释放上下文空间。原始事件仍保留在会话日志中，可用 read_file 读取 .harness/sessions 下的 JSONL 审计。如需其中某条的完整内容，请重新执行对应工具或读取落盘文件。\n（项目约定见 system prompt 的「项目约定」段落，始终有效。）`,
       } as Omit<Event, "seq"> as Event),
     );
+  }
+
+  /**
+   * Layer 3: LLM-based structured compaction.
+   * Summarizes older unmasked events while keeping the most recent ~40% of
+   * tool-result groups intact, preserving assistant/tool_call boundaries.
+   * Falls back to zero-cost `compact()` if the LLM call fails or returns empty.
+   */
+  async compactWithLLM(
+    session: Session,
+    adapter: DeepSeekAdapter,
+    signal: AbortSignal,
+    focus?: string,
+  ): Promise<Event[]> {
+    const events = session.all;
+    const masks = events.filter((e) => e.type === "surface/replace") as Extract<
+      Event,
+      { type: "surface/replace" }
+    >[];
+    const isMasked = (s: number) =>
+      masks.some(
+        (m) => s >= (m.startSeq as number) && s <= (m.endSeq as number),
+      );
+
+    const resultSeqs = events
+      .filter((e) => e.type === "item/toolResult" && !isMasked(e.seq as number))
+      .map((e) => e.seq as number)
+      .sort((a, b) => a - b);
+
+    if (resultSeqs.length < 2) return [];
+
+    // Find the earliest seq to keep intact (most recent 40% of tool results,
+    // aligned to the issuing assistant message so we never orphan tool_calls).
+    const keepFromIdx = Math.max(1, Math.floor(resultSeqs.length * 0.6));
+    const firstKeptResultSeq = resultSeqs[keepFromIdx]!;
+    const firstKeptResult = events.find(
+      (e) => e.seq === firstKeptResultSeq,
+    ) as Extract<Event, { type: "item/toolResult" }> | undefined;
+    let keepFromSeq = firstKeptResultSeq;
+    if (firstKeptResult) {
+      const issuingAssistant = events.find(
+        (e) =>
+          e.type === "item/assistant" &&
+          (e as any).tool_calls?.some(
+            (c: any) => c.id === firstKeptResult.callId,
+          ),
+      );
+      if (issuingAssistant) {
+        keepFromSeq = Math.min(keepFromSeq, issuingAssistant.seq as number);
+      }
+    }
+
+    const toSummarize = events.filter((e) => {
+      const s = e.seq as number;
+      if (s <= 1 || s >= keepFromSeq || isMasked(s)) return false;
+      return (
+        e.type === "item/user" ||
+        e.type === "item/assistant" ||
+        e.type === "item/toolResult"
+      );
+    });
+    if (toSummarize.length < 2) return this.compact(session);
+
+    const startSeq = toSummarize[0]!.seq as number;
+    const endSeq = toSummarize[toSummarize.length - 1]!.seq as number;
+
+    const transcript = toSummarize
+      .map((e) => {
+        if (e.type === "item/user") {
+          const text =
+            typeof e.content === "string"
+              ? e.content
+              : e.content
+                  .map((b) => (b.type === "text" ? b.text : `[${b.type}]`))
+                  .join(" ");
+          return `USER: ${text.slice(0, 1500)}`;
+        }
+        if (e.type === "item/assistant") {
+          const calls = e.tool_calls?.map((c) => c.name).join(", ");
+          return `ASSISTANT: ${(e.content ?? "").slice(0, 1500)}${calls ? ` [calls: ${calls}]` : ""}`;
+        }
+        if (e.type === "item/toolResult") {
+          return `TOOL(${e.ok ? "ok" : "err"}): ${e.content.slice(0, 800)}`;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n\n");
+
+    const promptMessages: Message[] = [
+      {
+        role: "system",
+        content:
+          "你是上下文压缩助手。请把以下早期对话压缩成简洁、高信息密度的结构化摘要，供编码 Agent 接续工作。",
+      },
+      {
+        role: "user",
+        content: [
+          "请严格按以下四节输出中文摘要（每节用简短要点，不要客套）：",
+          "1. 用户核心目标与当前进度",
+          "2. 已修改/创建的文件与关键改动",
+          "3. 已验证结论、报错与约束（如文件路径、API 限制）",
+          "4. 待办下一步",
+          focus?.trim() ? `\n重点关注：${focus.trim()}` : "",
+          "\n--- 早期对话记录 ---\n" + transcript.slice(0, 40_000),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      },
+    ];
+
+    try {
+      const gen = adapter.stream(promptMessages, [], signal, {
+        thinking: false,
+        reasoningEffort: "none",
+      });
+      let summaryText = "";
+      while (true) {
+        const next = await gen.next();
+        if (next.done) {
+          summaryText = next.value.content ?? summaryText;
+          break;
+        }
+        if (next.value.type === "text") summaryText += next.value.delta;
+      }
+      const trimmed = summaryText.trim();
+      if (!trimmed) return this.compact(session);
+      return [
+        session.append({
+          type: "surface/replace",
+          startSeq: asSeq(startSeq),
+          endSeq: asSeq(endSeq),
+          by: "compaction",
+          summary: `${trimmed}\n\n（项目约定见 system prompt 的「项目约定」段落，始终有效。）`,
+        } as Omit<Event, "seq"> as Event),
+      ];
+    } catch {
+      return this.compact(session);
+    }
   }
 }
 

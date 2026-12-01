@@ -16,14 +16,25 @@ export type SlashCommandSpec = {
 export const SLASH_COMMANDS: SlashCommandSpec[] = [
   {
     name: "/model",
-    usage: "/model [id]",
-    hint: "选择模型（同一 key 下全系列可选）",
+    usage: "/model [id|add|rm]",
+    hint: "选择或配置模型（支持自定义 OpenAI 兼容接口）",
     hasArgs: true,
   },
   {
     name: "/models",
     usage: "/models",
     hint: "从服务端刷新可用模型列表",
+  },
+  {
+    name: "/config",
+    usage: "/config",
+    hint: "运行模型与 API Key 配置向导",
+  },
+  {
+    name: "/compact",
+    usage: "/compact [focus]",
+    hint: "手动压缩早期对话为结构化摘要",
+    hasArgs: true,
   },
   {
     name: "/think",

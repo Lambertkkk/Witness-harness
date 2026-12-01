@@ -88,7 +88,7 @@ const runScriptSchema = z.object({
 
 /** Dangerous operations to look for in script source (PTC inherits bash approval). */
 const DANGEROUS =
-  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s|require\s*\([^)]*child_process|import\s*\([^)]*child_process|\.\.[/\\]|[a-zA-Z]:[/\\])/i;
+  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|process\.mainModule|process\.binding|globalThis\s*\[|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|os\.popen|os\.remove|os\.unlink|os\.rmdir|__import__|ctypes|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s|require\s*\(\s*(?!['"](?:node:)?(?:fs|path|url|util|crypto)['"]\s*\))|import\s*\(|\.\.[/\\]|[a-zA-Z]:[/\\])/i;
 
 /** Build the run_script tool (works for both DeepSeek and LongCat toolsets). */
 export function buildRunScriptTool(cfg: Config): ToolDef {
