@@ -1,5 +1,7 @@
 # witness-harness
 
+English | [简体中文](README_ZH.md)
+
 A deterministic, zero-framework terminal Coding Agent harness built from scratch in TypeScript and Node.js.
 
 `witness-harness` treats the LLM as a non-deterministic planner inside a deterministic runtime: append-only event sourcing, path-locked concurrent tool execution, layered context governance, workspace sandboxing, and atomic shadow-Git rollback.
