@@ -41,7 +41,7 @@ function frame(v: ViewState, tick: number): string {
 
 export async function runDemo(): Promise<void> {
   const v = new ViewState();
-  v.model = "deepseek-flash";
+  v.model = "deepseek-v4.1-flash";
   v.provider = "deepseek";
   v.branch = "main*";
   v.tokens = 14_200;

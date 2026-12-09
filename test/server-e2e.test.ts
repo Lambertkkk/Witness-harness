@@ -250,6 +250,103 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(updates).toContain("完成。");
   });
 
+  it("caps history replay to the tail window and emits a notice", async () => {
+    scenario = "simple";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "第一轮" },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    await first.adapter.handle({
+      id: 4,
+      method: "session/prompt",
+      params: { sessionId, text: "第二轮" },
+    });
+    await waitFor(
+      () =>
+        first.outbound.filter(
+          (m) =>
+            "method" in m &&
+            m.method === "session/update" &&
+            JSON.stringify(m).includes("agent_end"),
+        ).length >= 2,
+    );
+
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId, limit: 1 },
+    });
+    const resumeRes = second.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string; replayed: number } };
+    expect(resumeRes.result.replayed).toBe(1);
+    const updates = second.outbound
+      .filter((m) => "method" in m && m.method === "session/update")
+      .map((m) => JSON.stringify(m))
+      .join("\n");
+    expect(updates).toContain('"type":"notice"');
+    expect(updates).toContain("仅显示最近 1 条消息");
+  });
+
+  it("auto-names a new session after the first exchange", async () => {
+    scenario = "simple";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "你好世界" },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("session_title"),
+      ),
+    );
+    const titleMsg = first.outbound.find(
+      (m) =>
+        "method" in m &&
+        m.method === "session/update" &&
+        JSON.stringify(m).includes("session_title"),
+    ) as { params: { update: { title: string } } };
+    // Mock model replies "完成。" to everything → summarized title "完成".
+    expect(titleMsg.params.update.title).toBe("完成");
+
+    // The title is persisted as thread/title: a fresh adapter lists it.
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({ id: 2, method: "session/list", params: {} });
+    const listRes = second.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessions: Array<{ id: string; title?: string }> } };
+    expect(listRes.result.sessions.find((s) => s.id === sessionId)?.title).toBe("完成");
+  });
+
   it("applies per-prompt model and permission from the client", async () => {
     scenario = "simple";
     const { adapter, outbound } = makeAdapter(cfg());

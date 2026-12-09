@@ -93,7 +93,7 @@ export type RunInput = {
     callId: CallId,
     name: string,
     reason: string,
-    opts?: { scope?: string },
+    opts?: { scope?: string; turnId?: string },
   ) => Promise<ApprovalAnswer>;
   /** Queued user input while running (steering = next-step, follow-up = next-turn). */
   steering?: () => string | undefined;
@@ -593,6 +593,8 @@ export class AgentLoop {
         let content = "";
         let reasoning: string | undefined;
         let toolCalls: { id: string; name: string; arguments: string }[] = [];
+        const requestStart = Date.now();
+        let firstTokenAt: number | undefined;
 
         let truncated = false;
         while (true) {
@@ -603,6 +605,12 @@ export class AgentLoop {
           }
           touch();
           const chunk = next.value;
+          if (
+            firstTokenAt === undefined &&
+            (chunk.type === "text" || chunk.type === "reasoning")
+          ) {
+            firstTokenAt = Date.now();
+          }
           switch (chunk.type) {
             case "text":
               content += chunk.delta;
@@ -678,6 +686,9 @@ export class AgentLoop {
                 result.usage.prompt_tokens_details?.cached_tokens ??
                 result.usage.prompt_cache_hit_tokens ??
                 0,
+              ...(firstTokenAt !== undefined
+                ? { firstTokenMs: firstTokenAt - requestStart }
+                : {}),
             });
             this.recordUsage(turnId);
           }
@@ -1003,7 +1014,7 @@ export class AgentLoop {
           callId,
           c.name,
           reason,
-          opts,
+          { ...opts, turnId },
         ).finally(resumeClock);
         // 'accept_session' is a CLI-level convenience (D21); downstream the
         // authorization is identical to a one-shot accept.

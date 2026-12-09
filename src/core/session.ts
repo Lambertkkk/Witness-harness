@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
   appendFileSync,
+  closeSync,
+  openSync,
   readFileSync,
+  readSync,
   existsSync,
   readdirSync,
   statSync,
@@ -31,6 +34,14 @@ export type SessionSummary = {
   title?: string;
   firstPrompt?: string;
   turnCount: number;
+  /** Last thread/archive state wins (absent = not archived). */
+  archived?: boolean;
+  /** Cumulative input tokens across all turns (from usage/record events). */
+  tokensIn: number;
+  /** Cumulative output tokens across all turns. */
+  tokensOut: number;
+  /** Cumulative cached-input tokens across all turns. */
+  tokensCached: number;
 };
 
 /**
@@ -48,6 +59,8 @@ const sessionSummaryCache = new Map<
 
 const IS_TURN_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"(?:turn\/start|turn\/user)"/;
 const IS_TITLE_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"thread\/title"/;
+const IS_ARCHIVE_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"thread\/archive"/;
+const IS_USAGE_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"usage\/record"/;
 const IS_USER_EVENT = /^\s*\{(?:"seq":\d+,)?"type":"(?:item\/user|turn\/user)"/;
 
 export class Session {
@@ -120,8 +133,30 @@ export class Session {
             return [cached.summary];
           }
 
-          const content = readFileSync(filePath, "utf8");
-          const lines = content.split(/\r?\n/).filter((l) => l.trim());
+          // Summary scan reads head (meta/title/first prompt) + tail
+          // (archive toggles append at the end) instead of whole files —
+          // session lists stay fast over hundreds of large logs.
+          const HEAD_BYTES = 256 * 1024;
+          const TAIL_BYTES = 64 * 1024;
+          let lines: string[];
+          if (stat.size <= HEAD_BYTES + TAIL_BYTES) {
+            lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter((l) => l.trim());
+          } else {
+            const fd = openSync(filePath, "r");
+            try {
+              const head = Buffer.alloc(HEAD_BYTES);
+              const headRead = readSync(fd, head, 0, HEAD_BYTES, 0);
+              const tailStart = stat.size - TAIL_BYTES;
+              const tail = Buffer.alloc(TAIL_BYTES);
+              const tailRead = readSync(fd, tail, 0, TAIL_BYTES, tailStart);
+              const headLines = head.subarray(0, headRead).toString("utf8").split(/\r?\n/);
+              // First tail line is a partial write boundary — drop it.
+              const tailLines = tail.subarray(0, tailRead).toString("utf8").split(/\r?\n/).slice(1);
+              lines = [...headLines, ...tailLines].filter((l) => l.trim());
+            } finally {
+              closeSync(fd);
+            }
+          }
           if (!lines.length) return [];
           const first = JSON.parse(lines[0]!) as Extract<
             Event,
@@ -130,6 +165,13 @@ export class Session {
           let title: string | undefined;
           let firstPrompt: string | undefined;
           let turnCount = 0;
+          let archived = false;
+          // usage/record snapshots are cumulative WITHIN a run; take the
+          // last snapshot per turnId, then sum across turns for session totals.
+          const usageByTurn = new Map<
+            string,
+            { input: number; output: number; cached: number }
+          >();
 
           // Fast string scanning: only JSON.parse metadata and first prompt lines, avoid parsing heavy tool calls
           for (let i = 1; i < lines.length; i++) {
@@ -142,6 +184,26 @@ export class Session {
                 const e = JSON.parse(line);
                 if (e.type === "thread/title" && typeof e.title === "string") {
                   title = e.title;
+                }
+              } catch {}
+            }
+            if (IS_ARCHIVE_EVENT.test(line)) {
+              try {
+                const e = JSON.parse(line);
+                if (e.type === "thread/archive") {
+                  archived = e.archived === true;
+                }
+              } catch {}
+            }
+            if (IS_USAGE_EVENT.test(line)) {
+              try {
+                const e = JSON.parse(line);
+                if (e.type === "usage/record" && typeof e.turnId === "string") {
+                  usageByTurn.set(e.turnId, {
+                    input: typeof e.inputTokens === "number" ? e.inputTokens : 0,
+                    output: typeof e.outputTokens === "number" ? e.outputTokens : 0,
+                    cached: typeof e.cachedTokens === "number" ? e.cachedTokens : 0,
+                  });
                 }
               } catch {}
             }
@@ -176,7 +238,16 @@ export class Session {
             title,
             firstPrompt,
             turnCount,
+            archived,
+            tokensIn: 0,
+            tokensOut: 0,
+            tokensCached: 0,
           };
+          for (const u of usageByTurn.values()) {
+            summary.tokensIn += u.input;
+            summary.tokensOut += u.output;
+            summary.tokensCached += u.cached;
+          }
 
           if (sessionSummaryCache.size >= MAX_SESSION_CACHE) {
             const oldest = sessionSummaryCache.keys().next().value;
@@ -365,6 +436,7 @@ export class Session {
         e.type === "inbox/splice" ||
         e.type === "thread/rollback" ||
         e.type === "thread/title" ||
+        e.type === "thread/archive" ||
         e.type === "turn/checkpoint"
       )
         continue;

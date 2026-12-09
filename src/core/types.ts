@@ -79,6 +79,12 @@ export type Event =
       type: "thread/title";
       title: string;
     }
+  /** Archive state toggle (desktop archive action); last one wins. */
+  | {
+      seq: Seq;
+      type: "thread/archive";
+      archived: boolean;
+    }
   | {
       seq: Seq;
       type: "turn/start";
@@ -239,6 +245,8 @@ export type StreamEvent =
       inputTokens: number;
       outputTokens: number;
       cachedTokens: number;
+      /** Milliseconds from request start to first content chunk. */
+      firstTokenMs?: number;
     }
   /** An error classified with actionable advice. */
   | { type: "failure"; kind: string; message: string; advice: string }

@@ -22,7 +22,9 @@ export type ModelInfo = {
 /** Built-in catalog. IDs are the OFFICIAL API ids (ADR 0002 / D6). */
 const CATALOG: Record<Provider, { id: string; label: string }[]> = {
   deepseek: [
-    { id: "deepseek-flash", label: "V4.1-Flash-1017 · 默认 / 多模态" },
+    // Wire id stays deepseek-flash (the API accepts only that name);
+    // deepseek-v4.1-flash is the display name users recognize.
+    { id: "deepseek-flash", label: "deepseek-v4.1-flash · 默认 / 多模态" },
     { id: "deepseek-v4-pro", label: "V4-Pro · 仅文本 / 更强推理" },
     { id: "deepseek-chat", label: "V3.2 非思考模式（兼容名）" },
     { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）" },
@@ -69,6 +71,9 @@ const MODEL_ALIASES: Record<string, string> = {
   "v4.1flash": "deepseek-flash",
   "v4.1-flash": "deepseek-flash",
   "v4-flash": "deepseek-flash",
+  // Display name users pick (deepseek-v4.1-flash) → wire id. The DeepSeek
+  // API rejects the display name with a 400 (verified live).
+  "deepseek-v4.1-flash": "deepseek-flash",
   v4pro: "deepseek-v4-pro",
   "v4-pro": "deepseek-v4-pro",
   pro: "deepseek-v4-pro",

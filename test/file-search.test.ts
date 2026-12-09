@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listWorkspaceFiles, searchWorkspaceFiles } from "../src/server/file-search.js";
+import {
+  listWorkspaceFiles,
+  searchSessionContents,
+  searchWorkspaceFiles,
+} from "../src/server/file-search.js";
 
 let dir = "";
 
@@ -58,5 +62,30 @@ describe("listWorkspaceFiles", () => {
     expect(files.some((f) => f.includes("node_modules"))).toBe(false);
     expect(files.some((f) => f.startsWith(".git"))).toBe(false);
     expect([...files]).toEqual([...files].sort());
+  });
+});
+
+describe("searchSessionContents", () => {
+  it("finds the first matching snippet per session file", () => {
+    const file = join(dir, "s1.jsonl");
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: "thread/meta", sessionId: "s1", model: "m1" }),
+        JSON.stringify({ type: "item/user", content: [{ type: "text", text: "hello findme world" }] }),
+        JSON.stringify({ type: "item/assistant", content: "another findme here" }),
+      ].join("\n") + "\n",
+    );
+    const hits = searchSessionContents(
+      [{ id: "s1", file, model: "m1", title: "标题一" }],
+      "FINDME",
+      "/ws",
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0].id).toBe("s1");
+    expect(hits[0].snippet).toContain("findme");
+    expect(searchSessionContents([{ id: "s1", file, model: "m1" }], "absent", "/ws")).toEqual(
+      [],
+    );
   });
 });

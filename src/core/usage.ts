@@ -1,7 +1,7 @@
 /**
  * Token usage and cost tracking.
  * Prices from DeepSeek official (per 1M tokens, off-peak):
- *   deepseek-flash: input $0.15 (cache miss) / $0.003 (cache hit), output $0.6
+ *   deepseek-v4.1-flash: input $0.15 (cache miss) / $0.003 (cache hit), output $0.6
  *   LongCat-2.5: similar pricing tier
  * Using conservative estimates for real-time display.
  */
@@ -14,6 +14,8 @@ export type UsageStats = {
 };
 
 const PRICING: Record<string, { input: number; output: number }> = {
+  "deepseek-v4.1-flash": { input: 0.15 / 1_000_000, output: 0.6 / 1_000_000 },
+  // Legacy id kept so usage recorded under the old name still prices.
   "deepseek-flash": { input: 0.15 / 1_000_000, output: 0.6 / 1_000_000 },
   "deepseek-v4-pro": { input: 0.66 / 1_000_000, output: 1.98 / 1_000_000 },
   "LongCat-2.5": { input: 0.15 / 1_000_000, output: 0.6 / 1_000_000 },

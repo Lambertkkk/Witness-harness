@@ -54,6 +54,8 @@ describe("Model catalog (ADR 0022)", () => {
     expect(normalizeModelId("v4.1")).toBe("deepseek-flash");
     expect(normalizeModelId("V4.1Flash")).toBe("deepseek-flash");
     expect(normalizeModelId("flash")).toBe("deepseek-flash");
+    // Display name canonicalizes back to the wire id the API accepts.
+    expect(normalizeModelId("deepseek-v4.1-flash")).toBe("deepseek-flash");
     expect(normalizeModelId("pro")).toBe("deepseek-v4-pro");
     expect(resolveModel("v4.1", "longcat").provider).toBe("deepseek");
     expect(resolveModel("pro", "deepseek").model).toBe("deepseek-v4-pro");

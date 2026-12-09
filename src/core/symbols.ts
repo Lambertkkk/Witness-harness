@@ -34,6 +34,14 @@ const EXCLUDE_DIRS = new Set([
   ".cache",
   "vendor",
   "__pycache__",
+  // A workspace rooted at a home/profile dir must not walk OS trees.
+  "AppData",
+  "Library",
+  "Program Files",
+  "Program Files (x86)",
+  "Windows",
+  "System Volume Information",
+  "$Recycle.Bin",
 ]);
 
 export type SymbolMapOptions = {
@@ -41,6 +49,8 @@ export type SymbolMapOptions = {
   maxChars?: number;
   /** Hard cap on files scanned. */
   maxFiles?: number;
+  /** Hard cap on directories visited (bounds pathological roots). */
+  maxDirs?: number;
 };
 
 export type SymbolEntry = { path: string; symbols: string[] };
@@ -70,7 +80,7 @@ export async function collectSymbols(
   root: string,
   opts: SymbolMapOptions = {},
 ): Promise<SymbolEntry[]> {
-  const files = await listSourceFiles(root, opts.maxFiles ?? 400);
+  const files = await listSourceFiles(root, opts.maxFiles ?? 400, opts.maxDirs ?? 1500);
   const out: SymbolEntry[] = [];
   for (const abs of files) {
     const symbols = await extractExports(abs);
@@ -89,10 +99,12 @@ export async function collectSymbols(
 async function listSourceFiles(
   root: string,
   maxFiles: number,
+  maxDirs: number,
 ): Promise<string[]> {
   const out: string[] = [];
+  let visitedDirs = 0;
   const walk = async (dir: string): Promise<void> => {
-    if (out.length >= maxFiles) return;
+    if (out.length >= maxFiles || visitedDirs++ >= maxDirs) return;
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });

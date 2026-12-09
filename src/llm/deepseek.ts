@@ -173,7 +173,7 @@ export class DeepSeekAdapter {
     signal: AbortSignal,
     overrides?: {
       thinking?: boolean;
-      reasoningEffort?: "low" | "high" | "max" | "none";
+      reasoningEffort?: "low" | "medium" | "high" | "max" | "none";
     },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const maxRetries = 3;
@@ -226,7 +226,7 @@ export class DeepSeekAdapter {
     signal: AbortSignal,
     overrides?: {
       thinking?: boolean;
-      reasoningEffort?: "low" | "high" | "max" | "none";
+      reasoningEffort?: "low" | "medium" | "high" | "max" | "none";
     },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const activeThinking = overrides?.thinking ?? this.cfg.thinking;

@@ -4,6 +4,8 @@ import type {
   CallId,
   Config,
   ContentBlock,
+  Event,
+  Message,
   PermissionMode,
   StreamEvent,
 } from "../core/types.js";
@@ -13,8 +15,38 @@ import { AgentLoop } from "../core/loop.js";
 import { applyProfile, PROVIDERS, switchProvider } from "../core/config.js";
 import type { Provider } from "../core/types.js";
 import { DeepSeekAdapter } from "../llm/deepseek.js";
+import { TraeAdapter } from "../llm/trae.js";
 import { buildSymbolMap } from "../core/symbols.js";
+import { normalizeModelId } from "../core/models.js";
+import type { ApprovalPolicy } from "./approval-policy.js";
+import { listPlugins, readPluginToken } from "./extensions.js";
 import type { JsonLineWriter } from "./protocol.js";
+
+/** First line of model output, unquoted and length-capped, as a title. */
+function sanitizeTitle(raw: string): string | undefined {
+  const first =
+    raw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find(Boolean) ?? "";
+  const cleaned = first
+    .replace(/^["'“”‘’「『《]+/, "")
+    .replace(/["'”」』》。.!！?？:：]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 24 ? cleaned.slice(0, 24) : cleaned;
+}
+
+/** Deterministic fallback title from the user's own first words. */
+function extractiveTitle(text: string): string | undefined {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t) return undefined;
+  return t.length > 24 ? t.slice(0, 24) : t;
+}
+
+/** Max derived messages replayed on resume; older history stays on disk. */
+export const HISTORY_REPLAY_LIMIT = 300;
 
 export type LiveSessionOptions = {
   cfg: Config;
@@ -24,11 +56,16 @@ export type LiveSessionOptions = {
   /** MCP tools and skill prompt sections supplied by the host. */
   extraTools?: ConstructorParameters<typeof AgentLoop>[2];
   promptSections?: string[];
+  /** Shared persisted "always allow" rules; absent = ask every time. */
+  approvalPolicy?: ApprovalPolicy;
 };
 
 type PendingApproval = {
   resolve: (answer: ApprovalAnswer) => void;
   timer?: NodeJS.Timeout;
+  name: string;
+  reason: string;
+  turnId?: string;
 };
 
 /**
@@ -46,6 +83,7 @@ export class LiveSession {
   private running = false;
   private controller?: AbortController;
   private pendingApprovals = new Map<string, PendingApproval>();
+  private approvalPolicy?: ApprovalPolicy;
   private steerQueue: string[] = [];
   private followQueue: string[] = [];
   private seq = 0;
@@ -56,10 +94,26 @@ export class LiveSession {
     this.writer = opts.writer;
     this.extraTools = opts.extraTools ?? [];
     this.promptSections = opts.promptSections ?? [];
+    this.approvalPolicy = opts.approvalPolicy;
     this.session = opts.sessionId
       ? Session.resume(this.cfg, opts.sessionId)
       : Session.create(this.cfg);
     this.id = this.session.id as string;
+    if (opts.sessionId) {
+      // Seed cumulative totals + archive state from the persisted log so
+      // summaries stay truthful after a resume.
+      try {
+        const persisted = Session.listDetailed(this.cfg).find((s) => s.id === this.id);
+        if (persisted) {
+          this.usageBaseIn = persisted.tokensIn;
+          this.usageBaseOut = persisted.tokensOut;
+          this.usageBaseCached = persisted.tokensCached;
+          this.archivedFlag = persisted.archived ?? false;
+        }
+      } catch {
+        /* totals fall back to this-process accumulation */
+      }
+    }
   }
 
   get isRunning(): boolean {
@@ -71,7 +125,15 @@ export class LiveSession {
     this.writer.notify(method, { sessionId: this.id, seq: ++this.seq, ...params });
   }
 
+  private currentTurnId = "";
+
   private handleStreamEvent = (e: StreamEvent): void => {
+    if (e.type === "turn_start") this.currentTurnId = String(e.turnId ?? "");
+    if (e.type === "usage") {
+      this.usageIn += e.inputTokens;
+      this.usageOut += e.outputTokens;
+      this.usageCached += e.cachedTokens;
+    }
     this.notify("session/update", { update: e });
   };
 
@@ -91,18 +153,22 @@ export class LiveSession {
     this.controller = controller;
 
     // Symbol map is a startup scan in the CLI; do it lazily per session here.
+    // Bounded by a timeout: a pathological workspace (home dir, huge tree)
+    // must never make the first prompt sit silent — degrade to no map.
     if (this.cfg.symbolMap === undefined) {
-      try {
-        this.cfg = {
-          ...this.cfg,
-          symbolMap: await buildSymbolMap(this.cfg.workspaceRoot),
-        };
-      } catch {
-        this.cfg = { ...this.cfg, symbolMap: "" };
-      }
+      const scanned = await Promise.race([
+        buildSymbolMap(this.cfg.workspaceRoot).catch(() => ""),
+        new Promise<string>((resolve) => setTimeout(() => resolve(""), 3000)),
+      ]);
+      this.cfg = { ...this.cfg, symbolMap: scanned };
     }
     if (!this.adapter || this.adapter.cfg.apiKey !== this.cfg.apiKey) {
-      this.adapter = new DeepSeekAdapter(this.cfg);
+      // Trae's llm_utils_chat protocol needs its own wire translation;
+      // everything else (incl. WorkBuddy's OpenAI-compatible gateway)
+      // goes through the standard adapter.
+      this.adapter = this.cfg.baseURL.includes("trae.cn")
+        ? new TraeAdapter(this.cfg)
+        : new DeepSeekAdapter(this.cfg);
     }
 
     const loop = new AgentLoop(
@@ -113,21 +179,96 @@ export class LiveSession {
       { adapter: this.adapter },
     );
 
+    // First-ever user turn in this session → title it afterwards (below).
+    const isFirstTurn =
+      this.session.deriveMessages().filter((m) => m.role === "user").length === 0;
+
     try {
       await loop.run({
         prompt: text,
         ...(attachments?.length ? { attachments } : {}),
         signal: controller.signal,
         requestAbort: () => controller.abort(),
-        askApproval: (callId, name, reason) => this.askApproval(callId, name, reason),
+        askApproval: (callId, name, reason, opts) =>
+          this.askApproval(callId, name, reason, opts?.turnId),
         steering: () => this.steerQueue.shift(),
         followUp: () => this.followQueue.shift(),
+        onTodos: (todos) => {
+          this.notify("session/update", { update: { type: "todos", todos } });
+        },
         onEvent: this.handleStreamEvent,
       });
+      if (isFirstTurn) {
+        // Fire-and-forget: naming must never delay or break the turn.
+        void this.ensureTitle(text).catch(() => {});
+      }
     } finally {
       this.running = false;
       this.controller = undefined;
       this.rejectAllApprovals("run ended before approval");
+    }
+  }
+
+  /**
+   * Name a brand-new session from its first exchange. Prefers a title the
+   * loop already persisted (DeepSeek server-side title, ADR 0016); otherwise
+   * asks the current model for a one-line summary (bounded, 8s), falling
+   * back to the user's own first words. Persists thread/title and notifies
+   * the client so the sidebar renames live. Never throws.
+   */
+  private async ensureTitle(firstUserText: string): Promise<void> {
+    let existing: string | undefined;
+    try {
+      existing =
+        Session.listDetailed(this.cfg)
+          .find((s) => s.id === this.id)
+          ?.title?.trim() || undefined;
+    } catch {
+      existing = undefined;
+    }
+    const title =
+      existing ?? (await this.summarizeTitle(firstUserText)) ?? extractiveTitle(firstUserText);
+    if (!title) return;
+    if (!existing) {
+      this.session.append({
+        type: "thread/title",
+        title,
+      } as Omit<Event, "seq"> as Event);
+    }
+    this.notify("session/update", { update: { type: "session_title", title } });
+  }
+
+  private async summarizeTitle(firstUserText: string): Promise<string | undefined> {
+    const adapter = this.adapter;
+    if (!adapter) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const messages: Message[] = [
+        {
+          role: "system",
+          content:
+            "你是会话标题生成器。只输出标题本身：不超过12个字，不加引号、标点或解释。",
+        },
+        {
+          role: "user",
+          content: `概括下面这段请求的主要意图，只输出标题：\n${firstUserText.slice(0, 500)}`,
+        },
+      ];
+      let out = "";
+      for await (const chunk of adapter.stream(messages, [], controller.signal, {
+        thinking: false,
+      })) {
+        if (chunk.type === "text") {
+          out += chunk.delta;
+          if (out.length > 200) break;
+        }
+      }
+      return sanitizeTitle(out);
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -152,18 +293,25 @@ export class LiveSession {
     callId: CallId,
     name: string,
     reason: string,
+    turnId?: string,
   ): Promise<ApprovalAnswer> {
+    if (this.approvalPolicy?.allows(name, reason)) {
+      this.notify("session/update", {
+        update: { type: "notice", level: "info", message: `已按记忆规则自动允许：${name}` },
+      });
+      return Promise.resolve({ decision: "accept_session" });
+    }
     const id = `approval-${callId}-${randomUUID()}`;
     return new Promise<ApprovalAnswer>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingApprovals.delete(id);
         resolve({ decision: "decline" });
       }, 5 * 60 * 1000);
-      this.pendingApprovals.set(id, { resolve, timer });
+      this.pendingApprovals.set(id, { resolve, timer, name, reason, turnId });
       this.writer.send({
         id,
         method: "session/request_permission",
-        params: { sessionId: this.id, callId, name, reason },
+        params: { sessionId: this.id, callId, name, reason, ...(turnId ? { turnId } : {}) },
       });
     });
   }
@@ -176,8 +324,13 @@ export class LiveSession {
   resolveApproval(id: string, answer: ApprovalAnswer): boolean {
     const p = this.pendingApprovals.get(id);
     if (!p) return false;
+    // Stale decision: the turn that asked has already moved on.
+    if (p.turnId && this.currentTurnId && p.turnId !== this.currentTurnId) return false;
     if (p.timer) clearTimeout(p.timer);
     this.pendingApprovals.delete(id);
+    if (answer.decision === "accept_session") {
+      this.approvalPolicy?.remember(p.name, p.reason);
+    }
     p.resolve(answer);
     return true;
   }
@@ -196,9 +349,10 @@ export class LiveSession {
    * applies compaction masks and rollbacks; tool results are re-paired
    * with their calls by id. Idempotent per LiveSession instance.
    */
-  replayHistory(): void {
-    if (this.replayed) return;
+  replayHistory(limit = HISTORY_REPLAY_LIMIT): number {
+    if (this.replayed) return 0;
     this.replayed = true;
+    const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : HISTORY_REPLAY_LIMIT;
 
     const textOf = (content: string | ContentBlock[] | null): string => {
       if (!content) return "";
@@ -209,15 +363,29 @@ export class LiveSession {
         .join("");
     };
 
-    const messages = this.session.deriveMessages();
+    const all = this.session.deriveMessages();
     const toolResults = new Map<string, string>();
-    for (const m of messages) {
+    for (const m of all) {
       if (m.role === "tool") {
         toolResults.set(
           String(m.tool_call_id),
           typeof m.content === "string" ? m.content : JSON.stringify(m.content),
         );
       }
+    }
+
+    // Long sessions: replay only the tail so resume stays responsive.
+    // Full history remains in the session file; the client shows a notice.
+    const truncated = all.length > cap;
+    const messages = truncated ? all.slice(-cap) : all;
+    if (truncated) {
+      this.notify("session/update", {
+        update: {
+          type: "notice",
+          level: "info",
+          message: `仅显示最近 ${messages.length} 条消息（共 ${all.length} 条），完整历史仍保存在会话文件中，可用侧栏搜索查找更早内容。`,
+        },
+      });
     }
 
     for (const m of messages) {
@@ -249,12 +417,15 @@ export class LiveSession {
         }
       }
     }
+    return messages.length;
   }
 
   /** Switch the model for subsequent prompts (adapter rebuilt lazily). */
   setModel(model: string): void {
-    if (model && model !== this.cfg.model) {
-      this.cfg = { ...this.cfg, model };
+    const canonical =
+      model && this.cfg.provider === "deepseek" ? normalizeModelId(model) : model;
+    if (canonical && canonical !== this.cfg.model) {
+      this.cfg = { ...this.cfg, model: canonical };
       this.adapter = undefined;
     }
   }
@@ -281,13 +452,28 @@ export class LiveSession {
   }): void {
     let cfg = this.cfg;
     const prov = sel.provider;
-    if (prov === "custom" && sel.baseURL && sel.model) {
+    // Plugin-registered providers (and the generic "custom" endpoint) are
+    // applied as custom profiles: endpoint + model + key come from the
+    // client selection, provider type stays the current one.
+    const isCustomLike =
+      prov === "custom" || (!!prov && !(prov in PROVIDERS));
+    if (isCustomLike && sel.baseURL && sel.model) {
+      // Plugin providers may reuse a local desktop login (Trae JWT file,
+      // WorkBuddy vault) instead of a pasted API key. The token is read
+      // server-side at apply time and never leaves this process.
+      let pluginKey = sel.apiKey;
+      if (!pluginKey && prov && prov !== "custom") {
+        const plugin = listPlugins(this.cfg).find((p) => p.provider?.id === prov);
+        if (plugin?.provider?.auth) {
+          pluginKey = readPluginToken(plugin.provider.auth) ?? pluginKey;
+        }
+      }
       cfg = applyProfile(cfg, {
         name: "desktop-custom",
         provider: cfg.provider,
         baseURL: sel.baseURL,
         model: sel.model,
-        apiKey: sel.apiKey,
+        apiKey: pluginKey,
       });
     } else if (prov && prov in PROVIDERS && prov !== cfg.provider) {
       cfg = switchProvider(cfg, prov as Provider, sel.model);
@@ -302,7 +488,14 @@ export class LiveSession {
         });
       }
     } else {
-      if (sel.model && sel.model !== cfg.model) cfg = { ...cfg, model: sel.model };
+      // Same-provider model pick: canonicalize friendly/display DeepSeek ids
+      // (deepseek-v4.1-flash → deepseek-flash) unless a custom endpoint
+      // override means the id must go to the wire verbatim.
+      const picked =
+        sel.model && cfg.provider === "deepseek" && !sel.baseURL
+          ? normalizeModelId(sel.model)
+          : sel.model;
+      if (picked && picked !== cfg.model) cfg = { ...cfg, model: picked };
       if (sel.apiKey) cfg = { ...cfg, apiKey: sel.apiKey };
       if (sel.baseURL) {
         cfg = applyProfile(cfg, {
@@ -328,6 +521,23 @@ export class LiveSession {
     }
   }
 
+  private archivedFlag = false;
+  private usageIn = 0;
+  private usageOut = 0;
+  private usageCached = 0;
+  private usageBaseIn = 0;
+  private usageBaseOut = 0;
+  private usageBaseCached = 0;
+
+  /** Persist an archive toggle (thread/archive event; last one wins). */
+  archive(archived: boolean): void {
+    this.archivedFlag = archived;
+    this.session.append({
+      type: "thread/archive",
+      archived,
+    } as Omit<Event, "seq"> as Event);
+  }
+
   /** Minimal session metadata for witness/session/list. */
   summary() {
     return {
@@ -338,6 +548,10 @@ export class LiveSession {
       permissionMode: this.cfg.permissionMode,
       reasoningEffort: this.cfg.reasoningEffort,
       running: this.running,
+      archived: this.archivedFlag,
+      tokensIn: this.usageBaseIn + this.usageIn,
+      tokensOut: this.usageBaseOut + this.usageOut,
+      tokensCached: this.usageBaseCached + this.usageCached,
     };
   }
 

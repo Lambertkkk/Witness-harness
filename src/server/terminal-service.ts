@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
+import { basename } from "node:path";
 import type { IPty } from "node-pty";
 import type { JsonLineWriter } from "./protocol.js";
 
@@ -50,8 +51,20 @@ export class TerminalService {
     const pty = nodeRequire("node-pty") as typeof import("node-pty");
 
     const isWindows = process.platform === "win32";
+    // Client-supplied shells are allowlisted by basename — a terminal is a
+    // local user tool, but a protocol peer must not spawn arbitrary binaries.
+    const ALLOWED_SHELLS = new Set([
+      "pwsh.exe",
+      "powershell.exe",
+      "cmd.exe",
+      "bash.exe",
+      "bash",
+      "zsh",
+      "fish",
+    ]);
+    const requested = opts.shell ? basename(opts.shell).toLowerCase() : undefined;
     const shell =
-      opts.shell ??
+      (requested && ALLOWED_SHELLS.has(requested) ? opts.shell : undefined) ??
       process.env.HARNESS_TERMINAL_SHELL ??
       (isWindows ? "powershell.exe" : process.env.SHELL ?? "/bin/bash");
 

@@ -14,7 +14,23 @@ import { Session } from "../core/session.js";
 import { LiveSession } from "./live-session.js";
 import { workspaceDiff } from "./diff-service.js";
 import { TerminalService } from "./terminal-service.js";
-import { listWorkspaceFiles, searchWorkspaceFiles } from "./file-search.js";
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  searchSessionContents,
+  searchWorkspaceFiles,
+  writeWorkspaceFile,
+} from "./file-search.js";
+import { ApprovalPolicy } from "./approval-policy.js";
+import {
+  addMcpServer,
+  listMcpServers,
+  listPluginsWithDiscovery,
+  removeMcpServer,
+} from "./extensions.js";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 
 const PROTOCOL_VERSION = 1;
@@ -29,7 +45,52 @@ const PERMISSION_MAP: Record<string, PermissionMode> = {
 /** The server side of a small ACP-shaped protocol. */
 export class AcpAdapter {
   private sessions = new Map<string, LiveSession>();
+  private approvalPolicy?: ApprovalPolicy;
   private initialized = false;
+
+  /**
+   * Extra persisted-session stores merged into list/search/resume beyond the
+   * primary cwd-based sessionsDir: the user-level store plus any explicit
+   * HARNESS_SESSIONS_DIR_EXTRA (path-delimited; the packaged Electron main
+   * passes the user's dev-checkout store there when present). This is what
+   * lets a packaged build recognize history created by dev/CLI runs.
+   */
+  private extraSessionDirs(cfg: Config): string[] {
+    const dirs = [join(homedir(), ".witness", "sessions")];
+    const extra = process.env.HARNESS_SESSIONS_DIR_EXTRA;
+    if (extra) {
+      dirs.push(...extra.split(delimiter).map((s) => s.trim()).filter(Boolean));
+    }
+    return [...new Set(dirs)].filter((d) => d !== cfg.sessionsDir && existsSync(d));
+  }
+
+  private allPersistedSummaries(cfg: Config) {
+    const byId = new Map<string, ReturnType<typeof Session.listDetailed>[number]>();
+    for (const dir of [cfg.sessionsDir, ...this.extraSessionDirs(cfg)]) {
+      let summaries: ReturnType<typeof Session.listDetailed> = [];
+      try {
+        summaries = Session.listDetailed({ ...cfg, sessionsDir: dir });
+      } catch {
+        summaries = [];
+      }
+      for (const s of summaries) {
+        if (!byId.has(s.id)) byId.set(s.id, s);
+      }
+    }
+    // Never-conversed sessions (handshake session/new that was never
+    // prompted) are not history for the desktop list.
+    return [...byId.values()].filter((s) => s.turnCount > 0);
+  }
+
+  /** Shared persisted approval rules, stored next to the session logs. */
+  private policyFor(cfg: Config): ApprovalPolicy {
+    if (!this.approvalPolicy) {
+      this.approvalPolicy = new ApprovalPolicy(
+        join(cfg.sessionsDir, "..", "approval-rules.json"),
+      );
+    }
+    return this.approvalPolicy;
+  }
   private writer: JsonLineWriter;
   private terminals: TerminalService;
 
@@ -115,8 +176,17 @@ export class AcpAdapter {
         return {};
       case "session/new": {
         this.requireInit();
-        const cfg = loadConfig(this.configOverrides);
-        const session = new LiveSession({ cfg, writer: this.writer });
+        const requestedCwd = typeof p.cwd === "string" && p.cwd ? p.cwd : undefined;
+        const cfg = loadConfig(
+          requestedCwd
+            ? { ...this.configOverrides, cwd: requestedCwd, workspaceRoot: requestedCwd }
+            : this.configOverrides,
+        );
+        const session = new LiveSession({
+          cfg,
+          writer: this.writer,
+          approvalPolicy: this.policyFor(cfg),
+        });
         // Honor a client model/provider selection at creation time too.
         session.applyModelSelection({
           model: typeof p.model === "string" ? p.model : undefined,
@@ -138,12 +208,28 @@ export class AcpAdapter {
         const id = String(p.sessionId ?? p.id ?? "");
         if (!id) throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId required");
         const cfg = loadConfig(this.configOverrides);
-        const session = new LiveSession({ cfg, writer: this.writer, sessionId: id });
+        // The session may live in an extra store (dev/CLI history seen from a
+        // packaged build): resume from the directory that actually has it.
+        const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
+        const resumeCfg = persisted
+          ? { ...cfg, sessionsDir: dirname(persisted.file) }
+          : cfg;
+        const session = new LiveSession({
+          cfg: resumeCfg,
+          writer: this.writer,
+          sessionId: id,
+          approvalPolicy: this.policyFor(resumeCfg),
+        });
         this.sessions.set(session.id, session);
         // Replay derived history so the client can render the resumed
-        // conversation without a separate history RPC.
-        session.replayHistory();
-        return { sessionId: session.id };
+        // conversation without a separate history RPC. The tail window is
+        // capped server-side (default 300) so very long sessions stay
+        // responsive; clients may pass a smaller/larger `limit`.
+        const limitRaw = typeof p.limit === "number" ? p.limit : undefined;
+        const shown = session.replayHistory(
+          limitRaw !== undefined ? Math.min(Math.max(limitRaw, 1), 1000) : undefined,
+        );
+        return { sessionId: session.id, replayed: shown };
       }
       case "session/list": {
         this.requireInit();
@@ -152,7 +238,7 @@ export class AcpAdapter {
         let persisted: Array<Record<string, unknown>> = [];
         try {
           const cfg = loadConfig(this.configOverrides);
-          persisted = Session.listDetailed(cfg)
+          persisted = this.allPersistedSummaries(cfg)
             .filter((s) => !liveIds.has(s.id))
             .map((s) => ({
               id: s.id,
@@ -166,6 +252,10 @@ export class AcpAdapter {
               createdAt: s.createdAt,
               updatedAt: s.updatedAt,
               turnCount: s.turnCount,
+              archived: s.archived ?? false,
+              tokensIn: s.tokensIn,
+              tokensOut: s.tokensOut,
+              tokensCached: s.tokensCached,
             }));
         } catch {
           persisted = [];
@@ -222,6 +312,91 @@ export class AcpAdapter {
         const cfg = loadConfig(this.configOverrides);
         return { files: workspaceDiff(cfg) };
       }
+      case "witness/approvals/list": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        return { rules: this.policyFor(cfg).list() };
+      }
+      case "witness/approvals/revoke": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const key = typeof p.key === "string" ? p.key : "";
+        return { ok: this.policyFor(cfg).revoke(key) };
+      }
+      case "witness/sessions/search": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const query = typeof p.query === "string" ? p.query : "";
+        let hits: ReturnType<typeof searchSessionContents> = [];
+        try {
+          hits = searchSessionContents(this.allPersistedSummaries(cfg), query, cfg.cwd);
+        } catch {
+          hits = [];
+        }
+        return { sessions: hits };
+      }
+      case "witness/mcp/list": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        return await listMcpServers(
+          cfg,
+          p.probe === true,
+          typeof p.onlyName === "string" && p.onlyName ? p.onlyName : undefined,
+        );
+      }
+      case "witness/mcp/add": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const s = (p.server ?? {}) as Record<string, unknown>;
+        const envRaw = s.env && typeof s.env === "object" ? (s.env as Record<string, unknown>) : {};
+        const env: Record<string, string> = {};
+        for (const [k, v] of Object.entries(envRaw)) {
+          if (typeof v === "string") env[k] = v;
+        }
+        return {
+          ok: addMcpServer(cfg, {
+            name: String(s.name ?? ""),
+            command: String(s.command ?? ""),
+            args: Array.isArray(s.args)
+              ? s.args.filter((a): a is string => typeof a === "string")
+              : undefined,
+            env,
+          }),
+        };
+      }
+      case "witness/mcp/remove": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        return { ok: removeMcpServer(cfg, String(p.name ?? "")) };
+      }
+      case "witness/plugins/list": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        return { plugins: await listPluginsWithDiscovery(cfg) };
+      }
+      case "witness/sessions/archive": {
+        this.requireInit();
+        const id = String(p.sessionId ?? p.id ?? "");
+        if (!id) throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId required");
+        const archived = p.archived !== false;
+        const live = this.sessions.get(id);
+        if (live) {
+          live.archive(archived);
+          return { ok: true };
+        }
+        const cfg = loadConfig(this.configOverrides);
+        const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
+        if (!persisted) return { ok: false };
+        const session = Session.resume(
+          { ...cfg, sessionsDir: dirname(persisted.file) },
+          persisted.file,
+        );
+        session.append({
+          type: "thread/archive",
+          archived,
+        } as never);
+        return { ok: true };
+      }
       case "witness/files/list": {
         this.requireInit();
         const cfg = loadConfig(this.configOverrides);
@@ -244,6 +419,28 @@ export class AcpAdapter {
           );
         });
         return { branch };
+      }
+      case "witness/files/read": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        const rel = typeof p.path === "string" ? p.path : "";
+        const file = rel ? readWorkspaceFile(root, rel) : undefined;
+        if (!file) {
+          throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "file not found in workspace");
+        }
+        return { file };
+      }
+      case "witness/files/write": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        const rel = typeof p.path === "string" ? p.path : "";
+        const content = typeof p.content === "string" ? p.content : undefined;
+        if (!rel || content === undefined) {
+          throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "path and content required");
+        }
+        return { ok: writeWorkspaceFile(root, rel, content) };
       }
       case "witness/files/search": {
         this.requireInit();

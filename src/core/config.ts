@@ -8,6 +8,7 @@ import {
   getUserProfile,
   type CustomModelProfile,
 } from "./user-config.js";
+import { normalizeModelId } from "./models.js";
 
 /** Harness install root (…/llm-harness), independent of where the CLI is invoked.
  * src/core/config.ts -> ../../ = repo root. Works for both tsx (src) and tsc (dist). */
@@ -289,12 +290,16 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
       activeProfile?.baseURL ??
       preset.defaultBaseURL,
   );
-  const model =
+  const rawModel =
     activeProfile?.model ??
     overrides.model ??
     envAny("HARNESS_MODEL", `${provider.toUpperCase()}_MODEL`) ??
     (!overrides.provider && !process.env.HARNESS_PROVIDER ? userCfg.defaultModel : undefined) ??
     preset.defaultModel;
+  // Canonicalize DeepSeek ids at the config boundary (env/profile/override
+  // may carry the display name deepseek-v4.1-flash) so cfg.model is always
+  // the wire id everywhere downstream.
+  const model = provider === "deepseek" ? normalizeModelId(rawModel) : rawModel;
   const contextWindow = num(
     overrides.contextWindow?.toString() ??
       envAny(
@@ -471,13 +476,16 @@ export function switchProvider(
   model?: string,
 ): Config {
   const preset = PROVIDERS[next];
+  // Canonicalize friendly/display ids (e.g. deepseek-v4.1-flash → deepseek-flash)
+  // so cfg.model is always the wire id the API accepts.
+  const canonical = model ? normalizeModelId(model) : undefined;
 
   // ADR 0022: picking ANOTHER MODEL on the SAME endpoint must keep the current
   // key and baseURL. Re-reading env here would silently discard an explicit
   // cfg.apiKey (overrides, /model, CI mocks) and reset a custom baseURL back
   // to the public endpoint. Only the model id changes in that case.
   if (next === cfg.provider) {
-    return { ...cfg, model: model || preset.defaultModel };
+    return { ...cfg, model: canonical || preset.defaultModel };
   }
 
   const userCfg = loadUserConfig();
@@ -494,7 +502,7 @@ export function switchProvider(
     baseURL: assertSafeBaseURL(preset.defaultBaseURL),
     // An explicit model keeps the new provider's key/endpoint; falling back to
     // the preset default preserves the old `/model <provider>` behaviour.
-    model: model || preset.defaultModel,
+    model: canonical || preset.defaultModel,
     contextWindow: preset.contextWindow,
     supportsReasoningEffort: preset.supportsReasoningEffort,
     supportsWebTools: preset.supportsWebTools,
