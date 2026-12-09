@@ -16,11 +16,16 @@
 
 /** Variable names that must NEVER reach a child process. Case-insensitive. */
 const DENY_NAME =
-  /(^|_)(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS|PRIVATE_?KEY|ACCESS_?KEY)(_|$)|^(AWS_|SSH_|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|HUGGING_FACE_HUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|LONGCAT_API_KEY|HARNESS_API_KEY)/i;
+  /(^|_)(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS|PRIVATE_?KEY|ACCESS_?KEY|AUTH|KEY)(_|$)|^(AWS_|SSH_|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|NPM_CONFIG__AUTH|HUGGING_FACE_HUB_TOKEN|HF_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|LONGCAT_API_KEY|HARNESS_API_KEY|KUBECONFIG|DATABASE_URL|MYSQL_PWD|PGPASSWORD|GPG_AGENT_INFO|SLACK_WEBHOOK_URL)/i;
 
-/** Value shapes that look like a credential, independent of the var name. */
+/**
+ * Value shapes that look like a credential, independent of the var name.
+ * ADR 0045: the old `\b` before `-----BEGIN` made PEM private keys NEVER
+ * match (`-` is a non-word character). Formats for AWS/GitHub/Google/GitLab/
+ * npm/SendGrid/connection strings were missing entirely.
+ */
 const SECRET_VALUE =
-  /\b(sk-[A-Za-z0-9_-]{16,}|ak[_-][A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+  /(sk-[A-Za-z0-9_-]{12,}|ak[_-][A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|dop_v1_[a-f0-9]{40,}|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}|-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?|(?:postgres|postgresql|mysql|mongodb|redis|amqp)s?:\/\/[^:\s]+:[^@\s]+@[^\s]+)/g;
 
 /** Build a sanitized child environment. Keeps everything except deny-listed. */
 export function cleanChildEnv(

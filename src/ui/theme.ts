@@ -108,17 +108,30 @@ function isWide(cp: number): boolean {
   );
 }
 
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const ANSI_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
 
-/** Visible column width, ANSI-aware. */
+/**
+ * ADR 0046: iterate GRAPHEME CLUSTERS, not code points. ZWJ families, skin
+ * tones, flags and combining marks used to count as 4–11 columns when the
+ * terminal renders them as 2, corrupting paint.ts's aboveRows calculation.
+ */
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 export function width(s: string): number {
   let w = 0;
-  for (const ch of s.replace(ANSI_RE, "")) {
-    const cp = ch.codePointAt(0) ?? 0;
+  for (const { segment } of graphemes.segment(s.replace(ANSI_RE, ""))) {
+    const cp = segment.codePointAt(0) ?? 0;
     if (cp < 32) continue;
+    // Combining marks / variation selectors / ZWJ inside a cluster add 0.
+    if (/^\p{Mn}|\p{Me}|\p{Cf}/u.test(segment) && segment.length > 1) continue;
     w += isWide(cp) ? 2 : 1;
   }
   return w;
+}
+
+/** Split into grapheme clusters (ANSI codes stay attached as zero-width). */
+export function graphemeSplit(s: string): string[] {
+  return [...graphemes.segment(s)].map((g) => g.segment);
 }
 
 /** Trim to a column budget, appending an ellipsis. ANSI is stripped first. */

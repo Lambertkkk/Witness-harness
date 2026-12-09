@@ -23,6 +23,7 @@ import {
   switchProvider,
   applyProfile,
   harnessRootEnvPath,
+  assertSafeBaseURL,
 } from "./core/config.js";
 import {
   ENDPOINT_PRESETS,
@@ -49,6 +50,7 @@ import { ContextManager } from "./core/compression.js";
 import { decideInterrupt } from "./core/interrupt.js";
 import { UsageTracker } from "./core/usage.js";
 import { buildTools } from "./tools/index.js";
+import { sweepSpillDir, sweepDirectory } from "./tools/helpers.js";
 import { renderMarkdown } from "./tools/markdown.js";
 import { SkillRegistry } from "./core/skills.js";
 import { McpClient } from "./core/mcp.js";
@@ -62,7 +64,7 @@ import { buildSymbolMap } from "./core/symbols.js";
 import { uploadFile, fileBlock, detectAttachment } from "./core/files.js";
 import type { ContentBlock } from "./core/types.js";
 import { ViewState } from "./ui/state.js";
-import { T, G, MARGIN, setColorEnabled, bold } from "./ui/theme.js";
+import { T, G, MARGIN, setColorEnabled, bold, width } from "./ui/theme.js";
 import {
   renderHeader,
   renderUserInput,
@@ -137,23 +139,9 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+/** ADR 0046: delegate to the single grapheme-aware implementation. */
 function displayWidth(s: string): number {
-  let w = 0;
-  for (const ch of stripAnsi(s)) {
-    const c = ch.codePointAt(0) ?? 0;
-    if (c < 32 || (c >= 0x300 && c <= 0x36f)) continue;
-    const wide =
-      (c >= 0x1100 && c <= 0x115f) ||
-      (c >= 0x2e80 && c <= 0xa4cf) ||
-      (c >= 0xac00 && c <= 0xd7a3) ||
-      (c >= 0xf900 && c <= 0xfaff) ||
-      (c >= 0xfe10 && c <= 0xfe6f) ||
-      (c >= 0xff00 && c <= 0xff60) ||
-      (c >= 0xffe0 && c <= 0xffe6) ||
-      (c >= 0x1f300 && c <= 0x1faff);
-    w += wide ? 2 : 1;
-  }
-  return w;
+  return width(s);
 }
 
 /**
@@ -843,9 +831,17 @@ async function askInteractive(
           clearConfirmEcho(rl);
           return;
         }
-        clearConfirmEcho(rl);
-        if (ch === "y" || ch === "n" || ch === "a" || ch === "c") resolve(ch);
-        else if (k === "escape") resolve("n");
+        // ADR 0042: only single-key answers are consumed here. Any other
+        // text is the user's free-form refusal guidance (ADR 0030) and must
+        // reach readline — clearing it silently turned "no, do X instead"
+        // into an empty answer, which the renderer maps to ACCEPT.
+        if (ch === "y" || ch === "n" || ch === "a" || ch === "c") {
+          clearConfirmEcho(rl);
+          resolve(ch);
+        } else if (k === "escape") {
+          clearConfirmEcho(rl);
+          resolve("n");
+        }
       };
       input.on("keypress", onKey);
       detachKeys = () => input.off("keypress", onKey);
@@ -1076,6 +1072,14 @@ function handleSigint(rl: RLInterface): void {
   if (decision.action === "abort") {
     state.onAbortInput?.(false);
     state.clearSteer();
+    // ADR 0042: an approval prompt freezes the tool timeout (D91), so its
+    // promise would never settle on Ctrl+C. Resolve it as a cancel BEFORE
+    // aborting so the loop can unwind instead of hanging forever.
+    if (state.pendingConfirm) {
+      const pending = state.pendingConfirm;
+      state.pendingConfirm = null;
+      pending.resolve("c");
+    }
     state.running?.abort();
     output.write(pc.yellow("\n^C 已中断（2 秒内再按一次退出）\n"));
     return;
@@ -1345,6 +1349,25 @@ async function runOnboardingWizard(
 // ---------- Extensions (skills + MCP): shared by interactive AND headless ----------
 
 async function initExtensions(cfg: Config, verbose: boolean): Promise<void> {
+  // ADR 0048: reclaim old spill/script temps once per process start, not just
+  // on the throttled in-run sweep (a short-lived `--print` run may never hit it).
+  try {
+    const sweep = sweepSpillDir(cfg.workspaceRoot);
+    sweepDirectory(join(cfg.workspaceRoot, ".harness", "scripts"), {
+      maxFiles: 50,
+      maxTotalBytes: 8 * 1024 * 1024,
+      maxAgeMs: 60 * 60 * 1000,
+    });
+    if (sweep.deleted && verbose)
+      output.write(
+        pc.dim(
+          `  已清理 ${sweep.deleted} 个过期落盘结果（释放 ${Math.round(sweep.freedBytes / 1024)}KB）\n`,
+        ),
+      );
+  } catch {
+    /* best effort: cleanup must never block startup */
+  }
+
   state.skills = new SkillRegistry(cfg.workspaceRoot);
   const skills = state.skills.load();
   if (skills.length && verbose)
@@ -1389,6 +1412,10 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     // Testing hook: exercise the TTY painter end-to-end over pipes.
     process.env.HARNESS_TTY === "1";
 
+  // ADR 0042: capture the real pre-readline raw state. readline's constructor
+  // turns raw mode on, so reading input.isRaw afterwards would record `true`
+  // and restore() would leave the terminal broken after exit.
+  const rawBeforeReadline = input.isRaw === true;
   let rl: RLInterface;
   if (state.ttyMode) {
     const sink = new Writable({
@@ -1419,6 +1446,7 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
   installTerminalGuards(input, output, {
     handleSignals: false,
     bracketedPaste: state.ttyMode,
+    wasRaw: rawBeforeReadline,
   });
   process.on("SIGTERM", () => process.exit(130));
   // Node's default for a stray promise rejection is a hard crash with no TUI
@@ -1928,7 +1956,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
     }
     if (text === "/cleanup") {
       const deleted = Session.cleanup(cfg, 30);
-      output.write(pc.dim(`  已清理 ${deleted} 个旧会话\n`));
+      // ADR 0048: /cleanup also reclaims spill + script temps on demand.
+      const spill = sweepSpillDir(cfg.workspaceRoot);
+      const scripts = sweepDirectory(
+        join(cfg.workspaceRoot, ".harness", "scripts"),
+        { maxFiles: 50, maxTotalBytes: 8 * 1024 * 1024, maxAgeMs: 60 * 60 * 1000 },
+      );
+      output.write(
+        pc.dim(
+          `  已清理 ${deleted} 个旧会话；${spill.deleted + scripts.deleted} 个临时文件（释放 ${Math.round((spill.freedBytes + scripts.freedBytes) / 1024)}KB）\n`,
+        ),
+      );
       rl.prompt();
       return;
     }
@@ -2356,9 +2394,17 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
           rl.prompt();
           return;
         }
+        let safeBaseURL: string;
+        try {
+          safeBaseURL = assertSafeBaseURL(baseURL.replace(/\/+$/, ""));
+        } catch (e) {
+          output.write(pc.yellow(`  ${(e as Error).message}\n`));
+          rl.prompt();
+          return;
+        }
         const profile = {
           name: alias,
-          baseURL: baseURL.replace(/\/+$/, ""),
+          baseURL: safeBaseURL,
           model: modelId,
           ...(inlineKey ? { apiKey: inlineKey } : {}),
           thinking: false,
@@ -2374,6 +2420,9 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
         }
         output.write(
           pc.green(`  ✔ 已保存并切换到自定义模型 ${alias}（${modelId} @ ${profile.baseURL}）\n`),
+        );
+        output.write(
+          pc.dim("  ⚠ 自定义端点的 API Key 不会继承当前 provider；请用 /config 或 apiKeyEnv 单独配置。\n"),
         );
         rl.prompt();
         return;
@@ -2432,9 +2481,15 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       // switchProvider re-derives endpoint/key/capabilities from the preset.
       const switched = switchProvider(cfg, next, model);
       if (!switched.apiKey) {
-        output.write(pc.red(`  缺少 ${PROVIDERS[next].keyEnv}，无法切换\n`));
-        rl.prompt();
-        return;
+        // ADR 0040: keys are never carried across providers, so a provider
+        // without its own key cannot authenticate. Switch anyway (the model /
+        // endpoint choice is still meaningful) but say loudly what's missing —
+        // blocking the switch left users stuck with no way to pre-configure.
+        output.write(
+          pc.yellow(
+            `  ! 缺少 ${PROVIDERS[next].keyEnv}，已切换但暂时无法发送请求；请运行 /config 配置\n`,
+          ),
+        );
       }
       Object.assign(cfg, switched);
       state.adapter = null;
@@ -2501,6 +2556,9 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       const applyPermissionMode = (next: Config["permissionMode"]) => {
         cfg.permissionMode = next;
         state.autoApproveAll = next === "danger-full-access";
+        // ADR 0047: tightening permissions must invalidate remembered [a]
+        // approvals, otherwise a prior "always" still auto-runs in read-only.
+        if (next === "read-only") state.sessionApprovals.clear();
         state.renderer?.setPermissionMode(next);
         const desc =
           next === "danger-full-access"
@@ -2630,6 +2688,8 @@ program
       },
     ) => {
       try {
+        if (opts.json && opts.print)
+          throw new Error("--json 与 --print 不能同时使用");
         const overrides: Partial<Config> = {};
         if (opts.cwd) overrides.cwd = resolve(opts.cwd);
         if (opts.mode) {
@@ -2720,15 +2780,37 @@ program
           process.exit(0);
         } else await interactive(cfg, session);
       } catch (e) {
-        output.write(pc.red(`x ${(e as Error).message}\n`));
+        // ADR 0047: diagnostics belong on stderr — stdout is a machine-readable
+        // JSONL stream in --json mode.
+        process.stderr.write(pc.red(`x ${(e as Error).message}\n`));
         process.exitCode = 1;
       }
     },
   );
 
+// `--server`: stdio JSONL JSON-RPC server for Witness Desktop. Handled BEFORE
+// commander so its stdin belongs exclusively to the protocol, not readline.
+if (
+  process.argv.includes("--server") &&
+  !process.argv.includes("--help") &&
+  !process.argv.includes("-h") &&
+  !process.argv.includes("--version")
+) {
+  const { startServer } = await import("./server/main.js");
+  await startServer();
+  // Keep the process alive: startServer() only registers stdin listeners.
+  // Never fall through to commander or exit here.
+  await new Promise(() => {});
+}
+
 // ADR 0018: `--demo` renders the full state flow offline (no API key needed).
 // Handled BEFORE commander so it never touches config/key validation.
-if (process.argv.includes("--demo")) {
+if (
+  process.argv.includes("--demo") &&
+  !process.argv.includes("--help") &&
+  !process.argv.includes("-h") &&
+  !process.argv.includes("--version")
+) {
   setColorEnabled(
     process.env.NO_COLOR === undefined && process.env.FORCE_COLOR !== "0",
   );
@@ -2737,6 +2819,6 @@ if (process.argv.includes("--demo")) {
 }
 
 program.parseAsync(process.argv).catch((e) => {
-  output.write(pc.red(`x ${(e as Error).message}\n`));
+  process.stderr.write(pc.red(`x ${(e as Error).message}\n`));
   process.exitCode = 1;
 });

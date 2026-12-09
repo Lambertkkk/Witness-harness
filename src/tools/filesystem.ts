@@ -450,6 +450,8 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = readFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "read", () => {
+        if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
+
         // Binary / oversized guard (before any utf8 decode).
         if (sniffBinary(file)) {
           const size = statSync(file).size;
@@ -472,7 +474,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         const slice = all.slice(offset, offset + limit);
         const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
         return finalizeResult(header + slice.join("\n"), cfg, false, "read");
-      });
+      }, ctx.signal);
     },
   };
 
@@ -493,6 +495,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         };
       }
       const a = writeFileSchema.parse(args);
+      if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
       const file = ctx.resolvePath(a.path);
       return withFileLock(file, false, "write", () => {
         // Report only genuinely NEW files (not overwrites), and ignore the
@@ -508,7 +511,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
           details: { path: file },
         };
-      });
+      }, ctx.signal);
     },
   };
 
@@ -529,6 +532,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         };
       }
       const a = editFileSchema.parse(args);
+      if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
       const file = ctx.resolvePath(a.path, { mustExist: true });
       return withFileLock(file, false, "write", () => {
         if (ctx.readTimestamps) {
@@ -580,7 +584,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           content: `已修改 ${toRel(file, cfg)}${note}\n${snippet}`,
           details: { path: file },
         };
-      });
+      }, ctx.signal);
     },
   };
 
@@ -611,7 +615,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         return {
           content: lines.length ? lines.join("\n") + tail : "（无匹配文件）",
         };
-      });
+      }, ctx.signal);
     },
   };
 
@@ -667,7 +671,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         return {
           content: hits.length ? capped.items.join("\n") + tail : "（无匹配）",
         };
-      });
+      }, ctx.signal);
     },
   };
 
@@ -698,7 +702,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           return `${e.isDirectory() ? "-" : " "} ${e.name}  (${kind})`;
         });
         return { content: lines.length ? lines.join("\n") : "（空目录）" };
-      });
+      }, ctx.signal);
     },
   };
 

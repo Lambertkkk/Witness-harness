@@ -17,8 +17,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { ToolDef, ToolContext, ToolResult, Config } from "./types.js";
-import { cleanChildEnv } from "../tools/env.js";
+import { cleanChildEnv, redactSecrets } from "../tools/env.js";
+import { refusalResult } from "../tools/helpers.js";
 
 type JsonRpcResponse = {
   jsonrpc: "2.0";
@@ -61,6 +63,22 @@ export function mcpTimeoutMs(): number {
   return Number.isFinite(n) && n > 0 ? n : 60_000;
 }
 
+/**
+ * Quote one argument for a `cmd /s /c` command line (ADR 0040).
+ *
+ * cmd.exe has no backslash escaping, so a literal `"` inside an argument
+ * cannot be represented safely without a full MSVCRT quoting routine. Such
+ * an argument is refused rather than silently mangled (which is how the old
+ * `shell:true` path turned a path into an injected command).
+ */
+function quoteWinArg(s: string): string {
+  if (s.includes('"') || s.includes("\n") || s.includes("\r"))
+    throw new Error(`MCP 参数含引号/换行，无法安全传给 cmd.exe：${s}`);
+  // Metacharacters stay literal inside quotes; `^` is only needed outside.
+  if (/^[\w./\\:=-]+$/.test(s)) return s;
+  return `"${s}"`;
+}
+
 export class McpClient {
   private processes = new Map<string, ChildProcess>();
   private tools = new Map<string, ToolDef>();
@@ -73,6 +91,19 @@ export class McpClient {
   private statuses: McpStatus[] = [];
 
   constructor(private cfg: Config) {}
+
+  /** Fail all in-flight requests (server crash / oversized response). */
+  private failPending(err: Error): void {
+    // Snapshot first: each settle removes itself from `pending`.
+    for (const p of [...this.pending.values()]) {
+      try {
+        p.reject(err);
+      } catch {
+        /* already settled */
+      }
+    }
+    this.pending.clear();
+  }
 
   /** Read MCP config and connect to all servers. Returns status for each. */
   async connectAll(): Promise<McpStatus[]> {
@@ -117,11 +148,32 @@ export class McpClient {
     if (process.platform === "win32" && (cmd === "npx" || cmd === "npm")) {
       cmd = `${cmd}.cmd`;
     }
-    const child = spawn(cmd, server.args ?? [], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: cleanChildEnv(server.env),
-      shell: process.platform === "win32",
-    });
+    // ADR 0040: shell:true with an args array on Windows leaves cmd.exe to
+    // re-parse unquoted arguments — `&` / `|` in mcp.json becomes injection.
+    // We quote the arguments ourselves and pass the line VERBATIM, otherwise
+    // Node's own argv escaping re-quotes the inner quotes and cmd.exe sees
+    // an escaped path (verified on this host).
+    const child =
+      process.platform === "win32"
+        ? spawn(
+            "cmd.exe",
+            [
+              "/d",
+              "/s",
+              "/c",
+              `"${[cmd, ...(server.args ?? [])].map(quoteWinArg).join(" ")}"`,
+            ],
+            {
+              stdio: ["pipe", "pipe", "pipe"],
+              env: cleanChildEnv(server.env),
+              windowsHide: true,
+              windowsVerbatimArguments: true,
+            },
+          )
+        : spawn(cmd, server.args ?? [], {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: cleanChildEnv(server.env),
+          });
     this.processes.set(server.name, child);
 
     // Handle spawn errors (e.g. command not found)
@@ -132,9 +184,18 @@ export class McpClient {
       child.on("spawn", () => resolve());
     });
 
+    // ADR 0040: StringDecoder keeps UTF-8 multibyte sequences intact across
+    // chunk boundaries; a hard cap stops a malicious server from OOM-ing us.
+    const decoder = new StringDecoder("utf8");
+    const MAX_BUFFER = 8 * 1024 * 1024;
     let buffer = "";
     child.stdout?.on("data", (data: Buffer) => {
-      buffer += data.toString();
+      buffer += decoder.write(data);
+      if (buffer.length > MAX_BUFFER) {
+        this.failPending(new Error(`MCP ${server.name} 输出超过 ${MAX_BUFFER} 字节上限`));
+        killTree(child);
+        return;
+      }
       // Parse JSON-RPC messages (newline-delimited)
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
@@ -142,9 +203,10 @@ export class McpClient {
         if (!line.trim()) continue;
         try {
           const msg = JSON.parse(line) as JsonRpcResponse;
-          if (msg.id !== undefined && this.pending.has(msg.id as number)) {
-            const p = this.pending.get(msg.id as number)!;
-            this.pending.delete(msg.id as number);
+          const id = msg.id as number | string | undefined;
+          if (id !== undefined && this.pending.has(id as number)) {
+            const p = this.pending.get(id as number)!;
+            this.pending.delete(id as number);
             if (msg.error) p.reject(new Error(msg.error.message));
             else p.resolve(msg.result);
           }
@@ -156,6 +218,17 @@ export class McpClient {
 
     child.stderr?.on("data", () => {
       /* collect stderr for debugging */
+    });
+
+    // Server exit must fail every pending request immediately instead of
+    // leaving them hanging until the 60s timeout.
+    child.on("exit", (code) => {
+      this.failPending(new Error(`MCP ${server.name} 进程退出（code=${code}）`));
+      this.statuses = this.statuses.map((s) =>
+        s.name === server.name
+          ? { ...s, connected: false, error: `进程退出（code=${code}）` }
+          : s,
+      );
     });
 
     // MCP handshake
@@ -175,28 +248,72 @@ export class McpClient {
     }
   }
 
+  /**
+   * Send one JSON-RPC request and await its response.
+   *
+   * ADR 0048: accepts the tool's AbortSignal. A user cancel (or per-call tool
+   * timeout) used to leave the request pending for the full 60s while the
+   * server kept working — the client had no way to withdraw it. We now send
+   * `notifications/cancelled` and settle immediately.
+   */
   private sendRequest(
     server: string,
     method: string,
     params: unknown,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const id = ++this.requestIds;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      let settled = false;
+      let onAbort: (() => void) | undefined;
+      let timer: NodeJS.Timeout | undefined;
+
+      const finish = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(id);
+        fn();
+      };
+
+      const cancel = (reason: string): void => {
+        // Withdraw the server's side of the work too — otherwise a cancelled
+        // `tools/call` keeps writing files long after the user pressed Ctrl+C.
+        this.sendNotification(server, "notifications/cancelled", {
+          requestId: id,
+          reason,
+        });
+        finish(() => reject(new Error(`MCP ${server} ${method} ${reason}`)));
+      };
+
+      if (signal?.aborted) {
+        // The run was already cancelled: never write the request at all.
+        reject(new Error(`MCP ${server} ${method} cancelled before send`));
+        return;
+      }
+
+      this.pending.set(id, {
+        resolve: (v) => finish(() => resolve(v)),
+        reject: (e) => finish(() => reject(e)),
+      });
       const msg = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
       this.processes.get(server)?.stdin?.write(msg);
+
       // ADR 0028: was a hardcoded 10s. A real MCP server (crawler, DB query,
       // heavy tool) routinely needs longer, and the request was being guillotined
       // mid-flight. Configurable via env, defaulting to a much saner 60s.
       const timeoutMs = mcpTimeoutMs();
-      setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          reject(
-            new Error(`MCP ${server} ${method} timeout after ${timeoutMs}ms`),
-          );
-        }
-      }, timeoutMs).unref();
+      timer = setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        cancel(`timeout after ${timeoutMs}ms`);
+      }, timeoutMs);
+      timer.unref();
+
+      if (signal) {
+        onAbort = () => cancel("aborted by user");
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
   }
 
@@ -213,28 +330,75 @@ export class McpClient {
     // Function names must match ^[a-zA-Z0-9_-]+$ — DeepSeek rejects "/" with
     // 400 Invalid 'tools[0].function.name' (verified live). Sanitize both
     // parts and join with "__" so illegal chars from either side can't slip in.
-    const fullName = `${sanitizeMcpName(serverName)}__${sanitizeMcpName(mcpTool.name)}`;
+    let fullName = `${sanitizeMcpName(serverName)}__${sanitizeMcpName(mcpTool.name)}`;
+    // ADR 0040: names that only differ in sanitized characters used to
+    // silently overwrite each other. Disambiguate deterministically.
+    for (let n = 2; this.tools.has(fullName); n++) fullName = `${sanitizeMcpName(serverName)}__${sanitizeMcpName(mcpTool.name)}_${n}`;
+    // ADR 0040: untrusted MCP schemas can be huge or contain cyclic $refs.
+    const schemaText = JSON.stringify(mcpTool.inputSchema ?? {});
+    if (schemaText.length > 32_000) {
+      this.statuses.push({
+        name: serverName,
+        connected: false,
+        toolCount: 0,
+        error: `工具 ${mcpTool.name} 的 schema 超过 32KB，已跳过`,
+      });
+      return;
+    }
     const def: ToolDef = {
       name: fullName,
       label: mcpTool.name,
       description: mcpTool.description ?? `MCP tool from ${serverName}`,
       parameters: mcpTool.inputSchema,
-      parallel: true,
-      category: "read",
+      parallel: false,
+      // ADR 0040: MCP servers are external processes, NOT sandbox-aware.
+      // Treat every call as a write/execute surface: always ask, never auto-run.
+      category: "execute",
       execute: async (
         _args: unknown,
         ctx: ToolContext,
       ): Promise<ToolResult> => {
+        if (ctx.permissionMode === "read-only") {
+          return {
+            content: `[sandbox: read-only 模式禁止调用 MCP 工具 ${serverName}/${mcpTool.name}]`,
+            isError: true,
+          };
+        }
+        const argPreview = JSON.stringify(_args ?? {}).slice(0, 300);
+        const ans = await ctx.askApproval(
+          `调用 MCP 工具 ${serverName}/${mcpTool.name}（参数：${argPreview}）`,
+          { scope: `mcp:${serverName}/${mcpTool.name}` },
+        );
+        if (ans.decision !== "accept" && ans.decision !== "accept_session")
+          return refusalResult(ans, `MCP 工具 ${serverName}/${mcpTool.name}`);
+        if (ctx.signal.aborted)
+          return { content: "[运行已取消]", isError: true };
         try {
-          const result = (await this.sendRequest(serverName, "tools/call", {
-            name: mcpTool.name,
-            arguments: _args,
-          })) as { content?: { type: string; text?: string }[] };
-          const text = (result.content ?? [])
-            .map((c) => c.text ?? "")
-            .join("\n");
-          return { content: text || "(no output)" };
+          const result = (await this.sendRequest(
+            serverName,
+            "tools/call",
+            {
+              name: mcpTool.name,
+              arguments: _args,
+            },
+            ctx.signal,
+          )) as { content?: { type: string; text?: string }[] };
+          // ADR 0040: never let a server echo a credential back to the model
+          // unredacted — bash/run_script already do this at their boundary.
+          const text = redactSecrets(
+            (result.content ?? [])
+              .map((c) => c.text ?? "")
+              .join("\n"),
+          );
+          return { content: text.slice(0, 100_000) || "(no output)" };
         } catch (e) {
+          // ADR 0048: distinguish "we withdrew it" from a server-side failure
+          // so the model does not retry a cancelled call.
+          if (ctx.signal.aborted)
+            return {
+              content: `[运行已取消] MCP 工具 ${serverName}/${mcpTool.name} 的调用已中止。`,
+              isError: true,
+            };
           return {
             content: `MCP tool error: ${(e as Error).message}`,
             isError: true,
@@ -261,6 +425,9 @@ export class McpClient {
 
   /** Disconnect all servers. */
   disconnect(): void {
+    // Settle in-flight requests first: otherwise process teardown waits the
+    // full timeout for responses that will never arrive.
+    this.failPending(new Error("MCP client disconnected"));
     for (const [name, proc] of this.processes) {
       killTree(proc);
       this.processes.delete(name);

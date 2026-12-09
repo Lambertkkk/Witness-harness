@@ -179,6 +179,17 @@ export type Event =
       type: "inbox/splice";
       target: "next-step" | "next-turn";
       content: string;
+    }
+  /** Cumulative token/cost snapshot — persisted so /status survives resume. */
+  | {
+      seq: Seq;
+      type: "usage/record";
+      turnId: TurnId;
+      model: string;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      estimatedCost: number;
     };
 
 // ---------- Stream events emitted by runTurn() ----------
@@ -402,6 +413,12 @@ export type Config = {
   postEditCommand?: string;
   /** Max times a failed verify command may auto-reopen the task (default: 2). */
   maxVerifyRetries?: number;
+  /** Provenance of verifyCommand/postEditCommand — project hooks are gated. */
+  verifySource?: "project" | "env" | "explicit";
+  /** Hard ceiling on cumulative tokens for one user input (0 = unlimited). */
+  maxRunTokens?: number;
+  /** Hard ceiling on estimated USD spend for one user input (0 = unlimited). */
+  maxRunCostUsd?: number;
 };
 
 export type ApprovalDecision =

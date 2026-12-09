@@ -65,11 +65,11 @@ describe("approvalScope (ADR 0030)", () => {
   });
 });
 
-describe("classifyCommand compound handling (ADR 0030)", () => {
-  it("REGRESSION: cd + harmless command is allowed", () => {
-    // Previously `cd` was not in READ_ONLY, so the whole thing prompted.
+describe("classifyCommand compound handling (ADR 0030 / ADR 0041)", () => {
+  it("ADR 0041: cd + unknown script now asks (deny-by-default)", () => {
+    // `node build.js` is arbitrary code execution; it must not auto-run.
     expect(classifyCommand("cd src && node build.js", "workspace-write")).toBe(
-      "allow",
+      "ask",
     );
   });
 

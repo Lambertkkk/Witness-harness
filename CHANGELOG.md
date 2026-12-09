@@ -2,6 +2,31 @@
 
 All notable architectural decisions and engineering iterations are documented in [`docs/design/`](docs/design/).
 
+## [Unreleased] — Security Boundary Hardening (ADR 0040–0047)
+
+### Trust boundaries (BREAKING)
+- **Project `.env` is no longer trusted**: only presentation knobs are read from `<cwd>/.env`. `HARNESS_PERMISSION_MODE`, `HARNESS_BASE_URL`, `HARNESS_VERIFY_COMMAND` and friends must come from the CLI, user config or the harness install root.
+- **`AGENTS.md` hooks are disabled by default**: `verify_command` / `post_edit_command` from project files now require `HARNESS_ALLOW_PROJECT_HOOKS=1` *and* interactive approval (`Config.verifySource` records provenance).
+- **`baseURL` validation**: https required (loopback http allowed); private ranges, link-local and cloud-metadata addresses rejected. Custom model profiles no longer inherit the current provider's API key.
+- **MCP tools are no longer auto-approved**: they require approval per call, are blocked in `read-only`, redact secrets in responses, fail fast on server exit, and are spawned without shell argument re-parsing.
+
+### Command classification (ADR 0041)
+- Single `&` and newlines are now command separators (`splitShellSegments`), closing the `read-only` escape `ls & rd /s /q ...`.
+- `workspace-write` is deny-by-default: only the read-only allowlist runs unprompted; `node x.js`, `npx`, `npm run`, `certutil`, `mshta`, `rd` etc. now require confirmation.
+- Windows no longer treats `'` as a quote, so `echo hi '>' out.txt` can no longer hide a redirect.
+- `run_script` always asks; its `[a] always` scope is keyed by a hash of the script source instead of the language.
+
+### Reliability
+- Cancel is now end-to-end: Ctrl+C settles a pending approval prompt (previously deadlocked), per-call `AbortController`s stop in-flight tools, timeouts abort the tool itself, and `pathlock` no longer leaks abort listeners.
+- Terminal raw mode is restored correctly on exit; `uncaughtException` no longer self-loops forever.
+- Typed refusal guidance at an approval prompt is no longer swallowed (it used to become an implicit *accept*).
+- `/undo` refuses to snapshot a truncated (>20k file) workspace instead of committing a partial tree that deleted user files; crash recovery never emits orphan `role:"tool"` messages; duplicate tool-call ids no longer collapse results.
+- Secrets are redacted at one choke point for every tool result; PEM/AWS/GitHub/Google/JWT/connection-string formats are covered.
+- Added token/cost ceilings (`HARNESS_MAX_RUN_TOKENS`, `HARNESS_MAX_RUN_COST_USD`), persisted usage events (survives `--resume`), and compaction no-progress protection.
+- Width/wrap now use grapheme clusters, so ZWJ emoji and flags no longer break repaint geometry.
+- **Bounded temp retention (ADR 0048)**: `.harness/spill/` and `.harness/scripts/` are swept oldest-first (200 files / 64 MiB / 7 days for spill; 50 files / 8 MiB / 1 hour for script temps). Sweeps run at startup, once per minute during a run, and on `/cleanup`.
+- **MCP cancellation (ADR 0048)**: `tools/call` now takes the tool's `AbortSignal`; cancelling sends `notifications/cancelled` to the server and settles immediately instead of waiting out the 60s timeout. `disconnect()` also fails all pending requests.
+
 ## [0.2.0] - Open-Source Release Hardening
 
 ### Added

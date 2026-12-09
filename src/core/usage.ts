@@ -40,7 +40,9 @@ export class UsageTracker {
     this.stats.totalTokens += inputTokens + outputTokens;
     const price = PRICING[model] ?? PRICING["deepseek-flash"]!;
     // Cache hits are cheaper (e.g. $0.003 vs $0.15 for DeepSeek, ratio ~0.02)
-    const effectiveInput = inputTokens - cachedTokens;
+    // ADR 0045: some gateways report cached_tokens > prompt_tokens; clamping
+    // prevents a negative effective input (and thus a negative bill).
+    const effectiveInput = Math.max(0, inputTokens - cachedTokens);
     this.stats.estimatedCost +=
       effectiveInput * price.input +
       cachedTokens * price.input * 0.02 +

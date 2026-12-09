@@ -21,6 +21,7 @@ import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
 import { buildExploreSubagentTool } from "../tools/subagent.js";
 import { makeToolContext, finalizeResult, confinePath } from "../tools/helpers.js";
+import { redactSecrets } from "../tools/env.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
 import { classifyFailure } from "./failure.js";
 import { runVerificationCommand, formatDiagnosticOutput } from "./verification.js";
@@ -151,6 +152,8 @@ export class AgentLoop {
   private snapshotPromise: Promise<string | undefined> | null = null;
   private maxSteps: number;
   private allowAutoContinue: boolean;
+  /** ADR 0047: post-edit diagnostics run at most once every 10 seconds. */
+  private lastDiagnosticAt = 0;
 
   /**
    * ADR 0035/0036: Lazy Copy-on-Write workspace checkpoint.
@@ -160,8 +163,19 @@ export class AgentLoop {
   private async ensureSnapshot(turnId: TurnId): Promise<string | undefined> {
     if (this.snapshotPromise) return this.snapshotPromise;
     this.snapshotPromise = (async () => {
-      const commit =
-        (await this.shadow.snapshot(`turn ${turnId}`)) ?? undefined;
+      let commit: string | undefined;
+      try {
+        commit = (await this.shadow.snapshot(`turn ${turnId}`)) ?? undefined;
+      } catch (e) {
+        // ADR 0043: snapshot refused (e.g. workspace too large). Do NOT
+        // proceed with a write — /undo could delete user files later.
+        this.emit({
+          type: "notice",
+          level: "warn",
+          message: `无法创建安全快照，已拒绝执行写操作：${(e as Error).message}`,
+        });
+        throw e;
+      }
       if (commit) {
         this.session.append({
           type: "turn/checkpoint",
@@ -235,6 +249,31 @@ export class AgentLoop {
     this.currentInput?.onEvent?.(e);
   }
 
+  /**
+   * Approval callback for project-sourced verification hooks (ADR 0040).
+   * Project hooks are gated at config load AND at execution; this is the
+   * second gate. Explicit/env hooks are trusted to the same degree as the
+   * invoking user's shell.
+   */
+  private async askVerificationApproval(reason: string): Promise<{ decision: string }> {
+    if (!this.currentInput) return { decision: "decline" };
+    return this.currentInput.askApproval("call_verification" as CallId, "verify", reason);
+  }
+
+  /** Persist a cumulative usage snapshot so /status survives --resume. */
+  private recordUsage(turnId: ReturnType<Session["newTurnId"]>): void {
+    const s = this.usage.get();
+    this.session.append({
+      type: "usage/record",
+      turnId,
+      model: this.cfg.model,
+      inputTokens: s.inputTokens,
+      outputTokens: s.outputTokens,
+      cachedTokens: s.cachedTokens,
+      estimatedCost: s.estimatedCost,
+    } as Omit<Event, "seq"> as Event);
+  }
+
   /** Surface files the model created this run. Never deletes them. */
   private emitFilesCreated(): void {
     if (!this.createdFiles.size) return;
@@ -264,6 +303,7 @@ export class AgentLoop {
     this.createdFiles.clear(); // per-run visibility, not persisted history
     this.modifiedFiles.clear();
     this.verifyGateAttempts = 0;
+    this.lastDiagnosticAt = 0;
     const { signal } = input;
     this.emit({ type: "agent_start", sessionId: this.session.id });
     this.logHeader(this.cfg.permissionMode);
@@ -278,6 +318,7 @@ export class AgentLoop {
     let skipUserAppend = input.resumeLastUserTurn === true;
     // Attachments ride on the first user message of this run only.
     let useAttachments = true;
+    let activeTurnId: ReturnType<Session["newTurnId"]> | undefined;
 
     try {
       while (prompt !== undefined) {
@@ -287,6 +328,7 @@ export class AgentLoop {
         }
 
         const turnId = this.session.newTurnId();
+        activeTurnId = turnId;
         this.snapshotPromise = null;
         this.session.append({
           type: "turn/start",
@@ -360,6 +402,16 @@ export class AgentLoop {
       }
     } catch (e) {
       finalReason = "error";
+      // ADR 0044: never leave a turn with a start but no end — resume would
+      // have to guess whether pending calls were interrupted.
+      if (activeTurnId) {
+        this.session.append({
+          type: "turn/end",
+          turnId: activeTurnId,
+          reason: "error",
+          error: (e as Error).message,
+        } as Omit<Event, "seq"> as Event);
+      }
       this.emit({ type: "error", message: (e as Error).message });
       const info = classifyFailure(e);
       this.emit({
@@ -388,14 +440,28 @@ export class AgentLoop {
 
   private recoverPendingCalls(): void {
     for (const p of this.session.pendingToolCalls()) {
+      const hidden = this.session.isCallHidden(p.callId);
+      const advice =
+        p.name === "read_file" || p.name === "glob" || p.name === "grep" || p.name === "list_dir"
+          ? "只读操作可安全重试。"
+          : "写/执行类操作结果未知，请先确认当前状态再决定是否重试，避免二次破坏。";
+      if (hidden) {
+        // ADR 0044: the issuing assistant was compacted away. A role:"tool"
+        // message here would have no parent and break the next request.
+        this.session.append({
+          type: "item/user",
+          turnId: this.session.newTurnId(),
+          content: `[TOOL_OUTCOME_UNKNOWN] 上次未完成的工具 ${p.name} 的结果未知（其发起消息已被压缩）。${advice}`,
+        } as Omit<Event, "seq"> as Event);
+        continue;
+      }
       this.session.append({
         type: "item/toolResult",
         turnId: this.session.newTurnId(),
         callId: p.callId,
         ok: false,
         content:
-          "Error: 该工具调用在上次进程退出前未完成，结果未知（TOOL_OUTCOME_UNKNOWN）。" +
-          "如需继续，请重新执行该工具；只读操作可安全重试。",
+          "Error: 该工具调用在上次进程退出前未完成，结果未知（TOOL_OUTCOME_UNKNOWN）。" + advice,
         meta: { code: "TOOL_OUTCOME_UNKNOWN" },
       } as Omit<Event, "seq"> as Event);
     }
@@ -434,19 +500,67 @@ export class AgentLoop {
 
     /** How many times a text-only turn has been nudged to continue this run. */
     let nudges = 0;
+    /** ADR 0045: stop retrying compaction when it makes no progress. */
+    let compactionGaveUp = false;
+    /** ADR 0045: bounded number of LLM summaries per run. */
+    let compactionCalls = 0;
 
     try {
       while (step++ < this.maxSteps) {
         if (signal.aborted) return "aborted";
 
+        // ADR 0045: hard token/cost ceiling. usage used to be display-only;
+        // runaway tasks could issue 600 billable requests per user input.
+        const u = this.usage.get();
+        if (
+          (this.cfg.maxRunTokens && u.totalTokens > this.cfg.maxRunTokens) ||
+          (this.cfg.maxRunCostUsd && u.estimatedCost > this.cfg.maxRunCostUsd)
+        ) {
+          this.emit({
+            type: "notice",
+            level: "warn",
+            message: `已达到本轮 token/费用上限（${u.totalTokens} tok / $${u.estimatedCost.toFixed(4)}），停止自动继续。`,
+          });
+          return "budget";
+        }
+
         // Context compaction before each model request (uses real prompt_tokens when available).
-        if (this.context.shouldCompact(this.session, this.lastPromptTokens)) {
+        if (
+          !compactionGaveUp &&
+          compactionCalls < 3 &&
+          this.context.shouldCompact(this.session, this.lastPromptTokens)
+        ) {
           this.emit({
             type: "notice",
             level: "info",
             message: "上下文接近上限，正在压缩早期历史摘要…",
           });
-          await this.context.compactWithLLM(this.session, this.adapter, signal);
+          const before = this.context.estimateTokens(this.session);
+          compactionCalls++;
+          const masks = await this.context.compactWithLLM(
+            this.session,
+            this.adapter,
+            signal,
+            undefined,
+            (cu) => {
+              this.usage.record(
+                this.cfg.model,
+                cu.prompt_tokens,
+                cu.completion_tokens,
+                cu.cached_tokens,
+              );
+              this.recordUsage(turnId);
+            },
+          );
+          const after = this.context.estimateTokens(this.session);
+          if (masks.length === 0 || after >= before * 0.95) {
+            compactionGaveUp = true;
+            this.emit({
+              type: "notice",
+              level: "warn",
+              message: "上下文压缩未能有效缩小历史，本轮不再重试。",
+            });
+          }
           this.lastPromptTokens = undefined;
         }
 
@@ -547,7 +661,9 @@ export class AgentLoop {
               this.cfg.model,
               result.usage.prompt_tokens ?? 0,
               result.usage.completion_tokens ?? 0,
-              result.usage.prompt_tokens_details?.cached_tokens ?? 0,
+              result.usage.prompt_tokens_details?.cached_tokens ??
+                result.usage.prompt_cache_hit_tokens ??
+                0,
             );
             if (result.usage.prompt_tokens) {
               this.lastPromptTokens = result.usage.prompt_tokens;
@@ -559,8 +675,11 @@ export class AgentLoop {
               inputTokens: result.usage.prompt_tokens ?? 0,
               outputTokens: result.usage.completion_tokens ?? 0,
               cachedTokens:
-                result.usage.prompt_tokens_details?.cached_tokens ?? 0,
+                result.usage.prompt_tokens_details?.cached_tokens ??
+                result.usage.prompt_cache_hit_tokens ??
+                0,
             });
+            this.recordUsage(turnId);
           }
           // ADR 0016: persist the server-generated conversation title.
           if (result.title) {
@@ -576,11 +695,20 @@ export class AgentLoop {
         // toToolCalls() (which expects OpenAI's nested function shape) — that would
         // silently produce name:"" and make LongCat reject the follow-up with
         // "Cannot resolve tool name for tool_call_id".
-        const internalCalls = toolCalls.map((c) => ({
-          id: asCallId(c.id || `call_${Math.random().toString(36).slice(2)}`),
-          name: c.name,
-          arguments: c.arguments || "{}",
-        }));
+        // ADR 0044: de-duplicate call ids. Some gateways emit the same id for
+        // parallel calls; the batch uses callId as its result-map key, so a
+        // collision silently folded two results into one.
+        const seenCallIds = new Set<string>();
+        const internalCalls = toolCalls.map((c, i) => {
+          let id = c.id || `call_${i}_${Math.random().toString(36).slice(2)}`;
+          while (seenCallIds.has(id)) id = `${id}_${i}`;
+          seenCallIds.add(id);
+          return {
+            id: asCallId(id),
+            name: c.name,
+            arguments: c.arguments || "{}",
+          };
+        });
         this.session.append({
           type: "item/assistant",
           turnId,
@@ -645,6 +773,10 @@ export class AgentLoop {
               this.cfg.cwd,
               60_000,
               signal,
+              {
+                source: this.cfg.verifySource ?? "project",
+                askApproval: (r) => this.askVerificationApproval(r),
+              },
             );
             this.emit({
               type: "verification_end",
@@ -678,17 +810,28 @@ export class AgentLoop {
                 message: `✅ 项目验证门禁已通过 (${vRes.durationMs}ms)`,
               });
             }
+          } else if (
+            this.cfg.verifyCommand &&
+            this.verifyGateAttempts >= maxRetries &&
+            this.verifyGateAttempts > 0
+          ) {
+            // ADR 0047: never let a red build be reported as a clean success.
+            this.emit({
+              type: "notice",
+              level: "warn",
+              message: `验证门禁在 ${maxRetries} 次重试后仍未通过，已停止自动修复（请手动检查）。`,
+            });
           }
 
           return "completed";
         }
 
         // Log started (two-phase: crash recovery depends on it).
-        for (const c of toolCalls) {
+        for (const c of internalCalls) {
           this.session.append({
             type: "item/toolCall",
             turnId,
-            callId: asCallId(c.id),
+            callId: c.id,
             name: c.name,
             args: c.arguments,
             started: true,
@@ -696,7 +839,7 @@ export class AgentLoop {
         }
 
         markPhase("tool");
-        const batch = await this.executeBatch(toolCalls, turnId, signal);
+        const batch = await this.executeBatch(internalCalls, turnId, signal);
         lastBatchHadError = batch.some((r) => !r.ok);
         for (const r of batch) {
           this.session.append({
@@ -769,12 +912,16 @@ export class AgentLoop {
     // `runOne` is defined. The old code split every parallel tool out first and
     // ran the serial ones afterwards, which reordered the model's intent.
 
-    const runOne = async (c: {
-      id: string;
-      name: string;
-      arguments: string;
-    }): Promise<(typeof out)[number]> => {
+    const runOne = async (
+      c: { id: string; name: string; arguments: string },
+      callSignal: AbortSignal,
+      abortCall: () => void,
+    ): Promise<(typeof out)[number]> => {
       const callId = asCallId(c.id);
+      // ADR 0042: a tool that has not started yet must never start after a
+      // cancel landed — the outer batch only checked between chunks.
+      if (callSignal.aborted)
+        return { callId, ok: false, content: "[运行已取消] 该工具调用未执行。" };
       const tool = registry.get(c.name);
       if (!tool) {
         return {
@@ -819,6 +966,9 @@ export class AgentLoop {
         timer = setTimeout(
           () => {
             clockStopped = true;
+            // ADR 0042: abort the underlying tool too — otherwise a runaway
+            // sub-agent keeps billing after the harness gave up on it.
+            abortCall();
             rejectTimeout?.(new Error(`工具 ${c.name} 超时（${timeoutMs}ms）`));
           },
           Math.max(1, remaining),
@@ -879,7 +1029,7 @@ export class AgentLoop {
 
       const ctx = makeToolContext(
         this.cfg,
-        signal,
+        callSignal,
         askApproval,
         undefined,
         (path) => {
@@ -900,6 +1050,7 @@ export class AgentLoop {
         });
         try {
           // ADR 0035: Lazy Copy-on-Write snapshot before first modifying tool
+          if (callSignal.aborted) throw new Error("运行已取消");
           if (
             tool.category === "write" ||
             tool.name === "run_script" ||
@@ -907,6 +1058,7 @@ export class AgentLoop {
           ) {
             await this.ensureSnapshot(turnId);
           }
+          if (callSignal.aborted) throw new Error("运行已取消");
           res = await Promise.race([
             Promise.resolve(tool.execute(args, ctx)),
             timeoutPromise,
@@ -930,12 +1082,27 @@ export class AgentLoop {
       }
 
       // Size policy on any tool result (spill / failure truncation).
-      const finalized = finalizeResult(
-        res.content,
-        this.cfg,
-        !!res.isError,
-        c.name,
-      );
+      // ADR 0045: single choke point for secret redaction. Not every tool
+      // calls redactSecrets (read_file/grep/MCP used to leak keys verbatim
+      // into the model context and the session JSONL).
+      const safeContent = redactSecrets(res.content);
+      let finalized: ToolResult;
+      try {
+        finalized = finalizeResult(
+          safeContent,
+          this.cfg,
+          !!res.isError,
+          c.name,
+        );
+      } catch (e) {
+        // ADR 0047: a failed spill (disk full / EPERM) must not crash the
+        // whole run — degrade to a head/tail excerpt instead.
+        const max = this.cfg.toolResultMaxChars;
+        finalized = {
+          content: `[spill 失败: ${(e as Error).message}]\n${safeContent.slice(0, Math.floor(max * 0.6))}\n…\n${safeContent.slice(-Math.floor(max * 0.3))}`,
+          isError: true,
+        };
+      }
       const content = finalized.content;
       const ok = !res.isError && !finalized.isError;
       const meta = { ...(res.details ?? {}), ...(finalized.details ?? {}) };
@@ -978,6 +1145,20 @@ export class AgentLoop {
     const isParallel = (c: { name: string }) =>
       registry.get(c.name)?.parallel !== false;
 
+    // ADR 0042: one AbortController per tool call. The parent signal aborts
+    // every in-flight call; a per-call timeout aborts only its own tool. The
+    // controller is what we pass to makeToolContext, so bash/run_script/
+    // explore/subagent actually stop instead of continuing in the background.
+    const invoke = (c: { id: string; name: string; arguments: string }) => {
+      const ctl = new AbortController();
+      const onParentAbort = () => ctl.abort();
+      if (signal.aborted) ctl.abort();
+      else signal.addEventListener("abort", onParentAbort, { once: true });
+      return runOne(c, ctl.signal, () => ctl.abort()).finally(() =>
+        signal.removeEventListener("abort", onParentAbort),
+      );
+    };
+
     for (let i = 0; i < calls.length;) {
       // ADR 0031: stop the moment the run is aborted.
       //
@@ -992,7 +1173,7 @@ export class AgentLoop {
       }
       const head = calls[i]!;
       if (!isParallel(head)) {
-        out.push(await runOne(head));
+        out.push(await invoke(head));
         i++;
         continue;
       }
@@ -1033,15 +1214,16 @@ export class AgentLoop {
       };
 
       const pathChains = new Map<string, Promise<unknown>>();
-      for (let k = 0; k < run.length; k += this.cfg.maxParallelToolCalls) {
+      const chunkSize = Math.max(1, this.cfg.maxParallelToolCalls);
+      for (let k = 0; k < run.length; k += chunkSize) {
         if (signal.aborted) break;
-        const chunk = run.slice(k, k + this.cfg.maxParallelToolCalls);
+        const chunk = run.slice(k, k + chunkSize);
         const rs = await Promise.all(
           chunk.map(async (c) => {
             const targetPath = getCallTargetPath(c);
-            if (!targetPath) return runOne(c);
+            if (!targetPath) return invoke(c);
             const prev = pathChains.get(targetPath) ?? Promise.resolve();
-            const current = prev.then(() => runOne(c));
+            const current = prev.then(() => invoke(c));
             pathChains.set(targetPath, current.catch(() => {}));
             return current;
           }),
@@ -1075,8 +1257,10 @@ export class AgentLoop {
       hasSuccessfulWrite &&
       this.cfg.postEditCommand &&
       !signal.aborted &&
-      this.modifiedFiles.size > 0
+      this.modifiedFiles.size > 0 &&
+      Date.now() - this.lastDiagnosticAt > 10_000
     ) {
+      this.lastDiagnosticAt = Date.now();
       this.emit({
         type: "verification_start",
         command: this.cfg.postEditCommand,
@@ -1087,6 +1271,10 @@ export class AgentLoop {
         this.cfg.cwd,
         15_000,
         signal,
+        {
+          source: this.cfg.verifySource ?? "project",
+          askApproval: (r) => this.askVerificationApproval(r),
+        },
       );
       this.emit({
         type: "verification_end",

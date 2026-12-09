@@ -1,4 +1,5 @@
+allowBuilds:
+  esbuild: true
+  node-pty: true
 minimumReleaseAgeExclude:
   - openai@7.53.0
-onlyBuiltDependencies:
-  - esbuild

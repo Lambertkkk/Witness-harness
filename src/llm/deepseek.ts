@@ -31,6 +31,8 @@ export type LLMDone = {
     prompt_tokens: number;
     completion_tokens: number;
     prompt_tokens_details?: { cached_tokens?: number };
+    /** DeepSeek's native cache-hit field (non-OpenAI shape). */
+    prompt_cache_hit_tokens?: number;
   };
   /** Server-generated conversation title (ADR 0016, `title.enabled`). */
   title?: string;
@@ -61,7 +63,15 @@ export class DeepSeekAdapter {
 
   constructor(public readonly cfg: Config) {
     requireApiKey(cfg);
-    this.client = new OpenAI({ apiKey: cfg.apiKey, baseURL: cfg.baseURL });
+    // ADR 0045: the SDK retries 429/5xx internally by default. Combined with
+    // our own 3-attempt loop that meant up to 12 requests and two competing
+    // backoffs. Keep retry policy in ONE place.
+    this.client = new OpenAI({
+      apiKey: cfg.apiKey,
+      baseURL: cfg.baseURL,
+      maxRetries: 0,
+      timeout: cfg.streamIdleTimeoutMs,
+    });
   }
 
   private toWireTools(
@@ -92,6 +102,7 @@ export class DeepSeekAdapter {
 
   private toWireMessages(
     messages: Message[],
+    includeReasoning = true,
   ): OpenAI.Chat.ChatCompletionMessageParam[] {
     return messages.map((m) => {
       switch (m.role) {
@@ -137,7 +148,11 @@ export class DeepSeekAdapter {
             role: "assistant",
             content: m.content ?? null,
           };
-          if (m.reasoning_content !== undefined)
+          // ADR 0045: only echo reasoning when the current request also has
+          // thinking enabled. Sending reasoning_content alongside
+          // thinking:disabled (or to a strict OpenAI-compatible gateway)
+          // causes 400 on many providers.
+          if (includeReasoning && m.reasoning_content !== undefined)
             base["reasoning_content"] = m.reasoning_content;
           if (m.tool_calls?.length) {
             base["tool_calls"] = m.tool_calls.map((c) => ({
@@ -214,11 +229,16 @@ export class DeepSeekAdapter {
       reasoningEffort?: "low" | "high" | "max" | "none";
     },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
+    const activeThinking = overrides?.thinking ?? this.cfg.thinking;
     const body: Record<string, unknown> = {
       model: this.cfg.model,
-      messages: this.toWireMessages(messages),
+      messages: this.toWireMessages(messages, activeThinking),
       tools: this.toWireTools(tools),
       stream: true,
+      // ADR 0045: OpenAI-compatible endpoints only include usage on the final
+      // stream chunk when asked. Without this, /status and compaction never
+      // see real prompt_tokens on custom providers.
+      stream_options: { include_usage: true },
     };
 
     // ADR 0016: in "builtin" mode declare DeepSeek's SERVER-SIDE web tools.
@@ -233,7 +253,6 @@ export class DeepSeekAdapter {
     // So in non-thinking mode we must NOT declare the server tools; witness
     // still has its client-side tools, and webMode stays "tools" for those
     // users. Handled here so a misconfiguration degrades instead of 400-ing.
-    const activeThinking = overrides?.thinking ?? this.cfg.thinking;
     const canUseBuiltin =
       this.cfg.webMode === "builtin" &&
       this.cfg.supportsWebTools &&
@@ -316,6 +335,15 @@ export class DeepSeekAdapter {
         ) {
           delete body["thinking"];
           stream = await Promise.race([createReq(), fetchIdle]);
+        } else if (
+          err?.status === 400 &&
+          body["stream_options"] &&
+          /stream_options|include_usage|unknown.*field|extra fields/i.test(
+            err?.message ?? "",
+          )
+        ) {
+          delete body["stream_options"];
+          stream = await Promise.race([createReq(), fetchIdle]);
         } else {
           throw err;
         }
@@ -363,15 +391,21 @@ export class DeepSeekAdapter {
           | undefined;
         if (tcs) {
           for (const tc of tcs) {
-            const cur = callAcc.get(tc.index) ?? {
+            // ADR 0045: some gateways omit `index`; without a fallback every
+            // parallel call merged into one. Use insertion order as identity.
+            const idx = typeof tc.index === "number" ? tc.index : callAcc.size;
+            const cur = callAcc.get(idx) ?? {
               id: "",
               name: "",
               arguments: "",
             };
             if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.name += tc.function.name;
+            // Some proxies repeat the full name on every delta; only append
+            // when it is a genuine fragment (current name is still empty).
+            if (tc.function?.name)
+              cur.name = cur.name ? cur.name : tc.function.name;
             if (tc.function?.arguments) cur.arguments += tc.function.arguments;
-            callAcc.set(tc.index, cur);
+            callAcc.set(idx, cur);
           }
         }
         // ADR 0016: server-side web tool steps. Shape (verified live):

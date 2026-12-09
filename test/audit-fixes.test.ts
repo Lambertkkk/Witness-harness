@@ -61,9 +61,15 @@ describe("Security, guards, compaction, and user-config fixes", () => {
     expect(classifyCommand("git status", "read-only")).toBe("allow");
     expect(classifyCommand("rm -rf dist", "read-only")).toBe("deny");
     expect(classifyCommand("echo hi > out.txt", "read-only")).toBe("deny");
+    // ADR 0041: cmd.exe treats `&` and LF as separators.
+    expect(classifyCommand("ls & rd /s /q dist", "read-only")).toBe("deny");
+    expect(classifyCommand("echo hi\nrd /s /q dist", "read-only")).toBe("deny");
 
     expect(classifyCommand("echo hi > out.txt", "workspace-write")).toBe("ask");
     expect(classifyCommand("git status 2>&1; echo done", "workspace-write")).toBe("allow");
+    // ADR 0041: single `&` and newlines are separators; unknown programs ask.
+    expect(classifyCommand("ls & node evil.js", "workspace-write")).toBe("ask");
+    expect(classifyCommand("echo hi\nrd /s /q dist", "workspace-write")).toBe("ask");
     expect(classifyCommand("echo $(whoami)", "workspace-write")).toBe("ask");
     expect(classifyCommand("powershell -c dir", "workspace-write")).toBe("ask");
   });

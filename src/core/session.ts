@@ -55,6 +55,8 @@ export class Session {
   readonly file: string;
   private events: Event[] = [];
   private nextSeqValue = 1;
+  /** ADR 0045: deriveMessages() memo — invalidated on every append/mask. */
+  private deriveCache: Message[] | undefined;
 
   private constructor(id: SessionId, file: string, events: Event[]) {
     this.id = id;
@@ -274,6 +276,7 @@ export class Session {
   append(event: Omit<Event, "seq">): Event {
     const full = { ...event, seq: asSeq(this.nextSeqValue++) } as Event;
     this.events.push(full);
+    this.deriveCache = undefined;
     appendFileSync(this.file, JSON.stringify(full) + "\n", "utf8");
     return full;
   }
@@ -305,6 +308,7 @@ export class Session {
    * the full reasoning chain or the API returns 400.
    */
   deriveMessages(): Message[] {
+    if (this.deriveCache) return this.deriveCache;
     const masks = this.events
       .filter(
         (e): e is Extract<Event, { type: "surface/replace" }> =>
@@ -404,28 +408,70 @@ export class Session {
           break;
       }
     }
+    this.deriveCache = out;
     return out;
   }
 
-  /** Tool calls that have no result yet (crash recovery). */
+  /**
+   * Tool calls that have no result yet (crash recovery). ADR 0044: only
+   * consider calls that are still VISIBLE in the projection — a call hidden
+   * by /undo or compaction must never get a fresh tool_result appended, or
+   deriveMessages() would emit an orphan role:"tool" and every later request
+   would 400.
+   */
   pendingToolCalls(): { callId: CallId; name: string; args: string }[] {
+    const masks = this.events.filter(
+      (e): e is Extract<Event, { type: "surface/replace" }> =>
+        e.type === "surface/replace",
+    );
+    const rollbacks = this.events.filter(
+      (e): e is Extract<Event, { type: "thread/rollback" }> =>
+        e.type === "thread/rollback",
+    );
+    const cutoff = rollbacks.length
+      ? (rollbacks[rollbacks.length - 1]!.atSeq as number)
+      : Number.POSITIVE_INFINITY;
+    const visible = (seq: number): boolean =>
+      seq <= cutoff &&
+      !masks.some((m) => seq >= (m.startSeq as number) && seq <= (m.endSeq as number));
+
     const started = new Map<
       string,
-      { callId: CallId; name: string; args: string }
+      { callId: CallId; name: string; args: string; seq: number }
     >();
     const finished = new Set<string>();
     for (const e of this.events) {
+      if (!visible(e.seq as number)) continue;
       if (e.type === "item/toolCall")
         started.set(e.callId as string, {
           callId: e.callId,
           name: e.name,
           args: e.args,
+          seq: e.seq as number,
         });
       if (e.type === "item/toolResult") finished.add(e.callId as string);
     }
     return [...started.entries()]
       .filter(([k]) => !finished.has(k))
-      .map(([, v]) => v);
+      .map(([, v]) => ({ callId: v.callId, name: v.name, args: v.args }));
+  }
+
+  /** Is the assistant message that issued this call hidden from projection? */
+  isCallHidden(callId: CallId): boolean {
+    const mask = this.events.find(
+      (e): e is Extract<Event, { type: "surface/replace" }> =>
+        e.type === "surface/replace" &&
+        (e.startSeq as number) <= (e.endSeq as number) &&
+        // An assistant carrying this call must exist inside the masked range.
+        this.events.some(
+          (a) =>
+            (a.seq as number) >= (e.startSeq as number) &&
+            (a.seq as number) <= (e.endSeq as number) &&
+            a.type === "item/assistant" &&
+            a.tool_calls?.some((c) => (c.id as string) === (callId as string)),
+        ),
+    );
+    return !!mask;
   }
 
   /** Rough char-based token estimate used for compression triggering. */

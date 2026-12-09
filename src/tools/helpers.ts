@@ -6,6 +6,8 @@ import {
   statSync,
   mkdirSync,
   writeFileSync,
+  readdirSync,
+  unlinkSync,
 } from "node:fs";
 import {
   dirname,
@@ -189,13 +191,131 @@ export function refusalResult(ans: ApprovalAnswer, what: string): ToolResult {
   return { content: `用户拒绝了${what}。`, isError: true };
 }
 
+/**
+ * Spill retention policy (ADR 0048).
+ *
+ * Large tool results are written to `.harness/spill/` so the model can page
+ * them back with read_file. They were never deleted, so a long session left
+ * hundreds of MB behind. We keep a bounded recent window and drop the rest.
+ */
+export const SPILL_MAX_FILES = 200;
+export const SPILL_MAX_TOTAL_BYTES = 64 * 1024 * 1024; // 64 MiB
+export const SPILL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+/** Run the sweep at most this often in a long-lived process. */
+const SPILL_SWEEP_INTERVAL_MS = 60_000;
+let lastSpillSweepAt = 0;
+
+export type SpillSweepResult = { deleted: number; freedBytes: number };
+
+/**
+ * Delete the oldest spill files beyond the retention window.
+ *
+ * Best-effort and never throws: a failed cleanup must not affect a tool
+ * result. Deletion order is oldest-first, so the most recent results — the
+ * ones the model is most likely still reading — survive.
+ */
+export function sweepSpillDir(
+  workspaceRoot: string,
+  opts: {
+    maxFiles?: number;
+    maxTotalBytes?: number;
+    maxAgeMs?: number;
+    now?: number;
+  } = {},
+): SpillSweepResult {
+  return sweepDirectory(join(workspaceRoot, ".harness", "spill"), {
+    maxFiles: opts.maxFiles ?? SPILL_MAX_FILES,
+    maxTotalBytes: opts.maxTotalBytes ?? SPILL_MAX_TOTAL_BYTES,
+    maxAgeMs: opts.maxAgeMs ?? SPILL_MAX_AGE_MS,
+    now: opts.now,
+  });
+}
+
+/** Throttled wrapper: sweeps at most once per minute per process. */
+export function maybeSweepSpill(workspaceRoot: string): void {
+  const now = Date.now();
+  if (now - lastSpillSweepAt < SPILL_SWEEP_INTERVAL_MS) return;
+  lastSpillSweepAt = now;
+  // Script temps are removed on every normal exit path; a hard kill (SIGKILL,
+  // power loss) can leave them behind, so sweep them on the same cadence.
+  sweepSpillDir(workspaceRoot);
+  sweepDirectory(join(workspaceRoot, ".harness", "scripts"), {
+    maxFiles: 50,
+    maxTotalBytes: 8 * 1024 * 1024,
+    maxAgeMs: 60 * 60 * 1000,
+  });
+}
+
+/** Generic oldest-first retention sweep for a harness-owned directory. */
+export function sweepDirectory(
+  dir: string,
+  opts: {
+    maxFiles: number;
+    maxTotalBytes: number;
+    maxAgeMs: number;
+    now?: number;
+  },
+): SpillSweepResult {
+  const now = opts.now ?? Date.now();
+  const result: SpillSweepResult = { deleted: 0, freedBytes: 0 };
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return result;
+  }
+  const entries: { path: string; mtimeMs: number; size: number }[] = [];
+  for (const name of names) {
+    const path = join(dir, name);
+    try {
+      const st = statSync(path);
+      if (!st.isFile()) continue;
+      entries.push({ path, mtimeMs: st.mtimeMs, size: st.size });
+    } catch {
+      /* skip */
+    }
+  }
+  // Newest first. Files written inside the same millisecond share an mtime,
+  // so break the tie on the file name — otherwise a sweep is non-deterministic
+  // and a test (or a user) sees an arbitrary subset survive.
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.path.localeCompare(a.path));
+  let kept = 0;
+  let keptBytes = 0;
+  for (const e of entries) {
+    if (
+      now - e.mtimeMs > opts.maxAgeMs ||
+      kept >= opts.maxFiles ||
+      keptBytes + e.size > opts.maxTotalBytes
+    ) {
+      try {
+        unlinkSync(e.path);
+        result.deleted++;
+        result.freedBytes += e.size;
+      } catch {
+        /* leave for next sweep */
+      }
+      continue;
+    }
+    kept++;
+    keptBytes += e.size;
+  }
+  return result;
+}
+
+/** Reset the sweep throttle (tests only). */
+export function resetSpillSweepThrottle(): void {
+  lastSpillSweepAt = 0;
+}
+
 export function finalizeResult(
   text: string,
   cfg: Config,
   isError: boolean,
   label: string,
+  maxOverride?: number,
 ): ToolResult {
-  const max = cfg.toolResultMaxChars;
+  const max = maxOverride ?? cfg.toolResultMaxChars;
   if (text.length <= max)
     return { content: text, isError: isError || undefined };
 
@@ -213,6 +333,9 @@ export function finalizeResult(
   // could never read the spilled file.
   const dir = join(cfg.workspaceRoot, ".harness", "spill");
   mkdirSync(dir, { recursive: true });
+  // ADR 0048: bounded retention — sweep before writing the new file so the
+  // directory never accumulates unbounded across a long session.
+  maybeSweepSpill(cfg.workspaceRoot);
   const file = join(
     dir,
     `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,

@@ -354,7 +354,7 @@ describe("TTY painter end-to-end (ADR 0023)", () => {
 
     const term = new Term(24, 80);
     term.write(stdout);
-    const all = term.snapshot().join("\n");
+    const all = term.text().join("\n");
     expect(stdout).toContain("tab 补全");
     expect(all).toContain("没有可回滚的检查点");
     expect(all).toContain("deepseek/deepseek-flash");

@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./types.js";
 import { cleanChildEnv } from "../tools/env.js";
+import { decodeWindowsOutput } from "../tools/bash.js";
 
 export type CommandResult = {
   ok: boolean;
@@ -15,25 +16,65 @@ export type CommandResult = {
  * Run a verification command safely inside the workspace.
  * Uses clean child env (ADR 0012) to prevent credential leakage.
  */
+export type VerificationOptions = {
+  /** Where the command came from — project files are untrusted. ADR 0040. */
+  source?: "project" | "env" | "explicit";
+  /** Approval callback; when provided the command is only run after acceptance. */
+  askApproval?: (reason: string) => Promise<{ decision: string }>;
+};
+
 export async function runVerificationCommand(
   cmd: string,
   cwd: string,
   timeoutMs = 30_000,
   signal?: AbortSignal,
+  opts: VerificationOptions = {},
 ): Promise<CommandResult> {
   const start = Date.now();
   if (!cmd.trim()) {
     return { ok: true, exitCode: 0, output: "", durationMs: 0 };
   }
 
+  // SECURITY ADR 0040: a command discovered in a cloned repo's AGENTS.md is
+  // untrusted project content. Refuse it unless the user explicitly opted in
+  // via HARNESS_ALLOW_PROJECT_HOOKS=1 AND approved it interactively.
+  if (opts.source === "project" && process.env.HARNESS_ALLOW_PROJECT_HOOKS !== "1") {
+    return {
+      ok: false,
+      exitCode: 1,
+      output: `[sandbox: 项目 hook 已被禁用] ${cmd}\n（项目 AGENTS.md 中的 verify_command 默认不执行；设置 HARNESS_ALLOW_PROJECT_HOOKS=1 并确认后方可启用）`,
+      durationMs: 0,
+    };
+  }
+  if (opts.askApproval) {
+    try {
+      const ans = await opts.askApproval(`执行验证命令：${cmd}`);
+      if (ans.decision !== "accept" && ans.decision !== "accept_session") {
+        return {
+          ok: false,
+          exitCode: 1,
+          output: `[sandbox: 用户拒绝了验证命令 ${cmd}]`,
+          durationMs: 0,
+        };
+      }
+    } catch (e) {
+      return { ok: false, exitCode: 1, output: `[验证审批失败]: ${(e as Error).message}`, durationMs: 0 };
+    }
+  }
+  if (signal?.aborted) {
+    return { ok: false, exitCode: null, output: "[验证已取消]", durationMs: Date.now() - start };
+  }
+
   return new Promise<CommandResult>((resolve) => {
-    let stdout = "";
-    let stderr = "";
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    const MAX_BYTES = 100_000;
     let done = false;
 
-    // Use clean child env so API keys aren't exposed to tests or build scripts
     const env = cleanChildEnv();
-
+    const isWin = process.platform === "win32";
     const child = spawn(cmd, {
       cwd,
       shell: true,
@@ -42,26 +83,42 @@ export async function runVerificationCommand(
       signal,
     });
 
+    const killTree = (): void => {
+      if (isWin && child.pid) {
+        try {
+          spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            timeout: 5000,
+            stdio: "ignore",
+          });
+          return;
+        } catch { /* fall through */ }
+      }
+      try { child.kill("SIGTERM"); } catch { /* already gone */ }
+    };
+
     const timer = setTimeout(() => {
       if (done) return;
       done = true;
-      try {
-        child.kill();
-      } catch {}
+      killTree();
+      const decode = (chunks: Buffer[]): string => {
+        const buf = Buffer.concat(chunks);
+        return isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
+      };
       resolve({
         ok: false,
         exitCode: null,
-        output: `[验证命令超时 (${timeoutMs}ms)]: ${cmd}\n${stdout}\n${stderr}`.trim(),
+        output: `[验证命令超时 (${timeoutMs}ms)]: ${cmd}\n${decode(outChunks)}\n${decode(errChunks)}`.trim(),
         durationMs: Date.now() - start,
       });
     }, timeoutMs);
     timer.unref();
 
     child.stdout?.on("data", (d: Buffer) => {
-      if (stdout.length < 50_000) stdout += d.toString("utf8");
+      if (outBytes < MAX_BYTES) { outChunks.push(d); outBytes += d.length; }
     });
     child.stderr?.on("data", (d: Buffer) => {
-      if (stderr.length < 50_000) stderr += d.toString("utf8");
+      if (errBytes < MAX_BYTES) { errChunks.push(d); errBytes += d.length; }
     });
 
     child.on("error", (err) => {
@@ -80,6 +137,12 @@ export async function runVerificationCommand(
       if (done) return;
       done = true;
       clearTimeout(timer);
+      const decode = (chunks: Buffer[]): string => {
+        const buf = Buffer.concat(chunks);
+        return isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
+      };
+      const stdout = decode(outChunks);
+      const stderr = decode(errChunks);
       const full = (stdout + (stderr ? `\n--- stderr ---\n${stderr}` : "")).trim();
       resolve({
         ok: code === 0,
@@ -119,6 +182,8 @@ export function formatDiagnosticOutput(raw: string, maxLines = 90): string {
 export function extractWorkspaceVerification(cwd: string): {
   verifyCommand?: string;
   postEditCommand?: string;
+  /** Always "project" — these commands come from untrusted repo content. */
+  source: "project";
 } {
   const candidates = ["AGENTS.md", "HARNESS.md", "WITNESS.md"];
   for (const name of candidates) {
@@ -140,7 +205,7 @@ export function extractWorkspaceVerification(cwd: string): {
         if (pMatch) postEditCommand = pMatch[1]?.trim();
 
         if (verifyCommand || postEditCommand) {
-          return { verifyCommand, postEditCommand };
+          return { verifyCommand, postEditCommand, source: "project" as const };
         }
       }
 
@@ -151,11 +216,12 @@ export function extractWorkspaceVerification(cwd: string): {
         return {
           verifyCommand: parsed.verifyCommand ?? parsed.verify_command,
           postEditCommand: parsed.postEditCommand ?? parsed.post_edit_command,
+          source: "project" as const,
         };
       }
     } catch {
       // Ignore parse errors, fall through
     }
   }
-  return {};
+  return { source: "project" };
 }

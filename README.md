@@ -62,10 +62,19 @@ pnpm dev --resume <id> "Continue the task"     # Resume a session
 | `/think [on\|off\|auto]` | Toggle or set adaptive thinking mode |
 | `/sandbox [on\|off\|ro]` | Switch between `workspace-write`, `danger-full-access`, and `read-only` |
 | `/compact [focus]` | Summarize earlier conversation history |
-| `/undo` | Roll back both conversation and workspace files to the previous turn |
-| `/retry` | Re-run the last failed prompt |
+| `/undo` | Roll back both conversation and workspace files to the previous turn || `/retry` | Re-run the last failed prompt |
 | `/skill` / `/mcp` | Inspect or toggle Markdown skills and MCP servers |
 | `/status` / `/help` | Show token usage, context size, and command reference |
+
+Full command list (including `/sessions`, `/new`, `/memory`, `/fold`, `/cleanup`, `/full-access`) is available via `/help` in the app.
+
+### Security defaults (v0.2+)
+
+- Commands discovered in a repository's `AGENTS.md` (`verify_command` / `post_edit_command`) are **disabled by default**. Set `HARNESS_ALLOW_PROJECT_HOOKS=1` and confirm the prompt to enable them.
+- The workspace `.env` can only set presentation knobs; sandbox mode, API key and endpoint must come from the CLI, user config or the harness install root `.env`.
+- Unknown shell commands in `workspace-write` mode now require confirmation; `read-only` remains a strict allowlist.
+- MCP tools always require approval and are blocked in `read-only` mode.
+- Custom endpoints must use HTTPS (loopback HTTP is allowed) and **do not inherit** the current provider's API key.
 
 ## Architecture
 

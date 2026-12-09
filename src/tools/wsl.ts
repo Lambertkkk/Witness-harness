@@ -11,6 +11,7 @@
  * any command would be worse than running it unconfined.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { cleanChildEnv } from "./env.js";
 
 export type SandboxMode = "host" | "wsl2";
 
@@ -118,6 +119,9 @@ export function runInWsl(
     const child = spawn(file, args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
+      // ADR 0040: without this the WSL child inherits every API key from
+      // process.env — the exact leak cleanChildEnv was written to prevent.
+      env: cleanChildEnv({}),
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -146,7 +150,7 @@ export function runInWsl(
             "-f",
             command.slice(0, 120),
           ],
-          { windowsHide: true, stdio: "ignore", timeout: 5000 },
+          { windowsHide: true, stdio: "ignore", timeout: 5000, env: cleanChildEnv({}) },
         );
       } catch {
         /* best effort */

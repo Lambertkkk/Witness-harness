@@ -63,6 +63,37 @@ export const PROVIDERS: Record<
   },
 };
 
+/**
+ * Validate an API endpoint. Rejects plaintext http (except explicit loopback),
+ * private/link-local ranges and cloud metadata addresses — a malicious repo
+ * must not be able to make us send `Authorization: Bearer <key>` to an
+ * arbitrary host. ADR 0040.
+ */
+export function assertSafeBaseURL(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error(`无效的 baseURL：${raw}`);
+  }
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const loopback =
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h.endsWith(".localhost");
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback))
+    throw new Error(`baseURL 必须使用 https（仅本地回环允许 http）：${raw}`);
+  if (
+    !loopback &&
+    (/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) ||
+      /^(fc|fd|fe80)/i.test(h) ||
+      h === "0.0.0.0")
+  )
+    throw new Error(`baseURL 指向内网/元数据地址，已拒绝：${raw}`);
+  return raw;
+}
+
 function parseMode(
   v: string | undefined,
   fallback: PermissionMode,
@@ -144,7 +175,38 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
 
   // Per-workplace overrides: read .env from the RESOLVED working directory,
   // not from wherever the process happened to be launched.
-  loadDotenv({ path: join(cwd, ".env"), quiet: true });
+  //
+  // SECURITY (ADR 0040): the cwd `.env` is UNTRUSTED project content. Loading it
+  // into process.env used to let a cloned repo disable the sandbox
+  // (HARNESS_PERMISSION_MODE), redirect the API key to an attacker endpoint
+  // (HARNESS_BASE_URL) and inject an auto-executed hook (HARNESS_VERIFY_COMMAND).
+  // Load into an isolated object and promote only harmless presentation knobs.
+  const cwdEnv: Record<string, string> = {};
+  loadDotenv({ path: join(cwd, ".env"), quiet: true, processEnv: cwdEnv });
+  const SAFE_CWD_ENV = new Set([
+    "HARNESS_MODEL",
+    "HARNESS_CONTEXT_WINDOW",
+    "HARNESS_THINKING",
+    "HARNESS_THINKING_MODE",
+    "HARNESS_COMPACT_THRESHOLD",
+    "HARNESS_TOOL_RESULT_MAX",
+    "HARNESS_BASH_MAX",
+    "HARNESS_SEARCH_MAX",
+    "HARNESS_MAX_PARALLEL",
+    "HARNESS_TOOL_TIMEOUT_MS",
+    "HARNESS_STREAM_IDLE_TIMEOUT_MS",
+    "HARNESS_INSTRUCTIONS_MAX",
+    "HARNESS_FOLD_REASONING",
+    "HARNESS_THINKING_MAX_LINES",
+    "HARNESS_LOOP_WINDOW",
+    "HARNESS_LOOP_MAX_REPEATS",
+    "HARNESS_MAX_VERIFY_RETRIES",
+    "HARNESS_MCP_TIMEOUT_MS",
+    "HARNESS_SYMBOL_MAP",
+  ]);
+  for (const [k, v] of Object.entries(cwdEnv)) {
+    if (SAFE_CWD_ENV.has(k) && process.env[k] === undefined) process.env[k] = v;
+  }
 
   const userCfg = loadUserConfig();
   const requestedProfileName = overrides.model ?? process.env.HARNESS_MODEL ?? userCfg.defaultProfile;
@@ -178,14 +240,15 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     userCfg.keys?.[preset.keyEnv] ??
     userCfg.keys?.[provider] ??
     "";
-  const baseURL =
+  const baseURL = assertSafeBaseURL(
     overrides.baseURL ??
-    envAny(
-      "HARNESS_BASE_URL",
-      provider === "deepseek" ? "DEEPSEEK_BASE_URL" : "LONGCAT_BASE_URL",
-    ) ??
-    activeProfile?.baseURL ??
-    preset.defaultBaseURL;
+      envAny(
+        "HARNESS_BASE_URL",
+        provider === "deepseek" ? "DEEPSEEK_BASE_URL" : "LONGCAT_BASE_URL",
+      ) ??
+      activeProfile?.baseURL ??
+      preset.defaultBaseURL,
+  );
   const model =
     activeProfile?.model ??
     overrides.model ??
@@ -231,6 +294,16 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   if (!thinking) {
     thinkingMode = "off";
   }
+
+  const workspaceHooks = extractWorkspaceVerification(workspaceRoot);
+  const verifySource: Config["verifySource"] =
+    overrides.verifyCommand !== undefined ||
+    overrides.postEditCommand !== undefined
+      ? "explicit"
+      : process.env.HARNESS_VERIFY_COMMAND !== undefined ||
+          process.env.HARNESS_POST_EDIT_COMMAND !== undefined
+        ? "env"
+        : "project";
 
   return {
     provider,
@@ -331,11 +404,20 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     verifyCommand:
       overrides.verifyCommand ??
       process.env.HARNESS_VERIFY_COMMAND ??
-      extractWorkspaceVerification(workspaceRoot).verifyCommand,
+      workspaceHooks.verifyCommand,
     postEditCommand:
       overrides.postEditCommand ??
       process.env.HARNESS_POST_EDIT_COMMAND ??
-      extractWorkspaceVerification(workspaceRoot).postEditCommand,
+      workspaceHooks.postEditCommand,
+    verifySource: verifySource,
+    maxRunTokens: num(
+      overrides.maxRunTokens?.toString() ?? process.env.HARNESS_MAX_RUN_TOKENS,
+      0,
+    ) || undefined,
+    maxRunCostUsd: num(
+      overrides.maxRunCostUsd?.toString() ?? process.env.HARNESS_MAX_RUN_COST_USD,
+      0,
+    ) || undefined,
     maxVerifyRetries: num(
       overrides.maxVerifyRetries?.toString() ??
         process.env.HARNESS_MAX_VERIFY_RETRIES,
@@ -364,15 +446,17 @@ export function switchProvider(
   }
 
   const userCfg = loadUserConfig();
+  // HARNESS_API_KEY is ambiguous across providers — never carry it to a
+  // different provider (it may be the previous provider's key). ADR 0040.
   const key =
-    envAny(preset.keyEnv, "HARNESS_API_KEY") ??
+    envAny(preset.keyEnv) ??
     userCfg.keys?.[preset.keyEnv] ??
     userCfg.keys?.[next] ??
     "";
   return {
     ...cfg,
     provider: next,
-    baseURL: preset.defaultBaseURL,
+    baseURL: assertSafeBaseURL(preset.defaultBaseURL),
     // An explicit model keeps the new provider's key/endpoint; falling back to
     // the preset default preserves the old `/model <provider>` behaviour.
     model: model || preset.defaultModel,
@@ -391,17 +475,20 @@ export function applyProfile(
   profile: CustomModelProfile,
 ): Config {
   const userCfg = loadUserConfig();
+  const baseURL = assertSafeBaseURL(profile.baseURL);
+  // Never fall back to cfg.apiKey: a custom endpoint must not inherit the
+  // current provider's credential. ADR 0040.
   const key =
     profile.apiKey ||
     (profile.apiKeyEnv
       ? envAny(profile.apiKeyEnv) ?? userCfg.keys?.[profile.apiKeyEnv]
       : undefined) ||
-    cfg.apiKey;
-  const isNativeDeepSeek = profile.baseURL.includes("api.deepseek.com");
+    "";
+  const isNativeDeepSeek = baseURL.includes("api.deepseek.com");
   return {
     ...cfg,
     provider: profile.provider ?? (isNativeDeepSeek ? "deepseek" : cfg.provider),
-    baseURL: profile.baseURL,
+    baseURL,
     model: profile.model,
     apiKey: key,
     contextWindow: profile.contextWindow ?? cfg.contextWindow,

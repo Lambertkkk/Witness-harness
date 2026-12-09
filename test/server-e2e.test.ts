@@ -1,0 +1,252 @@
+/**
+ * Server-level E2E: drive AcpAdapter (the same code `witness --server` uses)
+ * against a mock DeepSeek SSE server. Proves the desktop protocol path:
+ * initialize -> session/new -> prompt -> streamed updates -> approval request
+ * -> client decision -> tool execution -> diff list.
+ */
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach,
+} from "vitest";
+import { createServer, type Server } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../src/core/config.js";
+import type { Config } from "../src/core/types.js";
+import {
+  AcpAdapter,
+} from "../src/server/acp-adapter.js";
+import { JsonLineWriter, type RpcMessage } from "../src/server/protocol.js";
+
+let port = 0;
+let server: Server;
+let scenario: "bash_with_approval" | "simple" = "simple";
+let dir = "";
+
+function chunk(delta: Record<string, unknown>, finish: string | null = null): string {
+  return `data: ${JSON.stringify({
+    id: "mock",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "deepseek-flash",
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  })}\n\n`;
+}
+function toolChunk(id: string, name: string, args: string): string {
+  return chunk({
+    tool_calls: [
+      { index: 0, id, type: "function", function: { name, arguments: args } },
+    ],
+  });
+}
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    if (!(req.url ?? "").endsWith("/chat/completions")) {
+      res.writeHead(404).end();
+      return;
+    }
+    const parts: Buffer[] = [];
+    req.on("data", (c) => parts.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(parts).toString("utf8")) as {
+        messages?: { role: string }[];
+      };
+      const last = body.messages?.[body.messages.length - 1];
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+      });
+      if (scenario === "simple") {
+        res.write(chunk({ content: "完成。" }));
+        res.write(chunk({}, "stop"));
+      } else if (last?.role === "tool") {
+        res.write(chunk({ content: "命令已执行。" }));
+        res.write(chunk({}, "stop"));
+      } else {
+        res.write(
+          toolChunk(
+            "call_bash",
+            "bash",
+            JSON.stringify({ command: `node -e "require('fs').writeFileSync('server-e2e.txt','witness-server-e2e')"` }),
+          ),
+        );
+        res.write(chunk({}, "tool_calls"));
+      }
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  port = typeof addr === "object" && addr ? addr.port : 0;
+});
+afterAll(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+});
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "witness-server-e2e-"));
+  writeFileSync(join(dir, "seed.txt"), "seed\n");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function cfg(): Config {
+  return loadConfig({
+    provider: "deepseek",
+    apiKey: "sk-mock",
+    baseURL: `http://127.0.0.1:${port}`,
+    cwd: dir,
+    workspaceRoot: dir,
+    sessionsDir: join(dir, ".harness", "sessions"),
+    instructionFiles: [],
+    thinking: false,
+    webMode: "off",
+  });
+}
+
+function makeAdapter(overrides: Partial<Config>) {
+  const outbound: RpcMessage[] = [];
+  const writer = new JsonLineWriter((line) => outbound.push(JSON.parse(line)));
+  const adapter = new AcpAdapter(writer, overrides);
+  return { adapter, outbound, writer };
+}
+
+async function waitFor(pred: () => boolean, timeoutMs = 6000): Promise<void> {
+  const start = Date.now();
+  while (!pred()) {
+    if (Date.now() - start > timeoutMs) throw new Error("timeout waiting for condition");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe("AcpAdapter E2E over mock LLM", () => {
+  it("streams a simple turn as session/update notifications", async () => {
+    scenario = "simple";
+    const { adapter, outbound } = makeAdapter(cfg());
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    await adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: newRes.result.sessionId, text: "你好" },
+    });
+    await waitFor(() =>
+      outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    const text = outbound
+      .filter((m) => "method" in m && m.method === "session/update")
+      .map((m) => JSON.stringify(m))
+      .join("\n");
+    expect(text).toContain("text_delta");
+    expect(text).toContain("完成。");
+  });
+
+  it("asks approval for a bash tool, then executes it and exposes diff", async () => {
+    scenario = "bash_with_approval";
+    const config = cfg();
+    const { adapter, outbound } = makeAdapter(config);
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    await adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: newRes.result.sessionId, text: "写一个文件" },
+    });
+    await waitFor(() =>
+      outbound.some(
+        (m) => "method" in m && m.method === "session/request_permission",
+      ),
+    );
+    const req = outbound.find(
+      (m) => "method" in m && m.method === "session/request_permission",
+    ) as { id: string | number };
+    await adapter.handle({ id: req.id, result: { decision: "accept" } });
+    await waitFor(() => existsSync(join(dir, "server-e2e.txt")));
+    await waitFor(() =>
+      outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    const diffRes = await new Promise<RpcMessage>((resolve) => {
+      // dispatch is async; call handle and pick the response by id
+      void adapter.handle({ id: 99, method: "witness/diff/list", params: {} });
+      const poll = setInterval(() => {
+        const found = outbound.find((m) => "id" in m && m.id === 99);
+        if (found) {
+          clearInterval(poll);
+          resolve(found);
+        }
+      }, 10);
+    });
+    const files = (diffRes as { result: { files: { path: string }[] } }).result.files;
+    expect(files.some((f) => f.path === "server-e2e.txt")).toBe(true);
+  });
+
+  it("lists persisted sessions and replays history on resume", async () => {
+    scenario = "simple";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "你好" },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+
+    // A fresh adapter (a restarted server) has no live sessions; the
+    // persisted one must still be listed and resumable with replay.
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({ id: 2, method: "session/list", params: {} });
+    const listRes = second.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessions: Array<{ id: string; persisted?: boolean }> } };
+    expect(
+      listRes.result.sessions.some((s) => s.id === sessionId && s.persisted === true),
+    ).toBe(true);
+
+    await second.adapter.handle({
+      id: 3,
+      method: "session/resume",
+      params: { sessionId },
+    });
+    const updates = second.outbound
+      .filter((m) => "method" in m && m.method === "session/update")
+      .map((m) => JSON.stringify(m))
+      .join("\n");
+    expect(updates).toContain("user_message");
+    expect(updates).toContain("你好");
+    expect(updates).toContain("完成。");
+  });
+});

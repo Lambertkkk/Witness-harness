@@ -19,6 +19,8 @@ type LockReq = {
   resolve: () => void;
   /** Set when the waiter was abandoned (aborted) before the lock was granted. */
   cancelled?: boolean;
+  /** Remove the abort listener once this request is settled. */
+  cleanup?: () => void;
 };
 
 /** Normalize for lock identity: strip trailing separators and, on Windows
@@ -66,12 +68,14 @@ function makeLock() {
     // that is still queued would otherwise be granted later and hold a lock
     // nobody is waiting for, stalling every subsequent write to that path.
     queue = queue.filter((r) => !r.cancelled);
+    // ADR 0042: grant in queue order per conflict group. The old code scanned
+    // the whole queue and granted every compatible request, so a steady stream
+    // of directory-scoped reads could starve a queued writer forever.
     for (const req of [...queue]) {
-      if (canGrant(req)) {
-        queue = queue.filter((r) => r !== req);
-        active.push(req);
-        req.resolve();
-      }
+      if (!canGrant(req)) continue;
+      queue = queue.filter((r) => r !== req);
+      active.push(req);
+      req.resolve();
     }
   }
 
@@ -82,8 +86,9 @@ function makeLock() {
       grant();
       // A queued waiter that is aborted (tool timeout / Ctrl+C) must leave the
       // queue, or `grant()` would later wake a request whose caller is gone.
+      let onAbort: (() => void) | undefined;
       if (signal) {
-        const onAbort = () => {
+        onAbort = () => {
           if (active.includes(req)) return; // already granted; caller cleans up
           req.cancelled = true;
           queue = queue.filter((r) => r !== req);
@@ -92,6 +97,12 @@ function makeLock() {
         if (signal.aborted) onAbort();
         else signal.addEventListener("abort", onAbort, { once: true });
       }
+      // ADR 0042: do not keep a listener on the run-level signal for every
+      // file call — hundreds of tools would trip MaxListenersExceededWarning.
+      // Cleanup after the lock is released (or after an aborted wait).
+      req.cleanup = () => {
+        if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      };
     });
   }
 
@@ -110,6 +121,7 @@ function makeLock() {
       return await fn();
     } finally {
       active = active.filter((a) => a !== req);
+      req.cleanup?.();
       grant();
     }
   }

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { z, toJSONSchema } from "../core/zod.js";
 import type {
   Config,
@@ -43,7 +43,7 @@ const READ_ONLY =
 
 /** Patterns that always require a one-shot approval, even in workspace-write. */
 const SENSITIVE =
-  /\b(rm|rmdir|del|erase|mv|move|cp|copy|chmod|chown|sudo|su|runas|npm\s+(install|i|ci|uninstall|publish)|pnpm\s+(add|install|i|remove|publish)|yarn\s+add|pip\s+install|apt|brew|curl|wget|Invoke-WebRequest|iwr|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash)|docker|kill|taskkill|shutdown|reboot|reg|netsh|schtasks|Set-ExecutionPolicy|Format-Volume|diskpart|ssh|scp|rsync)\b/i;
+  /\b(rm|rmdir|del|erase|rd|mv|move|cp|copy|xcopy|robocopy|chmod|chown|takeown|icacls|cacls|sudo|su|runas|mklink|npm\s+(install|i|ci|uninstall|publish|run)|pnpm\s+(add|install|i|remove|publish|run)|yarn\s+(add|install)|pip3?\s+install|apt|brew|curl|wget|certutil|bitsadmin|mshta|Invoke-WebRequest|iwr|Remove-Item|Move-Item|Copy-Item|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash)|docker|kubectl|helm|terraform|aws|kill|taskkill|pkill|shutdown|reboot|reg|net|netsh|sc|vssadmin|bcdedit|schtasks|Set-ExecutionPolicy|Format-Volume|diskpart|ssh|scp|rsync|npx)\b/i;
 
 /**
  * Generic scanner: split on top-level separator characters, IGNORING anything
@@ -53,6 +53,7 @@ const SENSITIVE =
 function splitOnSeparators(
   command: string,
   isSep: (ch: string, next: string) => boolean,
+  isWin = process.platform === "win32",
 ): string[] {
   const parts: string[] = [];
   let cur = "";
@@ -61,8 +62,10 @@ function splitOnSeparators(
   const chars = [...command];
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i]!;
-    // A backslash escapes the NEXT character (both inside and outside quotes),
-    // so `"He said \"hello\"; next"` must not close the string at the inner `"`.
+    // ADR 0041: backslash escapes the next character (keeps POSIX quoting and
+    // the common `\"` idiom working). cmd.exe has no single-quote strings —
+    // honouring `'` there let `echo hi '>' out.txt` bypass the redirect check
+    // while cmd.exe still wrote the file.
     if (escaped) {
       cur += ch;
       escaped = false;
@@ -78,12 +81,18 @@ function splitOnSeparators(
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || (!isWin && ch === "'")) {
       quote = ch;
       cur += ch;
       continue;
     }
-    if (isSep(ch, chars[i + 1] ?? "")) {
+    // ADR 0041: `>&1` / `2>&1` / `>&-` are file-descriptor duplication, not
+    // command separators — a bare `&` there must stay inside the segment.
+    const isFdDup =
+      ch === "&" &&
+      cur.endsWith(">") &&
+      (/\d/.test(chars[i + 1] ?? "") || chars[i + 1] === "-");
+    if (!isFdDup && isSep(ch, chars[i + 1] ?? "")) {
       parts.push(cur);
       cur = "";
       // consume two-char operators (&&, ||)
@@ -96,11 +105,15 @@ function splitOnSeparators(
   return parts;
 }
 
-/** Split on all shell operators (&&, ||, ;, |), quote-aware. */
+/**
+ * Split on ALL shell operators: `&&`, `||`, `;`, `|`, single `&` and newlines.
+ * ADR 0041: cmd.exe treats a single `&` and a literal newline as command
+ * separators; omitting them let `ls & rd /s /q ...` pass the read-only gate.
+ */
 export function splitShellSegments(command: string): string[] {
   return splitOnSeparators(
     command,
-    (ch, next) => ch === ";" || ch === "|" || (ch === "&" && next === "&"),
+    (ch) => ch === ";" || ch === "|" || ch === "&" || ch === "\n" || ch === "\r",
   )
     .map((p) => p.trim())
     .filter(Boolean);
@@ -125,7 +138,10 @@ export function rewriteWindowsSeparators(command: string): string {
  * Detect unquoted file redirection operators (>, >>, &>, 1>, 2> out.txt).
  * Explicitly ignores file descriptor duplication (>&1, 2>&1, 2>&-, >&2).
  */
-export function hasUnquotedRedirect(command: string): boolean {
+export function hasUnquotedRedirect(
+  command: string,
+  isWin = process.platform === "win32",
+): boolean {
   let quote: string | null = null;
   let escaped = false;
   const chars = [...command];
@@ -135,6 +151,8 @@ export function hasUnquotedRedirect(command: string): boolean {
       escaped = false;
       continue;
     }
+    // ADR 0041: cmd.exe does NOT treat `'` as a quote. Only `"` quotes on
+    // Windows; backslash escaping is kept for POSIX-style callers/tests.
     if (ch === "\\") {
       escaped = true;
       continue;
@@ -143,13 +161,15 @@ export function hasUnquotedRedirect(command: string): boolean {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || (!isWin && ch === "'")) {
       quote = ch;
       continue;
     }
-    if (ch === ">") {
+    // ADR 0041: `<` is an input redirection and can overwrite/read files too.
+    if (ch === ">" || ch === "<") {
       // Check if this is file descriptor redirection like `>&1`, `2>&1`, `>&-`
       if (
+        ch === ">" &&
         chars[i + 1] === "&" &&
         (/\d/.test(chars[i + 2] ?? "") || chars[i + 2] === "-")
       ) {
@@ -206,17 +226,16 @@ export function classifyCommand(
   const parts = splitShellSegments(trimmed);
   if (parts.length > 1) {
     if (parts.some((p) => isSensitiveCommand(p))) return "ask";
-    // ADR 0030: a compound must be judged by the same rule as a single command.
-    // The old code additionally required EVERY segment to be READ_ONLY, so
-    // `cd src && node build.js` prompted while the identical `node build.js` —
-    // which falls through to the allow below — ran freely. Since a single
-    // command is allowed unless SENSITIVE, "no sensitive segment" is the
-    // consistent verdict here too; the destructive half is still gated above.
-    return "allow";
+    // ADR 0041: a compound is only as safe as its LEAST safe segment. A single
+    // unknown command is now "ask" too, so a compound of unknowns must ask.
+    return parts.every((p) => READ_ONLY.test(p)) ? "allow" : "ask";
   }
 
-  if (READ_ONLY.test(trimmed)) return "allow";
-  return "allow";
+  // ADR 0041: deny-by-default. Only the explicit read-only allowlist runs
+  // without a prompt; everything else (node scripts, npx, package scripts,
+  // LOLBins, ...) requires confirmation. The old catch-all `return "allow"`
+  // made "workspace-write" equivalent to "no sandbox at all".
+  return READ_ONLY.test(trimmed) ? "allow" : "ask";
 }
 
 /**
@@ -436,6 +455,8 @@ export function buildBashTool(
               signal: ctx.signal,
               env: cleanChildEnv({}),
               stdio: ["ignore", "pipe", "pipe"],
+              // ADR 0045: own process group so timeout can kill the whole tree.
+              detached: true,
             });
 
         let stdout = "";
@@ -456,15 +477,22 @@ export function buildBashTool(
         // slice shown by onUpdate needs decoding while running.
         const outChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
+        // ADR 0045: hard byte cap — `dir /s C:\` used to allocate GBs before
+        // any truncation happened. Keep at most ~4x the visible char budget.
+        const MAX_OUTPUT_BYTES = Math.max(1, cfg.bashMaxChars) * 4;
+        let outBytes = 0;
+        let errBytes = 0;
+        let outputTruncated = false;
         const decode = (buf: Buffer): string =>
           isWin ? decodeWindowsOutput(buf) : buf.toString("utf8");
         /** Bytes accumulated so far, cheaply, for the progress preview only. */
-        let outBytes = 0;
         let lastUpdate = 0;
 
         child.stdout?.on("data", (d: Buffer) => {
-          outChunks.push(d);
-          outBytes += d.length;
+          if (outBytes < MAX_OUTPUT_BYTES) {
+            outChunks.push(d);
+            outBytes += d.length;
+          } else outputTruncated = true;
           // Stream partial output for long-running commands (redacted too).
           // Decode only the tail window (O(1) tail slice, never the whole buffer).
           const now = Date.now();
@@ -475,16 +503,34 @@ export function buildBashTool(
           }
         });
         child.stderr?.on("data", (d: Buffer) => {
-          errChunks.push(d);
+          if (errBytes < MAX_OUTPUT_BYTES) {
+            errChunks.push(d);
+            errBytes += d.length;
+          } else outputTruncated = true;
         });
 
         const timer = setTimeout(() => {
           killed = true;
           if (process.platform === "win32" && child.pid) {
-            // Kill entire process tree on Windows (cmd.exe spawns children)
-            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+            // ADR 0045: synchronous + verified; an async taskkill that fails
+            // silently used to leave orphan processes after every timeout.
+            try {
+              spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+                windowsHide: true,
+                timeout: 5000,
+                stdio: "ignore",
+              });
+            } catch {
+              child.kill();
+            }
           } else {
-            child.kill("SIGTERM");
+            // ADR 0045: kill the whole process group, not just the shell —
+            // `bash -c "sleep 1000 &"` used to orphan the sleeper.
+            try {
+              process.kill(-child.pid!, "SIGKILL");
+            } catch {
+              child.kill("SIGKILL");
+            }
           }
         }, timeout);
 
@@ -507,6 +553,7 @@ export function buildBashTool(
               stdout && `\n--- stdout ---\n${stdout}`,
               stderr && `\n--- stderr ---\n${stderr}`,
               killed && `\n--- error ---\n命令超时（${timeout}ms），已终止`,
+              outputTruncated && `\n--- error ---\n输出超过 ${MAX_OUTPUT_BYTES} 字节，后续内容已丢弃`,
               signal && `\n[killed by signal: ${signal}]`,
               !signal && `\n[exit code: ${code ?? "null"}]`,
             ]
@@ -517,7 +564,7 @@ export function buildBashTool(
           const failed = (code ?? 1) !== 0 || killed || !!signal;
           resolve(
             out.length > cfg.bashMaxChars
-              ? finalizeResult(out, cfg, failed, "bash")
+              ? finalizeResult(out, cfg, failed, "bash", cfg.bashMaxChars)
               : { content: out, isError: failed || undefined },
           );
         });

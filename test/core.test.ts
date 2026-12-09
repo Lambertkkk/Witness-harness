@@ -331,7 +331,11 @@ describe("Command classification (D8)", () => {
     expect(hasUnquotedRedirect("cmd 2>&1")).toBe(false);
     expect(hasUnquotedRedirect("cmd >&2")).toBe(false);
     expect(hasUnquotedRedirect('echo "hello > world"')).toBe(false);
-    expect(hasUnquotedRedirect("echo 'a > b'")).toBe(false);
+    // ADR 0041: cmd.exe has no single-quote strings, so `'a > b'` is a real
+    // redirect on Windows. POSIX still treats the quotes as quoting.
+    expect(hasUnquotedRedirect("echo 'a > b'")).toBe(
+      process.platform === "win32",
+    );
     expect(hasUnquotedRedirect("echo foo \\> bar")).toBe(false);
   });
 });

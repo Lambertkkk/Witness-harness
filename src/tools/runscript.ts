@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync, mkdirSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
@@ -106,31 +106,35 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
     category: "execute",
     async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
       const a = runScriptSchema.parse(args);
+      if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
       const isPy = a.language === "py";
 
-      // PTC inherits the bash approval chain: scan source for danger.
-      const verdict = DANGEROUS.test(a.code)
-        ? "ask"
-        : ctx.permissionMode === "read-only"
-          ? "ask"
-          : "allow";
-      if (verdict === "ask") {
-        // ADR 0030: this used to show the first 120 characters and hide the
-        // rest, so approving a destructive script meant rubber-stamping the part
-        // you could not see. Show the WHOLE script, capped generously, and say
-        // so explicitly when the cap bites.
-        const HEAD = 2000;
-        const shown =
-          a.code.length <= HEAD
-            ? a.code
-            : `${a.code.slice(0, HEAD)}\n… 后面还有 ${a.code.length - HEAD} 字符未显示`;
-        const ans = await ctx.askApproval(
-          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符，含危险操作）：\n${shown}`,
-          { scope: `script:${isPy ? "python" : "node"}` },
-        );
-        const accepted =
-          ans.decision === "accept" || ans.decision === "accept_session";
-        if (!accepted) return refusalResult(ans, "此脚本的运行");
+      // ADR 0041: a regex blacklist cannot reliably vet arbitrary generated
+      // code (`f['rm'+'Sync'](...)`, `importlib`, ...). Every script now goes
+      // through approval; the scan only decorates the prompt and decides
+      // whether read-only mode hard-denies it.
+      const dangerHit = DANGEROUS.test(a.code);
+      const HEAD = 4000;
+      const shown =
+        a.code.length <= HEAD
+          ? a.code
+          : `${a.code.slice(0, HEAD)}\n… 后面还有 ${a.code.length - HEAD} 字符未显示（请确认后再批准）`;
+      // ADR 0041: scope by CONTENT HASH, not by language. Approving one script
+      // must never auto-approve every other script in the session.
+      const { createHash } = await import("node:crypto");
+      const digest = createHash("sha256").update(a.code).digest("hex").slice(0, 12);
+      const ans = await ctx.askApproval(
+        `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}）：\n${shown}`,
+        { scope: `script:${isPy ? "python" : "node"}:${digest}` },
+      );
+      const accepted =
+        ans.decision === "accept" || ans.decision === "accept_session";
+      if (!accepted) return refusalResult(ans, "此脚本的运行");
+      if (ctx.permissionMode === "read-only") {
+        return {
+          content: "[sandbox: read-only 模式禁止运行脚本]",
+          isError: true,
+        };
       }
 
       // Write the script into the workspace temp area so fs is confined.
@@ -177,9 +181,14 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           // dotenv injected into process.env. Deny-list keeps toolchains intact.
           env: cleanChildEnv({ PYTHONIOENCODING: "utf-8" }),
           stdio: ["ignore", "pipe", "pipe"],
+          detached: !isWin,
         });
         const outChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
+        const MAX_OUTPUT_BYTES = Math.max(1, cfg.bashMaxChars) * 4;
+        let outBytes = 0;
+        let errBytes = 0;
+        let outputTruncated = false;
         const decode = (chunks: Buffer[]): string => {
           if (!chunks.length) return "";
           const buf = Buffer.concat(chunks);
@@ -190,8 +199,18 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         let timer: NodeJS.Timeout | undefined;
 
         const wire = (c: typeof child, allowFallback: boolean): void => {
-          c.stdout?.on("data", (d: Buffer) => outChunks.push(d));
-          c.stderr?.on("data", (d: Buffer) => errChunks.push(d));
+          c.stdout?.on("data", (d: Buffer) => {
+            if (outBytes < MAX_OUTPUT_BYTES) {
+              outChunks.push(d);
+              outBytes += d.length;
+            } else outputTruncated = true;
+          });
+          c.stderr?.on("data", (d: Buffer) => {
+            if (errBytes < MAX_OUTPUT_BYTES) {
+              errChunks.push(d);
+              errBytes += d.length;
+            } else outputTruncated = true;
+          });
           c.on("error", (err: NodeJS.ErrnoException) => {
             if (settled) return;
             if (allowFallback && pyFallback && err.code === "ENOENT") {
@@ -204,6 +223,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
                 signal: ctx.signal,
                 env: cleanChildEnv({ PYTHONIOENCODING: "utf-8" }),
                 stdio: ["ignore", "pipe", "pipe"],
+                detached: !isWin,
               });
               wire(child, false);
               return;
@@ -229,6 +249,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
                 stdout && `\n--- stdout ---\n${stdout}`,
                 stderr && `\n--- stderr ---\n${stderr}`,
                 killed && `\n--- error ---\n脚本超时（${timeout}ms），已终止`,
+                outputTruncated && `\n--- error ---\n输出超过 ${MAX_OUTPUT_BYTES} 字节，后续内容已丢弃`,
                 signal && `\n[killed by signal: ${signal}]`,
                 !signal && `\n[exit code: ${code ?? "null"}]`,
               ]
@@ -238,7 +259,7 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
             const failed = (code ?? 1) !== 0 || killed || !!signal;
             resolve(
               out.length > cfg.bashMaxChars
-                ? finalizeResult(out, cfg, failed, "run_script")
+                ? finalizeResult(out, cfg, failed, "run_script", cfg.bashMaxChars)
                 : { content: out, isError: failed || undefined },
             );
           });
@@ -247,8 +268,22 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         timer = setTimeout(() => {
           killed = true;
           if (isWin && child.pid) {
-            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-          } else child.kill("SIGTERM");
+            try {
+              spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+                windowsHide: true,
+                timeout: 5000,
+                stdio: "ignore",
+              });
+            } catch {
+              child.kill();
+            }
+          } else {
+            try {
+              process.kill(-child.pid!, "SIGKILL");
+            } catch {
+              child.kill("SIGKILL");
+            }
+          }
           // Fallback: if `close` never fires after a forced kill, don't leak
           // the temp script forever.
           setTimeout(cleanup, 1000).unref();

@@ -136,9 +136,17 @@ export function onKey(
 export function installTerminalGuards(
   input: ReadStream,
   output: WriteStream,
-  opts: { handleSignals?: boolean; bracketedPaste?: boolean } = {},
+  opts: {
+    handleSignals?: boolean;
+    bracketedPaste?: boolean;
+    /** Pass the value captured BEFORE createInterface() entered raw mode. */
+    wasRaw?: boolean;
+  } = {},
 ): () => void {
-  const wasRaw = input.isRaw;
+  // ADR 0042: readline's constructor calls setRawMode(true) before we get
+  // here, so input.isRaw is already true. Callers must pass the pre-readline
+  // value; fall back to false so we never leave the terminal stuck in raw.
+  const wasRaw = opts.wasRaw ?? false;
   const bracketedPaste = opts.bracketedPaste === true;
   if (bracketedPaste) {
     try {
@@ -164,11 +172,13 @@ export function installTerminalGuards(
     process.exit(130);
   };
   const onUncaught = (err: unknown) => {
+    // ADR 0042: re-throwing from an uncaughtException handler re-enters this
+    // same handler on the next tick — an infinite loop that floods the TUI.
+    // Detach ourselves, restore the terminal, print once, and exit.
+    process.off("uncaughtException", onUncaught);
     restore();
-    // Re-throw after restoring so the stack still prints.
-    process.nextTick(() => {
-      throw err;
-    });
+    console.error(err);
+    process.exit(1);
   };
 
   // The interactive TUI installs its own SIGINT policy (interrupt the run,

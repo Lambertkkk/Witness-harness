@@ -12,7 +12,12 @@
  * without mistaking grid padding for trailing whitespace.
  */
 
+import { width } from "../../src/ui/theme.js";
+
 type Scrolled = { text: string; touched: number };
+
+/** Sentinel for the second cell of a double-width glyph. */
+export const WIDE_CONT = "\u0000";
 
 export class Term {
   readonly rows: number;
@@ -46,7 +51,7 @@ export class Term {
         this.cursor.col = 0;
         i += 1;
       } else {
-        if (ch.codePointAt(0)! >= 32) this.putChar(ch);
+        if (ch.codePointAt(0)! >= 32) this.putChar(ch, width(ch));
         i += 1;
       }
     }
@@ -123,18 +128,23 @@ export class Term {
     return i;
   }
 
-  private putChar(ch: string): void {
-    if (this.cursor.col >= this.cols) {
+  private putChar(ch: string, w = 1): void {
+    if (this.cursor.col + w > this.cols) {
       this.cursor.col = 0;
       this.cursor.row += 1;
       this.scrollIfNeeded();
     }
     this.grid[this.cursor.row]![this.cursor.col] = ch;
+    // Mark the remaining cells of a wide glyph so `text()` can drop them.
+    for (let k = 1; k < w; k++) {
+      if (this.cursor.col + k < this.cols)
+        this.grid[this.cursor.row]![this.cursor.col + k] = WIDE_CONT;
+    }
     this.touched[this.cursor.row] = Math.max(
       this.touched[this.cursor.row]!,
-      this.cursor.col + 1,
+      this.cursor.col + w,
     );
-    this.cursor.col += 1;
+    this.cursor.col += w;
   }
 
   private newline(): void {
@@ -169,6 +179,18 @@ export class Term {
   snapshot(): string[] {
     return [...this.scrollback.map((r) => r.text), ...this.rawRows()].map((r) =>
       r.replace(/\s+$/, ""),
+    );
+  }
+
+  /**
+   * Snapshot with wide-character continuation cells removed, so tests can
+   * assert on visible text (`没有可回滚`) instead of the padded grid
+   * (`没 有 可 回 滚`). ADR 0046: the grid now reserves two cells per wide
+   * glyph, which is what a real terminal shows.
+   */
+  text(): string[] {
+    return this.snapshot().map((r) =>
+      r.split(WIDE_CONT).join(""),
     );
   }
 

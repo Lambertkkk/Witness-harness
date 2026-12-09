@@ -17,6 +17,7 @@ import {
   dim,
   italic,
   width,
+  graphemeSplit,
   clip,
   pad,
   isColorEnabled,
@@ -449,28 +450,37 @@ export function wrap(s: string, maxCols: number): string[] {
   const out: string[] = [];
   let cur = "";
   let w = 0;
-  // Walk visible characters but keep any escape sequence attached.
-  const tokens = s.match(/\x1b\[[0-9;]*m|[\s\S]/gu) ?? [];
-  for (const tok of tokens) {
-    if (tok.startsWith("\x1b")) {
-      cur += tok;
-      continue;
-    }
-    if (tok === "\n") {
+  // ADR 0046: keep ANSI sequences attached, but split VISIBLE text into
+  // grapheme clusters so ZWJ emoji / flags / combining marks stay intact.
+  const ansi = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  const emit = (segment: string): void => {
+    if (segment === "\n") {
       out.push(cur);
       cur = "";
       w = 0;
-      continue;
+      return;
     }
-    const cw = width(tok);
+    const cw = width(segment);
+    if (cw === 0) {
+      cur += segment; // ANSI / zero-width control
+      return;
+    }
     if (w + cw > maxCols) {
       out.push(cur);
       cur = "";
       w = 0;
     }
-    cur += tok;
+    cur += segment;
     w += cw;
+  };
+  while ((m = ansi.exec(s))) {
+    for (const g of graphemeSplit(s.slice(last, m.index))) emit(g);
+    emit(m[0]);
+    last = m.index + m[0].length;
   }
+  for (const g of graphemeSplit(s.slice(last))) emit(g);
   if (cur) out.push(cur);
   return out;
 }

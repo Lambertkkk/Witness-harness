@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import type { Event, Seq, TurnId } from "./types.js";
+import { asSeq } from "./types.js";
 import type { Session } from "./session.js";
 
 /** Directories never snapshotted. Keeps the shadow repo small and fast. */
@@ -57,10 +58,23 @@ function isExcluded(rel: string): boolean {
  */
 export const MAX_SNAPSHOT_FILES = 20_000;
 
+export type WorkspaceFileList = { files: string[]; truncated: boolean };
+
+/** Backwards-compatible wrapper used by callers that only need paths. */
 export async function listWorkspaceFiles(root: string): Promise<string[]> {
+  return (await listWorkspaceFilesDetailed(root)).files;
+}
+
+export async function listWorkspaceFilesDetailed(
+  root: string,
+): Promise<WorkspaceFileList> {
   const out: string[] = [];
+  let truncated = false;
   const walk = async (dir: string): Promise<void> => {
-    if (out.length >= MAX_SNAPSHOT_FILES) return;
+    if (out.length >= MAX_SNAPSHOT_FILES) {
+      truncated = true;
+      return;
+    }
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
@@ -68,7 +82,10 @@ export async function listWorkspaceFiles(root: string): Promise<string[]> {
       return;
     }
     for (const e of entries) {
-      if (out.length >= MAX_SNAPSHOT_FILES) return;
+      if (out.length >= MAX_SNAPSHOT_FILES) {
+        truncated = true;
+        return;
+      }
       const full = join(dir, e.name);
       const rel = relative(root, full);
       if (isExcluded(rel)) continue;
@@ -77,7 +94,7 @@ export async function listWorkspaceFiles(root: string): Promise<string[]> {
     }
   };
   await walk(root);
-  return out;
+  return { files: out, truncated };
 }
 
 export class ShadowRepo {
@@ -125,7 +142,8 @@ export class ShadowRepo {
   /** Lazily init the bare repo + a .gitignore of excluded paths. */
   private ensure(): boolean {
     if (this.ready) return this.available;
-    this.ready = true;
+    // ADR 0043: only mark ready on SUCCESS. A transient git/PATH failure used
+    // to disable /undo for the whole process with no retry and no notice.
     if (!existsSync(join(this.workspaceRoot, ".harness")))
       mkdirSync(join(this.workspaceRoot, ".harness"), { recursive: true });
 
@@ -145,6 +163,7 @@ export class ShadowRepo {
       this.git(["config", "user.email", "witness@local"]);
       this.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
     }
+    if (this.available) this.ready = true;
     return this.available;
   }
 
@@ -156,7 +175,15 @@ export class ShadowRepo {
    */
   async snapshot(label: string): Promise<string | null> {
     if (!this.ensure()) return null;
-    const files = await listWorkspaceFiles(this.workspaceRoot);
+    const { files, truncated } = await listWorkspaceFilesDetailed(this.workspaceRoot);
+    // ADR 0043: NEVER commit a partial tree. /undo would delete every file
+    // absent from the truncated snapshot — silent user-data loss.
+    if (truncated) {
+      this.available = false;
+      throw new Error(
+        `工作区超过 ${MAX_SNAPSHOT_FILES} 个文件，无法安全快照；/undo 已禁用。请缩小工作区或清理生成物。`,
+      );
+    }
 
     // Reset the index, then stage exactly the files we allow. Using --pathspec-
     // from-file avoids command-length limits on large workspaces.
@@ -299,20 +326,29 @@ export async function undoLastTurn(
   );
   const commit = target.workspaceCommit ?? turnCheckpoint?.workspaceCommit;
 
-  if (commit) {
-    // Restore disk FIRST. If it fails, do NOT touch the conversation — better to
-    // keep the two in their current (matching) state than to desync them.
-    if (!repo.restore(commit)) return { ok: false, reason: "restore-failed" };
-  }
-
   const effectiveCommit = commit ?? repo.headCommit() ?? "clean";
 
-  session.append({
+  // ADR 0043: append the rollback FIRST so a disk-restore failure cannot leave
+  // the conversation hidden while the files stay modified. On restore failure
+  // we append a compensating event that restores visibility, and report it.
+  const marker = session.append({
     type: "thread/rollback",
     atSeq: atSeq as Seq,
     toTurnId: target.turnId,
     workspaceCommit: effectiveCommit,
   } as Omit<Event, "seq"> as Event);
+
+  if (commit && !repo.restore(commit)) {
+    // Restore the PREVIOUS visibility cutoff so the conversation is not
+    // hidden while the disk still holds the changes.
+    session.append({
+      type: "thread/rollback",
+      atSeq: Number.isFinite(cutoff) ? asSeq(cutoff) : asSeq(marker.seq as number),
+      toTurnId: target.turnId,
+      workspaceCommit: "RESTORE_FAILED",
+    } as Omit<Event, "seq"> as Event);
+    return { ok: false, reason: "restore-failed" };
+  }
 
   return {
     ok: true,
