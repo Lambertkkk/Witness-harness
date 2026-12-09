@@ -1,0 +1,139 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* Tell Tailwind v4 where the source files are (no config file needed). */
+@source "../**/*.{ts,tsx}";
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--color-base);
+    color: var(--color-primary);
+    font-family: var(--ui-font-family);
+    font-size: var(--ui-font-size);
+    line-height: var(--ui-line-height);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* .font-code carries the FAMILY only. Size/leading belong to the text
+     step of the surrounding context (caption/meta/body utilities), except
+     in real code blocks, which opt into --code-font-size explicitly.
+     Baking a size in here made mono text jump to 12.5px wherever its
+     parent step was 10/12 — the inconsistency this rule removes. */
+  code,
+  kbd,
+  pre,
+  .font-code {
+    font-family: var(--code-font-family);
+  }
+
+  :focus-visible {
+    outline: var(--focus-width) solid var(--focus-color);
+    outline-offset: var(--focus-offset);
+  }
+
+  ::selection {
+    background: var(--color-accent-soft);
+  }
+
+  /* Scrollbars: invisible at rest, a 4px hairline on hover (v3 §3).
+     `overlay`-ish behaviour without a custom JS scroller: thin + transparent
+     track, and the thumb only materialises on hover of the scroller. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover {
+    scrollbar-color: rgb(255 255 255 / 0.12) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border: 3px solid transparent;
+    border-radius: 2px;
+    background-clip: content-box;
+  }
+  *:hover::-webkit-scrollbar-thumb {
+    background-color: rgb(255 255 255 / 0.12);
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@layer utilities {
+  /* Long transcripts and trees: skip offscreen work without shifting scroll. */
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 40px;
+  }
+
+  .hairline {
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--color-line);
+  }
+
+  /* The ONE focus ring. Every interactive primitive carries `.focus-ring`, so
+     keyboard focus reads identically everywhere and never introduces a second
+     accent colour. Hover never shows it — only :focus-visible does. */
+  .focus-ring:focus-visible {
+    outline: var(--focus-width) solid var(--focus-color);
+    outline-offset: var(--focus-offset);
+  }
+
+  /* Edge cues for scroll areas: fade in only when content overflows. Applied
+     to the inner wrapper so the scrollbar itself is never masked. */
+  .fade-top {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0) 12px);
+    mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0) 12px);
+  }
+  .fade-bottom {
+    -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0) calc(100% - 12px), transparent);
+    mask-image: linear-gradient(to bottom, rgb(0 0 0) calc(100% - 12px), transparent);
+  }
+  .fade-both {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      rgb(0 0 0) 12px,
+      rgb(0 0 0) calc(100% - 12px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      rgb(0 0 0) 12px,
+      rgb(0 0 0) calc(100% - 12px),
+      transparent
+    );
+  }
+
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  .drag {
+    -webkit-app-region: drag;
+  }
+}

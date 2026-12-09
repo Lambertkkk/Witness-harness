@@ -1,0 +1,330 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  Command,
+  FileDiff,
+  FolderGit2,
+  FolderTree,
+  Globe,
+  PanelLeftClose,
+  Plus,
+  Search,
+  Settings,
+  Terminal,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { getProfileName, PROFILE_CHANGED_EVENT } from "../../lib/profile";
+import { cn } from "../../lib/cn";
+import { useHarness } from "../../state/store";
+import { modLabel } from "../../hooks/useKeyboard";
+import type { SessionSummary } from "../../types/harness";
+import { IconButton } from "../../ui/primitives/IconButton";
+import { Logo } from "../../ui/primitives/Logo";
+import { SidebarSkeleton } from "../ui/skeleton";
+import { ColumnBody, ColumnFoot, ColumnHead } from "../layout/Column";
+import type { PanelId } from "../workpanel/WorkPanel";
+import { SessionRow } from "./SessionRow";
+
+export function Sidebar({
+  onOpenSettings,
+  onNewSession,
+  onOpenPalette,
+  onOpenPanel,
+  activePanel,
+}: {
+  onOpenSettings: () => void;
+  onNewSession: () => void;
+  onOpenPalette: () => void;
+  onOpenPanel: (panel: PanelId) => void;
+  /** Currently open dock panel, highlighted in the nav; undefined = dock closed. */
+  activePanel?: PanelId;
+}) {
+  const { state, dispatch } = useHarness();
+  const [profileName, setProfileName] = useState(getProfileName);
+  const [osUsername, setOsUsername] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    window.witness
+      ?.userInfo()
+      .then((u) => {
+        if (alive && u?.username) setOsUsername(u.username);
+      })
+      .catch(() => {});
+    const onProfileChange = () => setProfileName(getProfileName());
+    window.addEventListener(PROFILE_CHANGED_EVENT, onProfileChange);
+    window.addEventListener("storage", onProfileChange);
+    return () => {
+      alive = false;
+      window.removeEventListener(PROFILE_CHANGED_EVENT, onProfileChange);
+      window.removeEventListener("storage", onProfileChange);
+    };
+  }, []);
+
+  const displayName = profileName || osUsername || "本地用户";
+  const displayInitial = displayName.trim().charAt(0).toUpperCase() || "本";
+
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+
+  const loading = state.connection === "connecting" && state.order.length === 0;
+
+  const visible = useMemo(() => {
+    const all = state.order
+      .map((id) => state.sessions[id])
+      .filter((s): s is SessionSummary => Boolean(s));
+
+    let list = all;
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      list = list.filter(
+        (s) =>
+          s.title.toLowerCase().includes(q) ||
+          s.project.toLowerCase().includes(q) ||
+          s.model.toLowerCase().includes(q),
+      );
+    }
+    // Pinned first, then most recently updated.
+    return [...list].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [state.order, state.sessions, query]);
+
+  const projects = useMemo(() => {
+    const map = new Map<string, SessionSummary[]>();
+    for (const s of visible) {
+      const arr = map.get(s.project) ?? [];
+      arr.push(s);
+      map.set(s.project, arr);
+    }
+    return [...map.entries()];
+  }, [visible]);
+
+  const toggleProject = (p: string) => {
+    setCollapsedProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
+
+  return (
+    <>
+      {/* head: fixed 44px, transparent, single 1px bottom divider */}
+      <ColumnHead className="gap-1 px-2">
+        <Logo className="ml-1 h-5 w-5 text-[var(--color-primary)]" />
+        <span className="px-1.5 text-[length:var(--font-size-meta)] font-semibold tracking-tight text-[var(--color-primary)]">
+          Witness
+        </span>
+        <div className="ml-auto flex items-center gap-0.5">
+          <IconButton
+            label="搜索会话"
+            icon={Search}
+            onClick={() => {
+              if (searching) setQuery("");
+              setSearching((s) => !s);
+            }}
+          />
+          <IconButton
+            label="折叠侧栏"
+            icon={PanelLeftClose}
+            onClick={() => dispatch({ type: "ui/toggle_sidebar" })}
+          />
+        </div>
+      </ColumnHead>
+
+      {searching && (
+        <div className="px-2 pb-1">
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                setSearching(false);
+              }
+            }}
+            placeholder="筛选会话"
+            aria-label="筛选会话"
+            className="h-7 w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none"
+          />
+        </div>
+      )}
+
+      {/* body: the only scroll container */}
+      <ColumnBody className="px-1.5 pb-2">
+        <button
+          type="button"
+          onClick={onNewSession}
+          className="mb-1 flex w-full items-center gap-2 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] text-left text-[length:var(--font-size-section)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+          style={{ height: "var(--sidebar-item-height)" }}
+        >
+          <Plus size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-primary)]" />
+          新建会话
+        </button>
+
+        {/* quick-entry nav: every row is a real destination in this shell */}
+        <nav aria-label="快捷入口" className="mb-3 flex flex-col gap-px">
+          <NavRow icon={Command} label="命令面板" hint={`${modLabel}K`} onClick={onOpenPalette} />
+          <NavRow
+            icon={FileDiff}
+            label="变更"
+            active={activePanel === "changes"}
+            onClick={() => onOpenPanel("changes")}
+          />
+          <NavRow
+            icon={FolderTree}
+            label="文件"
+            active={activePanel === "files"}
+            onClick={() => onOpenPanel("files")}
+          />
+          <NavRow
+            icon={Terminal}
+            label="终端"
+            active={activePanel === "terminal"}
+            onClick={() => onOpenPanel("terminal")}
+          />
+          <NavRow
+            icon={Globe}
+            label="预览"
+            active={activePanel === "preview"}
+            onClick={() => onOpenPanel("preview")}
+          />
+          <NavRow icon={Settings} label="设置" onClick={onOpenSettings} />
+        </nav>
+
+        <div className="mb-1 px-1.5 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+          最近任务
+        </div>
+        {loading ? (
+          <SidebarSkeleton />
+        ) : projects.length === 0 ? (
+          <div className="px-2 py-6 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+            {query ? "没有匹配的会话" : "还没有会话"}
+          </div>
+        ) : (
+          projects.map(([project, items]) => {
+            const collapsed = collapsedProjects.has(project);
+            return (
+              <section key={project} className="mb-1">
+                <button
+                  type="button"
+                  onClick={() => toggleProject(project)}
+                  className="mt-3 mb-1.5 flex w-full items-center gap-1 px-1.5 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)] transition-colors hover:text-[var(--color-primary)]"
+                  aria-expanded={!collapsed}
+                >
+                  {collapsed ? (
+                    <ChevronRight size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  ) : (
+                    <ChevronDown size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  )}
+                  <FolderGit2 size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  <span className="truncate">{project || "未命名项目"}</span>
+                  <span className="ml-auto tabular-nums opacity-60">{items.length}</span>
+                </button>
+                {!collapsed && (
+                  <div className="flex flex-col gap-px">
+                    {items.map((s) => (
+                      <SessionRow key={s.sessionId} session={s} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })
+        )}
+      </ColumnBody>
+
+      {/* foot: fixed 32px — workspace identity + real connection state */}
+      <ColumnFoot className="gap-1 px-2">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="用户信息"
+          title="用户信息"
+          className="-ml-1 flex min-w-0 items-center gap-2 rounded-[var(--radius-control)] py-0.5 pl-1 pr-1.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+        >
+          <span
+            aria-hidden
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-[var(--color-line)] bg-[var(--color-elevated)] text-[length:var(--font-size-caption)] font-semibold text-[var(--color-primary)]"
+          >
+            {displayInitial}
+          </span>
+          <span className="flex min-w-0 flex-col justify-center">
+            <span className="truncate text-[length:var(--font-size-meta)] font-medium leading-[var(--line-height-tight)] text-[var(--color-primary)]">
+              {displayName}
+            </span>
+            <span className="truncate text-[length:var(--font-size-caption)] leading-[var(--line-height-tight)] text-[var(--color-muted)]">
+              本地工作区
+            </span>
+          </span>
+        </button>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full",
+              state.connection === "open"
+                ? "bg-[var(--color-success)]"
+                : state.connection === "connecting"
+                  ? "bg-[var(--color-warning)]"
+                  : "bg-[var(--color-danger)]",
+            )}
+          />
+          {state.connection === "open"
+            ? "本地已连接"
+            : state.connection === "connecting"
+              ? "连接中"
+              : "未连接"}
+        </span>
+      </ColumnFoot>
+    </>
+  );
+}
+
+function NavRow({
+  icon: Icon,
+  label,
+  hint,
+  active,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  hint?: string;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "true" : undefined}
+      className={cn(
+        "relative flex w-full items-center gap-2.5 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] pr-2 text-left text-[length:var(--font-size-section)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+        active && "bg-[var(--color-hover)]",
+      )}
+      style={{ height: "var(--sidebar-item-height)" }}
+    >
+      {active && (
+        <span
+          className="absolute inset-y-1 left-0 w-[var(--indicator)] rounded-full bg-[var(--color-accent)]"
+          aria-hidden
+        />
+      )}
+      <Icon size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-primary)]" />
+      <span className="truncate">{label}</span>
+      {hint && (
+        <span className="ml-auto shrink-0 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+          {hint}
+        </span>
+      )}
+    </button>
+  );
+}
+
+

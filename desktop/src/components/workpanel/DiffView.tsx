@@ -1,0 +1,133 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { cn } from "../../lib/cn";
+import { flattenDiff, parseUnifiedDiff, type FlatDiffRow } from "../../lib/diff";
+import type { DiffFile } from "../../types/harness";
+
+const ROW_HEIGHT = 20;
+const OVERSCAN = 12;
+
+/**
+ * Side-by-side diff with virtualized rows.
+ *
+ * Long patches are the norm for agent edits, so only the visible window is
+ * rendered; the spacer heights keep the scrollbar honest.
+ */
+export function DiffView({ file }: { file: DiffFile }) {
+  const rows = useMemo<FlatDiffRow[]>(() => {
+    return flattenDiff(parseUnifiedDiff(file.patch));
+  }, [file.patch]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(400);
+
+  // Track the viewport height with a ResizeObserver (divs have no onResize).
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setViewport(el.clientHeight || 400));
+    ro.observe(el);
+    setViewport(el.clientHeight || 400);
+    return () => ro.disconnect();
+  }, []);
+
+  const total = rows.length * ROW_HEIGHT;
+  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const visibleCount = Math.ceil(viewport / ROW_HEIGHT) + OVERSCAN * 2;
+  const end = Math.min(rows.length, start + visibleCount);
+  const slice = rows.slice(start, end);
+
+  if (!rows.length) {
+    return (
+      <p className="m-0 px-3 py-2 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+        {file.status === "deleted" ? "文件已删除" : "没有文本差异"}
+      </p>
+    );
+  }
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      className="max-h-[var(--menu-max-height)] overflow-auto"
+      style={{ contain: "layout paint" }}
+    >
+      <div style={{ height: total, position: "relative" }}>
+        <div
+          style={{
+            position: "absolute",
+            top: start * ROW_HEIGHT,
+            left: 0,
+            right: 0,
+          }}
+        >
+          {slice.map((row, i) => (
+            <DiffRow key={start + i} row={row} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DiffRow({ row }: { row: FlatDiffRow }) {
+  if (row.kind === "hunk") {
+    return (
+      <div
+        className="sticky top-0 z-10 flex items-center bg-[var(--color-elevated)] px-2 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
+        style={{ height: ROW_HEIGHT }}
+      >
+        {row.text}
+      </div>
+    );
+  }
+
+  const isAdd = row.kind === "add";
+  const isDel = row.kind === "del";
+
+  return (
+    <div
+      className={cn(
+        "grid items-center font-code text-[length:var(--code-font-size)]",
+        isAdd && "bg-[var(--color-add-soft)]",
+        isDel && "bg-[var(--color-del-soft)]",
+      )}
+      style={{
+        height: ROW_HEIGHT,
+        gridTemplateColumns: "3.2ch 3.2ch 1.4ch minmax(0,1fr)",
+      }}
+    >
+      <span className="select-none pr-1 text-right tabular-nums text-[var(--color-muted)] opacity-50">
+        {row.oldNo ?? ""}
+      </span>
+      <span className="select-none pr-1.5 text-right tabular-nums text-[var(--color-muted)] opacity-50">
+        {row.newNo ?? ""}
+      </span>
+      <span
+        className={cn(
+          "select-none",
+          isAdd
+            ? "text-[var(--color-add)]"
+            : isDel
+              ? "text-[var(--color-del)]"
+              : "text-[var(--color-muted)]",
+        )}
+      >
+        {isAdd ? "+" : isDel ? "−" : " "}
+      </span>
+      <span
+        className={cn(
+          "truncate pr-3",
+          isAdd
+            ? "text-[var(--color-add)]"
+            : isDel
+              ? "text-[var(--color-del)]"
+              : "text-[var(--color-secondary)]",
+        )}
+      >
+        {row.text || " "}
+      </span>
+    </div>
+  );
+}
+

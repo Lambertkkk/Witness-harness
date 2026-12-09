@@ -1,0 +1,73 @@
+/** Compact human durations: 0.4s / 2.3s / 1m 12s. */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0s";
+  if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
+/** Relative time for session lists: 刚刚 / 5分钟前 / 2小时前 / 3天前 / 1月15日. */
+export function formatRelative(time: number, now: number): string {
+  const diff = Math.max(0, now - time);
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}小时前`;
+  if (diff < 30 * 86_400_000) return `${Math.floor(diff / 86_400_000)}天前`;
+  const d = new Date(time);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+/** Compact timestamp for message footers: 12/8 23:50. */
+export function formatTimestamp(time: number): string {
+  const d = new Date(time);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+}
+
+/** Elapsed clock for the running indicator: 0:03 / 1:24. */
+export function formatElapsed(from: number, now: number): string {
+  const s = Math.max(0, Math.floor((now - from) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+export function formatBytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+/** Rough token estimate for the composer hint (≈4 chars/token for CJK-latin mix). */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 3.2);
+}
+
+export function shortId(id: string): string {
+  return id.length > 10 ? id.slice(0, 8) : id;
+}
+
+/** Works with both Windows and POSIX separators. */
+export function basename(p: string): string {
+  if (!p) return "";
+  return p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+
+export function dirname(p: string): string {
+  const parts = p.split(/[\\/]/);
+  parts.pop();
+  return parts.join("/");
+}

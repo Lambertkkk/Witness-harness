@@ -1,0 +1,37 @@
+export const aliasMap: Record<string, string>;
+export const darkSemantics: Record<string, string>;
+export const darkStatus: Record<string, string>;
+export const darkSurfaces: Record<string, string>;
+export const darkText: Record<string, string>;
+export const densities: Record<string, Record<string, string>>;
+export const designRules: readonly string[];
+export const fontFamily: Record<string, string>;
+export const fontSize: Record<string, string>;
+export const fontWeight: Record<string, string>;
+export const lineHeight: Record<string, string>;
+export const lightSemantics: Record<string, string>;
+export const lightStatus: Record<string, string>;
+export const lightSurfaces: Record<string, string>;
+export const lightText: Record<string, string>;
+export const motion: Record<string, string>;
+export const radius: Record<string, string>;
+export const rhythm: Record<string, string>;
+export const shadows: Record<string, string>;
+export const size: Record<string, string>;
+export const space: Record<string, string>;
+export const strokes: Record<string, string>;
+export const layout: Record<string, string>;
+export const overlayShadows: Record<string, string>;
+export const focus: Record<string, string>;
+
+export const themes: Record<string, {
+  surfaces: Record<string, string>;
+  text: Record<string, string>;
+  semantics: Record<string, string>;
+  status: Record<string, string>;
+  line: string;
+  lineStrong: string;
+  innerHighlight: string;
+  cardShadow: string;
+  overlayShadow: string;
+}>;

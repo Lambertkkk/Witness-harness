@@ -1,0 +1,194 @@
+/* ==========================================================================
+   GENERATED FILE — DO NOT EDIT.
+   Source: src/ui/tokens.ts  ·  Regenerate: pnpm tokens
+   ========================================================================== */
+
+@theme {
+  --font-ui: "Inter", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", ui-sans-serif, system-ui, sans-serif;
+  --font-code: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", ui-monospace, monospace;
+  --font-size-caption: 10px;
+  --font-size-group: 11px;
+  --font-size-meta: 12px;
+  --font-size-body: 13px;
+  --font-size-section: 15px;
+  --font-size-welcome: 22px;
+  --font-size-hero: 32px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --line-height-tight: 1.35;
+  --line-height-normal: 1.5;
+  --line-height-code: 1.6;
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-block: 10px;
+  --radius-card: 10px;
+  --radius-composer: 22px;
+  --radius-pill: 999px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-6: 24px;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 150ms;
+  --dur-base: 150ms;
+  --dur-slow: 200ms;
+}
+
+/* ---- dark (reference) ---- */
+:root {
+  color-scheme: dark;
+
+  --color-base: #050505;
+  --color-sidebar: #0d0d0d;
+  --color-canvas: #202020;
+  --color-dock: #282828;
+  --color-elevated: #323232;
+  --color-composer: #3d3d3d;
+  --color-hover: #3f3f3f;
+  --color-active: #4d4d4d;
+  --color-surface: #202020;
+
+  --color-primary: #ffffff;
+  --color-secondary: #bcbcbc;
+  --color-muted: #8f8f8f;
+
+  --color-accent: #e0e0e0;
+  --color-accent-soft: rgb(224 224 224 / 0.14);
+  --color-success: #6e9b7e;
+  --color-warning: #c9a96a;
+  --color-danger: #b87070;
+  --color-add: #6e9b7e;
+  --color-add-soft: rgb(110 155 126 / 0.12);
+  --color-del: #b07070;
+  --color-del-soft: rgb(176 112 112 / 0.12);
+
+  --dot-running: #e0e0e0;
+  --dot-approval: #c9a96a;
+  --dot-failed: #b87070;
+  --dot-completed: #9a9a9a;
+  --dot-archived: #606060;
+
+  --color-line: rgb(255 255 255 / 0.07);
+  --color-line-strong: rgb(255 255 255 / 0.14);
+  --color-inner-highlight: rgb(255 255 255 / 0.045);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.30), inset 0 1px 0 rgb(255 255 255 / 0.045);
+  --shadow-overlay: 0 12px 40px rgb(0 0 0 / 0.45);
+
+  --focus-width: 2px;
+  --focus-offset: 1px;
+  --focus-color: rgb(224 224 224 / 0.75);
+
+  /* control sizes */
+  --col-head-height: 44px;
+  --col-foot-height: 32px;
+  --sidebar-width: 260px;
+  --dock-width: 380px;
+  --dock-min-width: 280px;
+  --dock-max-width: 760px;
+  --sidebar-item-height: 32px;
+  --sidebar-item-radius: 6px;
+  --sidebar-item-pad-x: 10px;
+  --icon-button-size: 28px;
+  --icon-size: 16px;
+  --icon-size-sm: 14px;
+  --icon-size-lg: 20px;
+  --icon-stroke: 1.5;
+  --chip-height: 32px;
+  --composer-min-height: 72px;
+  --composer-pad-y: 14px;
+  --composer-pad-x: 16px;
+  --block-pad-y: 12px;
+  --block-pad-x: 14px;
+  --titlebar-height: 38px;
+  --group-title-letter-spacing: 0.06em;
+
+  /* layout maxima / minima */
+  --transcript-max: 880px;
+  --welcome-max: 820px;
+  --palette-max: 520px;
+  --settings-max: 520px;
+  --popover-min: 160px;
+  --tooltip-max: 320px;
+  --empty-max: 240px;
+  --menu-max-height: 320px;
+  --dialog-max: 560px;
+  --radius-tiny: 3px;
+  --shadow-tooltip: 0 4px 16px rgb(0 0 0 / 0.28);
+  --shadow-menu: 0 8px 28px rgb(0 0 0 / 0.34);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.5);
+
+  /* vertical rhythm: exactly four steps */
+  --gap-block: 12px;
+  --gap-tight: 12px;
+
+  /* structural segments never paint themselves */
+  --col-segment-bg: transparent;
+
+  --ui-font-family: var(--font-ui);
+  --ui-font-size: 13px;
+  --ui-line-height: 1.5;
+  --code-font-family: var(--font-code);
+  --code-font-size: 12.5px;
+  --code-line-height: 1.6;
+}
+
+/* ---- light ---- */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --color-base: #d0d0d0;
+  --color-sidebar: #d8d8d8;
+  --color-canvas: #ededed;
+  --color-dock: #e6e6e6;
+  --color-elevated: #f5f5f5;
+  --color-composer: #ffffff;
+  --color-hover: #eaeaea;
+  --color-active: #dcdcdc;
+  --color-surface: #ededed;
+
+  --color-primary: #000000;
+  --color-secondary: #4d4d4d;
+  --color-muted: #757575;
+
+  --color-accent: #262626;
+  --color-accent-soft: rgb(38 38 38 / 0.10);
+  --color-success: #3f7355;
+  --color-warning: #8a7333;
+  --color-danger: #8f4f4f;
+  --color-add: #3f7355;
+  --color-add-soft: rgb(63 115 85 / 0.10);
+  --color-del: #8f4f4f;
+  --color-del-soft: rgb(143 79 79 / 0.10);
+
+  --dot-running: #262626;
+  --dot-approval: #8a7333;
+  --dot-failed: #8f4f4f;
+  --dot-completed: #666666;
+  --dot-archived: #9a9a9a;
+
+  --color-line: rgb(0 0 0 / 0.08);
+  --color-line-strong: rgb(0 0 0 / 0.16);
+  --color-inner-highlight: rgb(255 255 255 / 0.9);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.06), inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --shadow-overlay: 0 12px 40px rgb(0 0 0 / 0.14);
+
+  --focus-width: 2px;
+  --focus-offset: 1px;
+  --focus-color: rgb(38 38 38 / 0.85);
+}
+
+/* ---- compact density ---- */
+[data-density="compact"] {
+  --col-head-height: 38px;
+  --col-foot-height: 28px;
+  --sidebar-item-height: 28px;
+  --composer-min-height: 60px;
+  --gap-block: 10px;
+  --gap-tight: 8px;
+  --ui-font-size: 12.5px;
+  --code-font-size: 12px;
+  --font-size-body: 12.5px;
+  --font-size-meta: 11.5px;
+}

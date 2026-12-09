@@ -1,0 +1,125 @@
+import { ChevronRight, File, Folder, FolderOpen, FolderTree } from "lucide-react";
+import { useMemo, useState } from "react";
+import { cn } from "../../lib/cn";
+import { useHarness } from "../../state/store";
+import { EmptyState } from "../ui/empty-state";
+
+interface TreeNode {
+  name: string;
+  path: string;
+  children?: TreeNode[];
+}
+
+/**
+ * Derives a tree from changed paths plus the workspace root, so the panel is
+ * useful without a full filesystem listing RPC.
+ */
+function buildTree(paths: string[]): TreeNode[] {
+  const root: TreeNode = { name: "", path: "", children: [] };
+  for (const p of paths) {
+    const parts = p.split(/[\\/]/).filter(Boolean);
+    let cursor = root;
+    parts.forEach((part, i) => {
+      const isLeaf = i === parts.length - 1;
+      const path = parts.slice(0, i + 1).join("/");
+      let child = cursor.children?.find((c) => c.name === part);
+      if (!child) {
+        child = { name: part, path, ...(isLeaf ? {} : { children: [] }) };
+        cursor.children?.push(child);
+      }
+      if (!isLeaf) cursor = child;
+    });
+  }
+  const sortRec = (n: TreeNode) => {
+    n.children?.sort((a, b) => {
+      const aDir = Boolean(a.children);
+      const bDir = Boolean(b.children);
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    n.children?.forEach(sortRec);
+  };
+  sortRec(root);
+  return root.children ?? [];
+}
+
+/** Paths of the first `depth` directory levels, so the tree opens pre-expanded. */
+function initialExpanded(nodes: TreeNode[], depth: number): Set<string> {
+  const out = new Set<string>();
+  const walk = (list: TreeNode[], level: number) => {
+    if (level >= depth) return;
+    for (const n of list) {
+      if (!n.children) continue;
+      out.add(n.path);
+      walk(n.children, level + 1);
+    }
+  };
+  walk(nodes, 0);
+  return out;
+}
+
+export function FilesPanel({ onLeafClick }: { onLeafClick?: () => void }) {
+  const { state } = useHarness();
+  const session = state.activeId ? state.sessions[state.activeId] : undefined;
+  const paths = (session?.diff ?? []).map((f) => f.path);
+
+  const tree = useMemo(() => buildTree(paths), [paths]);
+  // v2 §3: the tree opens two levels deep by default.
+  const [expanded, setExpanded] = useState<Set<string>>(() => initialExpanded(tree, 2));
+
+  if (!tree.length) {
+    return <EmptyState icon={FolderTree} text="暂无文件" />;
+  }
+
+  const toggle = (path: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+
+  const render = (nodes: TreeNode[], depth = 0): React.ReactNode =>
+    nodes.map((n) => {
+      const isDir = Boolean(n.children);
+      const open = expanded.has(n.path);
+      return (
+        <div key={n.path}>
+          <button
+            type="button"
+            onClick={() => (isDir ? toggle(n.path) : onLeafClick?.())}
+            className="flex w-full items-center gap-1.5 rounded-[var(--sidebar-item-radius)] py-1 pr-2 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+            style={{ minHeight: 26, paddingLeft: 6 + depth * 12 }}
+          >
+            {isDir ? (
+              <ChevronRight
+                size={16}
+                strokeWidth={1.5}
+                className={cn(
+                  "shrink-0 text-[var(--color-muted)] transition-transform duration-[var(--dur-fast)]",
+                  open && "rotate-90",
+                )}
+              />
+            ) : (
+              <span className="w-[var(--icon-size)] shrink-0" />
+            )}
+            {isDir ? (
+              open ? (
+                <FolderOpen size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+              ) : (
+                <Folder size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+              )
+            ) : (
+              <File size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+            )}
+            <span className="truncate font-code text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+              {n.name}
+            </span>
+          </button>
+          {isDir && open && n.children && <div>{render(n.children, depth + 1)}</div>}
+        </div>
+      );
+    });
+
+  return <div className="min-h-0 flex-1 overflow-y-auto p-1.5">{render(tree)}</div>;
+}

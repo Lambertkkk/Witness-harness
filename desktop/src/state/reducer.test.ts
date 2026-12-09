@@ -1,0 +1,185 @@
+/**
+ * Reducer contract: one event stream in, one render model out.
+ *
+ * These tests pin the behaviours that were real bugs during development:
+ * streamed deltas must accumulate into ONE assistant message, a rotated id
+ * starts a new one, and approval state is driven only by events.
+ */
+import { describe, expect, it } from "vitest";
+import { EMPTY_STATE, type HarnessEvent } from "../types/harness";
+import { reducer, type Action } from "./reducer";
+
+const SESSION = "s-1";
+
+function boot(): ReturnType<typeof reducer> {
+  const created: HarnessEvent = {
+    type: "session_created",
+    sessionId: SESSION,
+    title: "t",
+    project: "p",
+    cwd: "C:\\w",
+    model: "m",
+    at: 0,
+  };
+  return reducer(EMPTY_STATE, created);
+}
+
+function applyAll(state: ReturnType<typeof reducer>, actions: Action[]) {
+  return actions.reduce(reducer, state);
+}
+
+describe("reducer: streamed text", () => {
+  it("accumulates every delta of one message into a single node", () => {
+    const text = "这是一个比较长的回复，会被拆成很多个 delta 陆续到达。";
+    const actions: Action[] = Array.from(text).map((ch, i) => ({
+      type: "message_delta",
+      sessionId: SESSION,
+      messageId: "a-1",
+      role: "assistant" as const,
+      channel: "text" as const,
+      delta: ch,
+      at: i,
+    }));
+
+    const state = applyAll(boot(), actions);
+    const assistants = state.nodes.filter((n) => n.kind === "assistant");
+
+    // The regression: one node per character.
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0].kind === "assistant" && assistants[0].text).toBe(text);
+  });
+
+  it("starts a new node when the message id rotates (after a tool call)", () => {
+    const state = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-1",
+        role: "assistant",
+        channel: "text",
+        delta: "第一段。",
+        at: 0,
+      },
+      {
+        type: "tool_call_start",
+        sessionId: SESSION,
+        callId: "c1",
+        name: "bash",
+        args: "{}",
+        at: 1,
+      },
+      {
+        type: "tool_call_end",
+        sessionId: SESSION,
+        callId: "c1",
+        ok: true,
+        summary: "ok",
+        durationMs: 5,
+        at: 2,
+      },
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-2",
+        role: "assistant",
+        channel: "text",
+        delta: "第二段。",
+        at: 3,
+      },
+    ]);
+
+    const assistants = state.nodes.filter((n) => n.kind === "assistant");
+    expect(assistants).toHaveLength(2);
+    expect(
+      assistants.map((n) => (n.kind === "assistant" ? n.text : "")),
+    ).toEqual(["第一段。", "第二段。"]);
+  });
+
+  it("keeps reasoning separate from visible text", () => {
+    const state = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "r-1",
+        role: "assistant",
+        channel: "reasoning",
+        delta: "想一想",
+        at: 0,
+      },
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-1",
+        role: "assistant",
+        channel: "text",
+        delta: "答案",
+        at: 1,
+      },
+    ]);
+    expect(state.nodes.map((n) => n.kind)).toEqual(["reasoning", "assistant"]);
+  });
+});
+
+describe("reducer: approvals", () => {
+  it("moves the session to awaiting_approval and resolves on decision", () => {
+    let state = applyAll(boot(), [
+      {
+        type: "approval_request",
+        sessionId: SESSION,
+        approvalId: "ap-1",
+        callId: "c1",
+        toolName: "bash",
+        reason: "rm -rf dist",
+        danger: true,
+        at: 0,
+      },
+    ]);
+    expect(state.sessions[SESSION].status).toBe("awaiting_approval");
+
+    const approval = state.nodes.find((n) => n.kind === "approval");
+    expect(approval?.kind === "approval" && approval.status).toBe("waiting");
+
+    state = reducer(state, { type: "ui/resolve_approval", approvalId: "ap-1", decision: "accept" });
+    const resolved = state.nodes.find((n) => n.kind === "approval");
+    expect(resolved?.kind === "approval" && resolved.status).toBe("resolved");
+    expect(resolved?.kind === "approval" && resolved.decision).toBe("accept");
+  });
+});
+
+describe("reducer: transport isolation", () => {
+  it("switching adapters drops the previous stream entirely", () => {
+    let state = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-1",
+        role: "assistant",
+        channel: "text",
+        delta: "mock 内容",
+        at: 0,
+      },
+    ]);
+    expect(state.nodes.length).toBe(1);
+
+    state = reducer(state, { type: "ui/set_adapter", adapter: "real" });
+    expect(state.nodes).toEqual([]);
+    expect(state.sessions).toEqual({});
+    expect(state.activeId).toBeNull();
+    expect(state.connection).toBe("connecting");
+  });
+});
+
+describe("reducer: errors", () => {
+  it("collapses identical consecutive failures from retries", () => {
+    const err: Action = {
+      type: "error",
+      sessionId: SESSION,
+      message: "402 Usage limit reached",
+      retryable: true,
+      at: 0,
+    };
+    const state = applyAll(boot(), [err, err, err]);
+    expect(state.nodes.filter((n) => n.kind === "error")).toHaveLength(1);
+    expect(state.sessions[SESSION].status).toBe("failed");
+  });
+});

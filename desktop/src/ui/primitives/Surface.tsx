@@ -1,0 +1,177 @@
+import { cn } from "../../lib/cn";
+
+/**
+ * ============================================================================
+ * L1 Surface — the grid constitution, as a primitive.
+ *
+ * A column is exactly three segments and the COLUMN owns the background:
+ *
+ *   <Surface surface="canvas">
+ *     <SurfaceHead/>   fixed  var(--col-head-height)
+ *     <SurfaceBody/>   flex:1  — the only scroll container
+ *     <SurfaceFoot/>   fixed  var(--col-foot-height)
+ *   </Surface>
+ *
+ * Rules enforced here so no component can drift:
+ *
+ *  1. Background lives on the column. Segments are transparent, so a vertical
+ *     scan down any column reads one hex.
+ *  2. Heads are equal height in every column and so are feet — their dividers
+ *     line up across the window and read as one continuous grid line.
+ *  3. Forbidden is a segment that CHANGES ITS BACKGROUND to separate itself.
+ *     Lines align; colour bands cut the screen into stripes.
+ * ============================================================================
+ */
+
+export type SurfaceTone = "sidebar" | "canvas" | "dock";
+
+export function Surface({
+  surface,
+  width,
+  className,
+  children,
+}: {
+  /** Which column surface this rail owns. */
+  surface: SurfaceTone;
+  /** Fixed width for a rail; omit for the flexible centre column. */
+  width?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-surface={surface}
+      className={cn("flex min-h-0 flex-col overflow-hidden", className)}
+      style={{
+        width,
+        background: `var(--color-${surface})`,
+        flex: width ? "0 0 auto" : "1 1 0%",
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Fixed-height head. Transparent; a single 1px bottom divider. */
+export function SurfaceHead({
+  className,
+  children,
+  divider = true,
+}: {
+  className?: string;
+  children: React.ReactNode;
+  /** Turn off only when the body itself draws the first divider. */
+  divider?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-center",
+        divider && "border-b border-[var(--color-line)]",
+        className,
+      )}
+      style={{ height: "var(--col-head-height)", background: "transparent" }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The only scroll container in a column. Transparent. */
+export function SurfaceBody({
+  className,
+  children,
+  innerRef,
+  onScroll,
+}: {
+  className?: string;
+  children: React.ReactNode;
+  innerRef?: React.Ref<HTMLDivElement>;
+  onScroll?: React.UIEventHandler<HTMLDivElement>;
+}) {
+  return (
+    <div
+      ref={innerRef}
+      onScroll={onScroll}
+      className={cn("min-h-0 flex-1 overflow-y-auto", className)}
+      style={{ background: "transparent" }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Fixed-height foot. Transparent; a single 1px top divider. */
+export function SurfaceFoot({
+  className,
+  children,
+  divider = true,
+}: {
+  className?: string;
+  children: React.ReactNode;
+  divider?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-center",
+        divider && "border-t border-[var(--color-line)]",
+        className,
+      )}
+      style={{ height: "var(--col-foot-height)", background: "transparent" }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The full-height 1px gutter between two columns.
+ *
+ * Draggable when `onResize` is supplied. It is a border, not a background
+ * band: it spans the entire window height, which is what makes the three
+ * columns read as one aligned grid.
+ */
+export function Gutter({
+  onResize,
+  ariaLabel = "调整面板宽度",
+}: {
+  onResize?: (deltaX: number) => void;
+  ariaLabel?: string;
+}) {
+  if (!onResize) {
+    return (
+      <span
+        aria-hidden
+        className="shrink-0 self-stretch bg-[var(--color-line)]"
+        style={{ width: 1 }}
+      />
+    );
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={ariaLabel}
+      tabIndex={0}
+      className="group relative shrink-0 cursor-col-resize self-stretch bg-[var(--color-line)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-line-strong)] focus-visible:bg-[var(--color-line-strong)]"
+      style={{ width: 1 }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const move = (ev: PointerEvent) => onResize(ev.clientX - startX);
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    >
+      {/* widen the hit area without widening the visible line */}
+      <span className="absolute inset-y-0 -left-1.5 -right-1.5 block" />
+    </div>
+  );
+}

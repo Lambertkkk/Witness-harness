@@ -1,0 +1,164 @@
+import { Terminal as TerminalIcon } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { useHarness } from "../../state/store";
+import { resolveTheme, type ThemeName } from "../../ui/tokens";
+
+let xtermCssInjected = false;
+
+/**
+ * Terminal surface.
+ *
+ * Renders the harness's mirrored bash output through xterm. The component owns
+ * its xterm instance and writes whatever the store has buffered for `term-1`;
+ * it never synthesizes output.
+ */
+export function TerminalPanel() {
+  const { state, adapter } = useHarness();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<{ write: (d: string) => void; dispose: () => void } | null>(
+    null,
+  );
+  const writtenRef = useRef(0);
+
+  const terminalId = state.activeTerminalId;
+  const buffer = terminalId ? (state.terminals[terminalId] ?? []) : [];
+  const theme = resolveTheme(state.theme as ThemeName);
+
+  // Ask the adapter for a server-side PTY the first time the panel is opened.
+  useEffect(() => {
+    const maybe = adapter as { ensureTerminal?: () => void };
+    maybe.ensureTerminal?.();
+  }, [adapter]);
+
+  useEffect(() => {
+    let disposed = false;
+    void (async () => {
+      const [{ Terminal }, { FitAddon }] = await Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+      ]);
+      if (!xtermCssInjected) {
+        xtermCssInjected = true;
+        // Load the stylesheet once; Vite handles the asset URL.
+        await import("@xterm/xterm/css/xterm.css");
+      }
+      if (disposed || !hostRef.current) return;
+
+      const readVar = (name: string, fallback: string) => {
+        const v = getComputedStyle(document.documentElement)
+          .getPropertyValue(name)
+          .trim();
+        return v || fallback;
+      };
+
+      const term = new Terminal({
+        convertEol: true,
+        cursorBlink: true,
+        fontSize: parseFloat(readVar("--code-font-size", "12.5")) || 12.5,
+        fontFamily: readVar(
+          "--code-font-family",
+          '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+        ),
+        lineHeight: parseFloat(readVar("--code-line-height", "1.6")) || 1.6,
+        // Theme comes from tokens.ts (the single source of truth), not literals.
+        theme: {
+          background: theme.background,
+          foreground: theme.foreground,
+          cursor: theme.accent,
+          selectionBackground: theme.selection,
+        },
+        scrollback: 5000,
+      });
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(hostRef.current);
+
+      const safeFit = () => {
+        // fit() writes the container size. Running it from a ResizeObserver
+        // without guarding re-entrancy makes the observer fire forever and
+        // locks the window; only fit when the box is actually measurable and
+        // debounce to the next frame.
+        const host = hostRef.current;
+        if (!host || host.clientWidth < 8 || host.clientHeight < 8) return;
+        try {
+          fit.fit();
+        } catch {
+          /* host may be hidden */
+        }
+      };
+
+      safeFit();
+
+      term.onData((data) => {
+        if (terminalId) adapter.terminalInput(terminalId, data);
+      });
+
+      let resizeRaf = 0;
+      const onResize = () => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          const cols = term.cols;
+          const rows = term.rows;
+          safeFit();
+          // Only tell the server when the grid really changed.
+          if (terminalId && (cols !== term.cols || rows !== term.rows)) {
+            adapter.terminalResize(terminalId, term.cols, term.rows);
+          }
+        });
+      };
+      const ro = new ResizeObserver(onResize);
+      ro.observe(hostRef.current);
+
+      termRef.current = {
+        write: (d) => term.write(d),
+        dispose: () => {
+          if (resizeRaf) cancelAnimationFrame(resizeRaf);
+          ro.disconnect();
+          term.dispose();
+        },
+      };
+
+      // Flush anything that arrived before xterm was ready.
+      for (const chunk of buffer) term.write(chunk);
+      writtenRef.current = buffer.length;
+    })();
+
+    return () => {
+      disposed = true;
+      termRef.current?.dispose();
+      termRef.current = null;
+      writtenRef.current = 0;
+    };
+    // Rebuild when the adapter, theme or target terminal changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adapter, state.theme, terminalId]);
+
+  // Append only the newly arrived chunks.
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const pending = buffer.slice(writtenRef.current);
+    if (!pending.length) return;
+    for (const chunk of pending) term.write(chunk);
+    writtenRef.current = buffer.length;
+  }, [buffer]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[var(--color-base)]">
+      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[var(--color-line)] px-2.5">
+        <TerminalIcon size={11} className="text-[var(--color-muted)]" />
+        <span className="font-code text-[length:var(--font-size-group)] text-[var(--color-secondary)]">bash</span>
+        {buffer.length === 0 && (
+          <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            {terminalId ? "等待命令" : "正在启动"}
+          </span>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden p-1.5">
+        <div ref={hostRef} className="h-full w-full" />
+      </div>
+    </div>
+  );
+}
+
