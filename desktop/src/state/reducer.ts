@@ -17,6 +17,8 @@ export type UiAction =
   | { type: "ui/set_theme"; theme: AppState["theme"] }
   | { type: "ui/set_density"; density: AppState["density"] }
   | { type: "ui/set_fonts"; uiFont?: string; codeFont?: string }
+  | { type: "ui/set_model"; modelId: string }
+  | { type: "ui/set_permission"; permissionId: string }
   | { type: "ui/toggle_sidebar" }
   | { type: "ui/set_status_filter"; status: SessionStatus | null }
   | { type: "ui/set_project_filter"; project: string | null }
@@ -346,6 +348,12 @@ function uiReducer(state: AppState, action: UiAction): AppState {
         uiFont: action.uiFont ?? state.uiFont,
         codeFont: action.codeFont ?? state.codeFont,
       };
+
+    case "ui/set_model":
+      return { ...state, modelId: action.modelId };
+
+    case "ui/set_permission":
+      return { ...state, permissionId: action.permissionId };
 
     case "ui/toggle_sidebar":
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };

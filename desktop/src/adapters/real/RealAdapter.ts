@@ -306,9 +306,15 @@ export class RealAdapter implements HarnessAdapter {
     const extra = attachments.length
       ? `\n\n附加上下文：${attachments.map((a) => a.path).join(", ")}`
       : "";
+    // Model/permission selection lives in the store and is mirrored to
+    // localStorage prefs; the transport reads it from there so it stays
+    // independent of React state. The server applies both per prompt.
+    const prefs = readStoredSelection();
     void this.request("session/prompt", {
       sessionId: this.sessionId,
       text: text + extra,
+      ...(prefs.modelId ? { model: prefs.modelId } : {}),
+      ...(prefs.permissionId ? { permission: prefs.permissionId } : {}),
     });
   }
 
@@ -616,6 +622,22 @@ export class RealAdapter implements HarnessAdapter {
 function basename(p: string): string {
   if (!p) return "";
   return p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+
+/** Read the persisted model/permission selection (store mirrors it here). */
+function readStoredSelection(): { modelId?: string; permissionId?: string } {
+  try {
+    const raw = JSON.parse(localStorage.getItem("witness:prefs") ?? "{}") as {
+      modelId?: unknown;
+      permissionId?: unknown;
+    };
+    return {
+      modelId: typeof raw.modelId === "string" ? raw.modelId : undefined,
+      permissionId: typeof raw.permissionId === "string" ? raw.permissionId : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 function extractCommand(argsJson: string): string {

@@ -13,6 +13,7 @@ import { reducer, settleStreaming, type Action } from "./reducer";
 import type { HarnessAdapter } from "../adapters/types";
 import { MockAdapter } from "../adapters/mock/MockAdapter";
 import { RealAdapter } from "../adapters/real/RealAdapter";
+import { DEFAULT_MODEL_ID, DEFAULT_PERMISSION_ID } from "../lib/models";
 
 interface HarnessContextValue {
   state: AppState;
@@ -33,6 +34,8 @@ interface Prefs {
   uiFont: string;
   codeFont: string;
   adapter: "mock" | "real";
+  modelId: string;
+  permissionId: string;
 }
 
 function readPrefs(): Partial<Prefs> {
@@ -61,6 +64,8 @@ function initialPrefs(): Prefs {
     uiFont: saved.uiFont ?? "Inter",
     codeFont: saved.codeFont ?? "JetBrains Mono",
     adapter: saved.adapter ?? envDefault,
+    modelId: saved.modelId ?? DEFAULT_MODEL_ID,
+    permissionId: saved.permissionId ?? DEFAULT_PERMISSION_ID,
   };
 }
 
@@ -73,6 +78,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     uiFont: prefs.current.uiFont,
     codeFont: prefs.current.codeFont,
     adapter: prefs.current.adapter,
+    modelId: prefs.current.modelId,
+    permissionId: prefs.current.permissionId,
   });
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
@@ -128,8 +135,18 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       uiFont: state.uiFont,
       codeFont: state.codeFont,
       adapter: state.adapter,
+      modelId: state.modelId,
+      permissionId: state.permissionId,
     });
-  }, [state.theme, state.density, state.uiFont, state.codeFont, state.adapter]);
+  }, [
+    state.theme,
+    state.density,
+    state.uiFont,
+    state.codeFont,
+    state.adapter,
+    state.modelId,
+    state.permissionId,
+  ]);
 
   const setAdapterKind = useCallback((kind: "mock" | "real") => {
     dispatch({ type: "ui/set_adapter", adapter: kind });

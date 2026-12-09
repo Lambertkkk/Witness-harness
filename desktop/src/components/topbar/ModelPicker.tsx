@@ -1,5 +1,6 @@
-import { Check, ChevronDown } from "lucide-react";
-import * as React from "react";
+import { Check, ChevronDown, Shield } from "lucide-react";
+import { cn } from "../../lib/cn";
+import { MODELS, PERMISSIONS } from "../../lib/models";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,37 +10,54 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 
-/** The one model list for the whole shell (topbar picker + welcome composer). */
-export const MODELS = [
-  { id: "deepseek-flash", label: "deepseek-flash", hint: "快速" },
-  { id: "deepseek-reasoner", label: "deepseek-reasoner", hint: "推理" },
-  { id: "longcat", label: "LongCat-2.5", hint: "长上下文" },
-];
+/**
+ * Shared model/permission menu buttons — the topbar group and the welcome
+ * composer render the same list from the same store selection, differing
+ * only in trigger chrome (passed via className).
+ */
 
-export function ModelPicker({ current }: { current?: string }) {
+export function ModelMenuButton({
+  currentId,
+  onSelect,
+  className,
+  showDefault,
+  align = "start",
+}: {
+  currentId: string;
+  onSelect: (id: string) => void;
+  className?: string;
+  /** Show the muted "default" suffix for the default model (composer style). */
+  showDefault?: boolean;
+  align?: "start" | "end";
+}) {
+  const current = MODELS.find((m) => m.id === currentId);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex h-6 items-center gap-1 rounded-[var(--radius-chip)] px-1.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+          aria-label="选择模型"
+          className={cn(
+            "flex items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+            className,
+          )}
         >
-          <span className="font-medium text-[var(--color-primary)]">{current ?? "未选择"}</span>
-          <ChevronDown size={11} className="opacity-60" />
+          <span className="font-medium text-[var(--color-primary)]">
+            {current?.label ?? currentId ?? "未选择"}
+          </span>
+          {showDefault && currentId === MODELS[0].id && (
+            <span className="text-[var(--color-muted)]">default</span>
+          )}
+          <ChevronDown size={12} className="opacity-60" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[var(--popover-min)]">
+      <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
         <DropdownMenuLabel>模型</DropdownMenuLabel>
         {MODELS.map((m) => (
-          <DropdownMenuItem
-            key={m.id}
-            // Selection is cosmetic until the adapter protocol carries a
-            // model parameter; it must not mutate connection state.
-            onSelect={() => {}}
-          >
+          <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
             <Check
               size={12}
-              className={current === m.id ? "opacity-100" : "opacity-0"}
+              className={currentId === m.id ? "opacity-100" : "opacity-0"}
             />
             <span className="font-code">{m.label}</span>
             <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
@@ -49,38 +67,67 @@ export function ModelPicker({ current }: { current?: string }) {
         ))}
         <DropdownMenuSeparator />
         <div className="px-2 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-          模型切换在真实模式生效
+          选择后对下一轮对话生效
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-const MODES = [
-  { id: "chat", label: "Chat", hint: "只读" },
-  { id: "agent", label: "Agent", hint: "可写工作区" },
-  { id: "full", label: "Full Access", hint: "无限制" },
-];
+export function ModelPicker({
+  currentId,
+  onSelect,
+}: {
+  currentId: string;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <ModelMenuButton
+      currentId={currentId}
+      onSelect={onSelect}
+      className="h-6 rounded-[var(--radius-chip)] px-1.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
+    />
+  );
+}
 
-export function PermissionPicker() {
-  const [mode, setMode] = React.useState("agent");
-  const current = MODES.find((m) => m.id === mode);
+export function PermissionMenuButton({
+  currentId,
+  onSelect,
+  className,
+  withIcon,
+  align = "start",
+}: {
+  currentId: string;
+  onSelect: (id: string) => void;
+  className?: string;
+  withIcon?: boolean;
+  align?: "start" | "end";
+}) {
+  const current = PERMISSIONS.find((m) => m.id === currentId);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex h-6 items-center gap-1 rounded-[var(--radius-chip)] px-1.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+          aria-label="选择权限模式"
+          className={cn(
+            "flex items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+            className,
+          )}
         >
-          <span>{current?.label}</span>
+          {withIcon && <Shield size={14} strokeWidth={1.5} className="shrink-0" />}
+          <span>{current?.label ?? currentId}</span>
           <ChevronDown size={11} className="opacity-60" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[var(--popover-min)]">
+      <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
         <DropdownMenuLabel>权限模式</DropdownMenuLabel>
-        {MODES.map((m) => (
-          <DropdownMenuItem key={m.id} onSelect={() => setMode(m.id)}>
-            <Check size={12} className={mode === m.id ? "opacity-100" : "opacity-0"} />
+        {PERMISSIONS.map((m) => (
+          <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
+            <Check
+              size={12}
+              className={currentId === m.id ? "opacity-100" : "opacity-0"}
+            />
             {m.label}
             <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
               {m.hint}
@@ -92,3 +139,18 @@ export function PermissionPicker() {
   );
 }
 
+export function PermissionPicker({
+  currentId,
+  onSelect,
+}: {
+  currentId: string;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <PermissionMenuButton
+      currentId={currentId}
+      onSelect={onSelect}
+      className="h-6 rounded-[var(--radius-chip)] px-1.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
+    />
+  );
+}

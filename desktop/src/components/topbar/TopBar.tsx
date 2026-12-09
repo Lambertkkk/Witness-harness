@@ -63,9 +63,15 @@ export function TopBar({
           when narrow). Hidden on the empty state — see `empty` above. */}
       {!empty && (
         <div className="no-drag hidden shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[var(--radius-control)] border border-[var(--color-line)] p-0.5 lg:flex">
-          <ModelPicker current={session?.model} />
+          <ModelPicker
+            currentId={state.modelId}
+            onSelect={(id) => dispatch({ type: "ui/set_model", modelId: id })}
+          />
           <span className="h-3 w-px bg-[var(--color-line)]" />
-          <PermissionPicker />
+          <PermissionPicker
+            currentId={state.permissionId}
+            onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
+          />
         </div>
       )}
 

@@ -1,7 +1,6 @@
 import {
   ArrowUp,
   Bug,
-  ChevronDown,
   FileText,
   FolderGit2,
   FolderOpen,
@@ -10,7 +9,6 @@ import {
   Layers,
   Monitor,
   Plus,
-  Shield,
   Terminal,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
@@ -20,7 +18,7 @@ import { estimateTokens, formatTokens } from "../lib/format";
 import { cn } from "../lib/cn";
 import { IconButton } from "../ui/primitives/IconButton";
 import { Logo } from "../ui/primitives/Logo";
-import { MODELS } from "./topbar/ModelPicker";
+import { ModelMenuButton, PermissionMenuButton } from "./topbar/ModelPicker";
 
 /**
  * First-run surface.
@@ -33,10 +31,8 @@ import { MODELS } from "./topbar/ModelPicker";
  * composer gets the whole canvas width.
  */
 export function Welcome() {
-  const { state, adapter } = useHarness();
+  const { state, adapter, dispatch } = useHarness();
   const [value, setValue] = useState("");
-  const [model, setModel] = useState(MODELS[0].id);
-  const [permission, setPermission] = useState("Agent");
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
 
@@ -139,17 +135,12 @@ export function Welcome() {
               className="rounded-full"
               onClick={insertMention}
             />
-            <button
-              type="button"
-              onClick={() =>
-                setPermission((p) => (p === "Agent" ? "Full Access" : p === "Full Access" ? "Chat" : "Agent"))
-              }
-              title="权限模式"
-              className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--color-line)] px-2.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
-            >
-              <Shield size={14} strokeWidth={1.5} />
-              {permission}
-            </button>
+            <PermissionMenuButton
+              withIcon
+              currentId={state.permissionId}
+              onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
+              className="h-8 shrink-0 rounded-full border border-[var(--color-line)] px-2.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
+            />
 
             <span className="ml-auto flex shrink-0 items-center gap-1">
               {tokens > 0 && (
@@ -157,25 +148,13 @@ export function Welcome() {
                   {formatTokens(tokens)} tok
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  setModel((m) => {
-                    const i = MODELS.findIndex((x) => x.id === m);
-                    return MODELS[(i + 1) % MODELS.length].id;
-                  })
-                }
-                title="模型"
-                className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
-              >
-                <span className="font-medium text-[var(--color-primary)]">
-                  {MODELS.find((x) => x.id === model)?.label ?? model}
-                </span>
-                {model === MODELS[0].id && (
-                  <span className="text-[var(--color-muted)]">default</span>
-                )}
-                <ChevronDown size={12} strokeWidth={1.5} className="opacity-60" />
-              </button>
+              <ModelMenuButton
+                currentId={state.modelId}
+                onSelect={(id) => dispatch({ type: "ui/set_model", modelId: id })}
+                showDefault
+                align="end"
+                className="h-8 rounded-full px-2"
+              />
               <button
                 type="button"
                 onClick={submit}

@@ -337,7 +337,22 @@ Electron 下系统用户名待真机确认（清单 P0-6 回归项）。
 验证：浏览器实测代码块五色生效（computed 变量核对），console 0 错误；
 单测新增 4 例（总数以本机 `pnpm test` 为准）。
 
-## 19. 下一步（步骤④续）
+## 19. 模型列表下拉 + 选择真实生效（用户反馈）
+
+- 模型名点击从「静默循环切换」改为真下拉列表；权限 pill 同步改为下拉
+  （此前两者都是无声循环/假状态）。两处触发器共用 `ModelMenuButton` /
+  `PermissionMenuButton`，模型与权限清单收敛到 `lib/models.ts` 单一真源。
+- 选择状态入 store（`modelId`/`permissionId`，持久化进 prefs），Welcome 与
+  顶栏显示同一份；RealAdapter 发送 prompt 时透传两者，服务端
+  `LiveSession.setModel/setPermission` 在 prompt 入口即时切换
+  （`summary()` 新增 permissionMode 供列表回显）；新增 server e2e 断言生效。
+- 顶栏模型菜单里此前误派发 `set_connection` 的副作用已在上轮移除，
+  本轮 onSelect 真正落状态。
+
+验证：浏览器实测下拉打开（三个模型含提示文案）→ 选 LongCat-2.5 → 按钮标签
+即时更新、权限 pill 同样为下拉，console 0 错误；服务端生效待本机 test + 真机确认。
+
+## 20. 下一步（步骤④续）
 
 - 右栏各面板内容层继续下沉样式：Changes 文件行、Files 树、Terminal 头、
   Preview 内部组件统一到 L1/L2（本轮只动了空态）。

@@ -26,10 +26,11 @@
 
 ## P0 — 功能闭环（缺这些不算完整产品，按序做）
 
-- [ ] **P0-1 模型/权限选择真实生效**：前端选择状态入 store（单一真源）→
-  ACP `session/new`/`session/prompt` 透传 model/permission → harness
-  `AcpAdapter` 落到 AgentLoop 配置。Welcome 与顶栏共用同一份状态。
-  验收：Welcome 选 LongCat-2.5 发一轮，server 日志/回答模型一致；顶栏与输入框显示一致。
+- [~] **P0-1 模型/权限选择真实生效**：已接通——选择入 store 单一真源（持久化 prefs），
+  Welcome 与顶栏共用下拉菜单组件；每次 prompt 透传 model/permission，服务端
+  `LiveSession.setModel/setPermission` 即时切换并重建 LLM 适配器；
+  新增 server e2e 覆盖（prompt 带参后 list 汇总反映新模型/权限模式）。
+  待办：Electron 真机确认切换后回答模型确已变化（mock 不校验模型）。
 - [ ] **P0-2 @ 引用真实文件搜索**：server 新增 `witness/files/search` RPC；
   MentionMenu 接真数据（工作区文件索引/防抖），删除 `MOCK_FILES`。
   附件路径在 Electron 下取真实路径：preload 暴露 `webUtils.getPathForFile`

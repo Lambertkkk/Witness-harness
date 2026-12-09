@@ -1,3 +1,5 @@
+import { DEFAULT_MODEL_ID, DEFAULT_PERMISSION_ID } from "../lib/models";
+
 /** ==========================================================================
  * Harness protocol domain model.
  *
@@ -227,6 +229,10 @@ export interface AppState {
   density: "compact" | "comfortable";
   uiFont: string;
   codeFont: string;
+  /** Selected model id (see lib/models MODELS); sent with each prompt. */
+  modelId: string;
+  /** Selected permission id (chat/agent/full); sent with each prompt. */
+  permissionId: string;
   sidebarCollapsed: boolean;
   /** Runtime indicator. */
   runStartedAt: number | null;
@@ -248,6 +254,8 @@ export const EMPTY_STATE: AppState = {
   density: "comfortable",
   uiFont: "Inter",
   codeFont: "JetBrains Mono",
+  modelId: DEFAULT_MODEL_ID,
+  permissionId: DEFAULT_PERMISSION_ID,
   sidebarCollapsed: false,
   runStartedAt: null,
   errorBanner: null,
