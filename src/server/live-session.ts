@@ -4,6 +4,7 @@ import type {
   CallId,
   Config,
   ContentBlock,
+  PermissionMode,
   StreamEvent,
 } from "../core/types.js";
 import { asSessionId } from "../core/types.js";
@@ -248,6 +249,21 @@ export class LiveSession {
     }
   }
 
+  /** Switch the model for subsequent prompts (adapter rebuilt lazily). */
+  setModel(model: string): void {
+    if (model && model !== this.cfg.model) {
+      this.cfg = { ...this.cfg, model };
+      this.adapter = undefined;
+    }
+  }
+
+  /** Switch the permission mode for subsequent prompts. */
+  setPermission(mode: PermissionMode): void {
+    if (mode !== this.cfg.permissionMode) {
+      this.cfg = { ...this.cfg, permissionMode: mode };
+    }
+  }
+
   /** Minimal session metadata for witness/session/list. */
   summary() {
     return {
@@ -255,6 +271,7 @@ export class LiveSession {
       cwd: this.cfg.cwd,
       model: this.cfg.model,
       provider: this.cfg.provider,
+      permissionMode: this.cfg.permissionMode,
       running: this.running,
     };
   }

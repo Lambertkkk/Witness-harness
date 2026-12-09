@@ -249,4 +249,43 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(updates).toContain("你好");
     expect(updates).toContain("完成。");
   });
+
+  it("applies per-prompt model and permission from the client", async () => {
+    scenario = "simple";
+    const { adapter, outbound } = makeAdapter(cfg());
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    await adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: {
+        sessionId: newRes.result.sessionId,
+        text: "你好",
+        model: "deepseek-reasoner",
+        permission: "full",
+      },
+    });
+    await waitFor(() =>
+      outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    await adapter.handle({ id: 4, method: "session/list", params: {} });
+    const listRes = outbound.find(
+      (m) => "id" in m && m.id === 4,
+    ) as {
+      result: {
+        sessions: Array<{ id: string; model: string; permissionMode: string }>;
+      };
+    };
+    const mine = listRes.result.sessions.find((s) => s.id === newRes.result.sessionId);
+    expect(mine?.model).toBe("deepseek-reasoner");
+    expect(mine?.permissionMode).toBe("danger-full-access");
+  });
 });

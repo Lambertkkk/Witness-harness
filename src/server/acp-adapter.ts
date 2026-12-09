@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../core/config.js";
-import type { Config } from "../core/types.js";
+import type { Config, PermissionMode } from "../core/types.js";
 import {
   isRequest,
   JsonLineWriter,
@@ -16,6 +16,13 @@ import { workspaceDiff } from "./diff-service.js";
 import { TerminalService } from "./terminal-service.js";
 
 const PROTOCOL_VERSION = 1;
+
+/** Client permission ids → harness permission modes. */
+const PERMISSION_MAP: Record<string, PermissionMode> = {
+  chat: "read-only",
+  agent: "workspace-write",
+  full: "danger-full-access",
+};
 
 /** The server side of a small ACP-shaped protocol. */
 export class AcpAdapter {
@@ -164,6 +171,12 @@ export class AcpAdapter {
         const attachments = Array.isArray(p.attachments)
           ? (p.attachments as never[])
           : undefined;
+        // Per-prompt model/permission selection from the client.
+        if (typeof p.model === "string" && p.model) session.setModel(p.model);
+        if (typeof p.permission === "string") {
+          const perm = PERMISSION_MAP[p.permission];
+          if (perm) session.setPermission(perm);
+        }
         // Fire-and-forget: prompt acceptance is returned immediately; the
         // actual work streams via session/update notifications, matching ACP v2.
         void session.prompt(text, attachments).catch((e) => {
