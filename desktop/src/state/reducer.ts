@@ -12,7 +12,6 @@ import type {
 /** UI-only actions that are not part of the harness event stream. */
 export type UiAction =
   | { type: "ui/select_session"; sessionId: string }
-  | { type: "ui/set_adapter"; adapter: "mock" | "real" }
   | { type: "ui/set_connection"; connection: AppState["connection"] }
   | { type: "ui/set_theme"; theme: AppState["theme"] }
   | { type: "ui/set_density"; density: AppState["density"] }
@@ -21,11 +20,14 @@ export type UiAction =
   | { type: "ui/set_permission"; permissionId: string }
   | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
   | { type: "ui/set_reasoning"; reasoningId: string }
+  | { type: "ui/add_annotation"; path: string; text: string; line?: number }
+  | { type: "ui/remove_annotation"; path: string; index: number }
+  | { type: "ui/clear_annotations" }
   | { type: "ui/toggle_sidebar" }
   | { type: "ui/set_status_filter"; status: SessionStatus | null }
   | { type: "ui/set_project_filter"; project: string | null }
   | { type: "ui/pin_session"; sessionId: string; pinned: boolean }
-  | { type: "ui/archive_session"; sessionId: string }
+  | { type: "ui/archive_session"; sessionId: string; archived: boolean }
   | { type: "ui/optimistic_user"; text: string; attachments: UserNode["attachments"] }
   | { type: "ui/resolve_approval"; approvalId: string; decision: ApprovalDecision }
   | { type: "ui/set_error_banner"; message: string | null }
@@ -74,9 +76,43 @@ export function reducer(state: AppState, action: Action): AppState {
   // summary-level state (status, tokens) but not their transcript.
   const isActive = (sessionId: string) => state.activeId === sessionId;
 
+  // First content in a session makes it real history (sidebar visibility).
+  if (action.type === "message_delta" && state.sessions[action.sessionId]?.empty) {
+    state = patchSession(state, action.sessionId, { empty: false });
+  }
+
   switch (action.type) {
     case "session_created": {
-      if (state.sessions[action.sessionId]) return state;
+      const existing = state.sessions[action.sessionId];
+      if (existing) {
+        // Already known: a later emit may carry a fresh search snippet
+        // and/or the persisted archive state.
+        const snippetChanged = !!action.snippet && action.snippet !== existing.snippet;
+        const archivedChanged =
+          action.archived !== undefined && action.archived !== existing.archived;
+        const tokensChanged =
+          (action.tokensIn !== undefined && action.tokensIn !== existing.tokensIn) ||
+          (action.tokensOut !== undefined && action.tokensOut !== existing.tokensOut) ||
+          (action.tokensCached !== undefined &&
+            action.tokensCached !== existing.tokensCached);
+        if (!snippetChanged && !archivedChanged && !tokensChanged) return state;
+        return {
+          ...state,
+          sessions: {
+            ...state.sessions,
+            [action.sessionId]: {
+              ...existing,
+              ...(snippetChanged ? { snippet: action.snippet } : {}),
+              ...(archivedChanged ? { archived: action.archived } : {}),
+              ...(action.tokensIn !== undefined ? { tokensIn: action.tokensIn } : {}),
+              ...(action.tokensOut !== undefined ? { tokensOut: action.tokensOut } : {}),
+              ...(action.tokensCached !== undefined
+                ? { tokensCached: action.tokensCached }
+                : {}),
+            },
+          },
+        };
+      }
       return {
         ...state,
         sessions: {
@@ -87,18 +123,36 @@ export function reducer(state: AppState, action: Action): AppState {
             project: action.project,
             cwd: action.cwd,
             model: action.model,
+            snippet: action.snippet,
+            archived: action.archived ?? false,
+            empty: action.empty ?? false,
             status: "idle",
             pinned: false,
             createdAt: action.at,
             updatedAt: action.at,
             diff: [],
-            tokensIn: 0,
-            tokensOut: 0,
+            tokensIn: action.tokensIn ?? 0,
+            tokensOut: action.tokensOut ?? 0,
+            tokensCached: action.tokensCached ?? 0,
           },
         },
         order: [action.sessionId, ...state.order],
-        activeId: state.activeId ?? action.sessionId,
+        activeId: action.activate ? action.sessionId : (state.activeId ?? action.sessionId),
         connection: "open",
+      };
+    }
+
+    case "session_title_changed": {
+      // AI-generated title after the first exchange: rename in place, and
+      // drop any search snippet so the row goes back to a clean title line.
+      const existing = state.sessions[action.sessionId];
+      if (!existing || !action.title.trim()) return state;
+      return {
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [action.sessionId]: { ...existing, title: action.title, snippet: undefined },
+        },
       };
     }
 
@@ -245,6 +299,7 @@ export function reducer(state: AppState, action: Action): AppState {
         toolName: action.toolName,
         reason: action.reason,
         danger: action.danger,
+        turnId: action.turnId,
         status: "waiting",
         at: action.at,
       });
@@ -291,6 +346,75 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "usage": {
+      const session = state.sessions[action.sessionId];
+      if (!session) return state;
+      const withTokens = patchSession(state, action.sessionId, {
+        // Cumulative totals (matches persisted summary semantics).
+        tokensIn: session.tokensIn + action.inputTokens,
+        tokensOut: session.tokensOut + action.outputTokens,
+        tokensCached: session.tokensCached + action.cachedTokens,
+      });
+      if (!isActive(action.sessionId)) return withTokens;
+      const prev = state.lastUsage;
+      const windowSec = prev
+        ? Math.max(0.2, (action.at - prev.at) / 1000)
+        : state.runStartedAt
+          ? Math.max(1, (action.at - state.runStartedAt) / 1000)
+          : 1;
+      return {
+        ...withTokens,
+        lastUsage: {
+          input: action.inputTokens,
+          output: action.outputTokens,
+          cached: action.cachedTokens,
+          speed: action.outputTokens / windowSec,
+          ...(typeof action.firstTokenMs === "number" ? { ttft: action.firstTokenMs } : {}),
+          at: action.at,
+        },
+      };
+    }
+
+    case "files_created": {
+      if (!isActive(action.sessionId) || !action.paths.length) return state;
+      const last = state.nodes[state.nodes.length - 1];
+      if (
+        last?.kind === "files" &&
+        last.paths.length === action.paths.length &&
+        last.paths.every((p, i) => p === action.paths[i])
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        nodes: pushNode(state.nodes, {
+          kind: "files",
+          key: nextKey("files"),
+          paths: action.paths,
+          at: action.at,
+        }),
+      };
+    }
+
+    case "todos_changed": {
+      if (!isActive(action.sessionId)) return state;
+      return { ...state, todos: action.todos };
+    }
+
+    case "notice": {
+      if (!isActive(action.sessionId)) return state;
+      return {
+        ...state,
+        nodes: pushNode(state.nodes, {
+          kind: "notice",
+          key: nextKey("notice"),
+          level: action.level,
+          message: action.message,
+          at: action.at,
+        }),
+      };
+    }
+
     case "error": {
       const next = patchSession(state, action.sessionId, { status: "failed" });
       if (!isActive(action.sessionId)) return next;
@@ -315,25 +439,7 @@ export function reducer(state: AppState, action: Action): AppState {
 function uiReducer(state: AppState, action: UiAction): AppState {
   switch (action.type) {
     case "ui/select_session":
-      return { ...state, activeId: action.sessionId, nodes: [] };
-
-    case "ui/set_adapter":
-      // Switching transports must not mix two event streams: drop every
-      // session, transcript and terminal buffer, then let the new adapter
-      // repopulate from scratch.
-      return {
-        ...state,
-        adapter: action.adapter,
-        connection: "connecting",
-        sessions: {},
-        order: [],
-        activeId: null,
-        nodes: [],
-        terminals: {},
-        activeTerminalId: null,
-        runStartedAt: null,
-        errorBanner: null,
-      };
+      return { ...state, activeId: action.sessionId, nodes: [], lastUsage: null };
 
     case "ui/set_connection":
       return { ...state, connection: action.connection };
@@ -380,9 +486,36 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       return patchSession(state, action.sessionId, { pinned: action.pinned });
 
     case "ui/archive_session": {
-      const next = patchSession(state, action.sessionId, { status: "archived" });
-      return next;
+      const current = state.sessions[action.sessionId];
+      if (!current) return state;
+      return patchSession(state, action.sessionId, {
+        archived: action.archived,
+        status: action.archived ? "archived" : current.status === "archived" ? "idle" : current.status,
+      });
     }
+
+    case "ui/add_annotation": {
+      const text = action.text.trim();
+      if (!text) return state;
+      const existing = state.annotations[action.path] ?? [];
+      const note = action.line ? { text, line: action.line } : { text };
+      return {
+        ...state,
+        annotations: { ...state.annotations, [action.path]: [...existing, note] },
+      };
+    }
+
+    case "ui/remove_annotation": {
+      const existing = state.annotations[action.path] ?? [];
+      const next = existing.filter((_, i) => i !== action.index);
+      const annotations = { ...state.annotations };
+      if (next.length) annotations[action.path] = next;
+      else delete annotations[action.path];
+      return { ...state, annotations };
+    }
+
+    case "ui/clear_annotations":
+      return { ...state, annotations: {} };
 
     case "ui/optimistic_user":
       return {

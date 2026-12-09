@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Plus } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { flattenDiff, parseUnifiedDiff, type FlatDiffRow } from "../../lib/diff";
 import type { DiffFile } from "../../types/harness";
@@ -12,7 +13,13 @@ const OVERSCAN = 12;
  * Long patches are the norm for agent edits, so only the visible window is
  * rendered; the spacer heights keep the scrollbar honest.
  */
-export function DiffView({ file }: { file: DiffFile }) {
+export function DiffView({
+  file,
+  onAnnotateLine,
+}: {
+  file: DiffFile;
+  onAnnotateLine?: (lineNo: number) => void;
+}) {
   const rows = useMemo<FlatDiffRow[]>(() => {
     return flattenDiff(parseUnifiedDiff(file.patch));
   }, [file.patch]);
@@ -62,7 +69,7 @@ export function DiffView({ file }: { file: DiffFile }) {
           }}
         >
           {slice.map((row, i) => (
-            <DiffRow key={start + i} row={row} />
+            <DiffRow key={start + i} row={row} onAnnotateLine={onAnnotateLine} />
           ))}
         </div>
       </div>
@@ -70,7 +77,13 @@ export function DiffView({ file }: { file: DiffFile }) {
   );
 }
 
-function DiffRow({ row }: { row: FlatDiffRow }) {
+function DiffRow({
+  row,
+  onAnnotateLine,
+}: {
+  row: FlatDiffRow;
+  onAnnotateLine?: (lineNo: number) => void;
+}) {
   if (row.kind === "hunk") {
     return (
       <div
@@ -85,10 +98,12 @@ function DiffRow({ row }: { row: FlatDiffRow }) {
   const isAdd = row.kind === "add";
   const isDel = row.kind === "del";
 
+  const lineNo = row.newNo ?? row.oldNo;
+
   return (
     <div
       className={cn(
-        "grid items-center font-code text-[length:var(--code-font-size)]",
+        "group relative grid items-center font-code text-[length:var(--code-font-size)]",
         isAdd && "bg-[var(--color-add-soft)]",
         isDel && "bg-[var(--color-del-soft)]",
       )}
@@ -127,6 +142,17 @@ function DiffRow({ row }: { row: FlatDiffRow }) {
       >
         {row.text || " "}
       </span>
+      {onAnnotateLine && lineNo !== undefined && (
+        <button
+          type="button"
+          aria-label={`在第 ${lineNo} 行添加批注`}
+          title="添加行批注"
+          onClick={() => onAnnotateLine(lineNo)}
+          className="absolute right-1 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded-[var(--radius-chip)] text-[var(--color-muted)] opacity-0 transition-opacity duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)] group-hover:opacity-100"
+        >
+          <Plus size={11} strokeWidth={1.5} />
+        </button>
+      )}
     </div>
   );
 }

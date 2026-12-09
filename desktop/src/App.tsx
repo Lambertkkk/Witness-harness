@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { HarnessProvider, useHarness } from "./state/store";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -10,9 +11,10 @@ import { WorkPanel, type PanelId } from "./components/workpanel/WorkPanel";
 import { Column, ColumnBody, Gutter } from "./components/layout/Column";
 import { Toaster } from "sonner";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
-import { StatusBar } from "./components/StatusBar";
 import { useShortcuts } from "./hooks/useKeyboard";
 import { cn } from "./lib/cn";
+import { OPEN_SETTINGS_EVENT } from "./lib/modelConfig";
+import { OPEN_PREVIEW_EVENT } from "./lib/previewBridge";
 import { LogoOptions } from "./components/LogoOptions";
 
 /** Dev baseline + settings load on demand, keeping them out of the main chunk. */
@@ -66,11 +68,37 @@ export default function App() {
 }
 
 function Shell() {
-  const { state, dispatch, adapter, mock, setAdapterKind } = useHarness();
+  const { state, dispatch, adapter } = useHarness();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [panel, setPanel] = useState<PanelId>("changes");
-  const [dockWidth, setDockWidth] = useState(400);
+  const [panel, setPanel] = useState<PanelId>("overview");
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("witness:sidebar-width"));
+      return v >= 200 && v <= 420 ? v : 260;
+    } catch {
+      return 260;
+    }
+  });
+  const [dockWidth, setDockWidth] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("witness:dock-width"));
+      return v >= 280 && v <= 760 ? v : 400;
+    } catch {
+      return 400;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("witness:sidebar-width", String(sidebarWidth));
+    } catch {}
+  }, [sidebarWidth]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("witness:dock-width", String(dockWidth));
+    } catch {}
+  }, [dockWidth]);
   // The right dock is on-demand (like MiniMax/Codex): the conversation
   // owns the full canvas width until the user opens Changes/Files/
   // Terminal/Preview. A permanently docked 400px column crushes the
@@ -89,6 +117,33 @@ function Shell() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Windows caption-button overlay follows theme + dock state so the
+  // top-right block never shows a mismatched seam.
+  useEffect(() => {
+    window.witness?.setTitleBarTheme?.(state.theme === "light", dockOpen);
+  }, [state.theme, dockOpen]);
+
+  // Model picker asks for settings via a window event (it has no router
+  // access to this dialog's state).
+  useEffect(() => {
+    const open = () => setSettingsOpen(true);
+    window.addEventListener(OPEN_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+  }, []);
+
+  // Conversation deliverable cards ask the shell to open a file preview.
+  useEffect(() => {
+    const open = (e: Event) => {
+      const path = (e as CustomEvent<string>).detail;
+      if (typeof path !== "string" || !path) return;
+      setPreviewPath(path);
+      setPanel("preview");
+      setDockOpen(true);
+    };
+    window.addEventListener(OPEN_PREVIEW_EVENT, open);
+    return () => window.removeEventListener(OPEN_PREVIEW_EVENT, open);
+  }, []);
+
   // Surface transport-level problems as toasts instead of silent state changes.
   const lastError = useRef<string | null>(null);
   useEffect(() => {
@@ -101,9 +156,11 @@ function Shell() {
   }, [state.nodes]);
 
   const newSession = () => {
-    // Real adapter handshakes a fresh session; mock replays the script.
-    setAdapterKind(state.adapter);
+    // Ask the adapter for a fresh session (session/new RPC). Merely
+    // re-setting state cleared the UI into "connecting" forever with
+    // nothing coming back — the old bug.
     dispatch({ type: "ui/reset" });
+    adapter.newSession?.();
   };
 
   const actions = useMemo<PaletteAction[]>(
@@ -113,6 +170,15 @@ function Shell() {
         label: "新建会话",
         group: "会话",
         run: newSession,
+      },
+      {
+        id: "open-overview",
+        label: "打开工作面板总览",
+        group: "面板",
+        run: () => {
+          setPanel("overview");
+          setDockOpen(true);
+        },
       },
       {
         id: "refresh-diff",
@@ -163,19 +229,6 @@ function Shell() {
           }),
       },
       {
-        id: "adapter",
-        label: state.adapter === "mock" ? "切换到实时数据" : "切换到演示数据",
-        group: "数据",
-        run: () => setAdapterKind(state.adapter === "mock" ? "real" : "mock"),
-      },
-      {
-        id: "mock-failure",
-        label: "演示：失败并重试",
-        group: "数据",
-        hint: "mock",
-        run: () => mock?.showFailure(),
-      },
-      {
         id: "settings",
         label: "打开设置",
         group: "视图",
@@ -183,7 +236,7 @@ function Shell() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.adapter, state.theme, state.density, collapsed, mock, dockOpen],
+    [state.theme, state.density, collapsed, dockOpen],
   );
 
   useShortcuts(
@@ -222,7 +275,7 @@ function Shell() {
       <div className="flex min-h-0 flex-1 items-stretch">
         {!collapsed && (
           <>
-            <Column surface="sidebar" width="var(--sidebar-width)">
+            <Column surface="sidebar" width={`${sidebarWidth}px`}>
               <Sidebar
                 onOpenSettings={() => setSettingsOpen(true)}
                 onNewSession={newSession}
@@ -234,16 +287,53 @@ function Shell() {
                 activePanel={dockOpen ? panel : undefined}
               />
             </Column>
-            <Gutter />
+            <Gutter
+              ariaLabel="调整侧栏宽度"
+              onResize={(dx) =>
+                setSidebarWidth((w) => Math.min(420, Math.max(200, w + dx)))
+              }
+              onReset={() => setSidebarWidth(260)}
+            />
           </>
         )}
 
-        <Column surface="canvas">
+        <Column surface="canvas" className="min-w-0">
           <TopBar
             onOpenPalette={() => setPaletteOpen(true)}
             dockOpen={dockOpen}
             onToggleDock={() => setDockOpen((o) => !o)}
           />
+          {state.errorBanner && (
+            <div
+              role="alert"
+              className="flex shrink-0 items-center gap-2 border-b border-[var(--color-danger)]/40 bg-[var(--color-elevated)] px-3 py-1.5"
+            >
+              <AlertTriangle
+                size={14}
+                strokeWidth={1.5}
+                className="shrink-0 text-[var(--color-danger)]"
+              />
+              <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-primary)]">
+                {state.errorBanner}
+              </span>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--color-line)] px-2 py-0.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]"
+              >
+                <RefreshCw size={12} strokeWidth={1.5} />
+                重新连接
+              </button>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => dispatch({ type: "ui/set_error_banner", message: null })}
+                className="shrink-0 text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)]"
+              >
+                <X size={14} strokeWidth={1.5} />
+              </button>
+            </div>
+          )}
           <ColumnBody className="flex flex-col">
             <Conversation />
             {/* The welcome screen owns its own full-size composer, so the
@@ -258,19 +348,26 @@ function Shell() {
               />
             )}
           </ColumnBody>
-          <StatusBar />
         </Column>
 
-        {/* The dock is a work surface, not a fixture: on the empty
-            (welcome) state it only steals width from the one thing the
-            user came to do. It arrives with the first message. */}
-        {state.nodes.length > 0 && dockOpen && (
+        {/* The dock is a work surface, not a fixture: it stays closed on
+            the welcome state until the user explicitly opens a panel
+            (sidebar/tab/slash all set dockOpen) — an explicit click must
+            never land on a dead control. */}
+        {dockOpen && (
           <>
             <Gutter
+              ariaLabel="调整工作面板宽度"
               onResize={(dx) => setDockWidth((w) => Math.min(760, Math.max(280, w - dx)))}
+              onReset={() => setDockWidth(400)}
             />
             <Column surface="dock" width={`${dockWidth}px`}>
-              <WorkPanel active={panel} onChange={setPanel} />
+              <WorkPanel
+                active={panel}
+                onChange={setPanel}
+                previewPath={previewPath}
+                onPreviewPathChange={setPreviewPath}
+              />
             </Column>
           </>
         )}
@@ -281,7 +378,9 @@ function Shell() {
         onOpenChange={setPaletteOpen}
         actions={actions}
       />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <Suspense fallback={null}>
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      </Suspense>
 
       <Toaster
         theme={state.theme}

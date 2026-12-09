@@ -136,4 +136,17 @@
   .drag {
     -webkit-app-region: drag;
   }
+
+  /* Inside a drag region (every column head), interactive elements stay
+     clickable without each wrapper remembering .no-drag: buttons, fields,
+     links and tab/option roles opt out automatically. */
+  .drag button,
+  .drag input,
+  .drag textarea,
+  .drag select,
+  .drag a,
+  .drag [role="button"],
+  .drag [role="tab"] {
+    -webkit-app-region: no-drag;
+  }
 }

@@ -5,6 +5,8 @@ const COMMANDS = [
   { name: "clear", hint: "清空当前对话流" },
   { name: "diff", hint: "刷新并打开变更面板" },
   { name: "terminal", hint: "打开终端面板" },
+  { name: "plugins", hint: "打开插件面板" },
+  { name: "mcp", hint: "打开 MCP 面板" },
   { name: "settings", hint: "打开设置" },
 ];
 

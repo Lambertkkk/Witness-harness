@@ -1,7 +1,7 @@
-import { CornerDownLeft, Paperclip, Square, ArrowUp, Command } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { CornerDownLeft, Database, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
-import { estimateTokens, formatTokens } from "../../lib/format";
+import { estimateTokens, formatElapsed, formatTokens } from "../../lib/format";
 import { modLabel } from "../../hooks/useKeyboard";
 import { useHarness } from "../../state/store";
 import { usePromptHistory } from "../../hooks/usePromptHistory";
@@ -10,17 +10,38 @@ import { IconButton } from "../../ui/primitives/IconButton";
 import { MentionMenu } from "./MentionMenu";
 import type { PanelId } from "../workpanel/WorkPanel";
 
-/** Real filesystem path for a picked/dropped file (Electron webUtils first). */
-function resolveFilePath(file: File): string {
-  const legacy = (file as File & { path?: string }).path;
-  if (legacy) return legacy;
-  try {
-    return window.witness?.getPathForFile?.(file) || file.name;
-  } catch {
-    return file.name;
-  }
-}
+import { appendAttachments, filesToPaths } from "./attachments";
+import { AttachmentChips } from "./AttachmentChips";
 import { SlashMenu } from "./SlashMenu";
+import { ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
+import { providerOfModel } from "../../lib/customModels";
+
+/** One label/value line inside the footer stats popovers. */
+function StatRow({
+  label,
+  value,
+  strong = false,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="shrink-0 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+        {label}
+      </dt>
+      <dd
+        className={cn(
+          "m-0 font-code text-[length:var(--font-size-meta)] tabular-nums",
+          strong ? "text-[var(--color-primary)]" : "text-[var(--color-secondary)]",
+        )}
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}
 
 export function Composer({
   onOpenPanel,
@@ -35,12 +56,41 @@ export function Composer({
   const [menu, setMenu] = useState<null | "mention" | "slash">(null);
   const [menuQuery, setMenuQuery] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [statsOpen, setStatsOpen] = useState<null | "activity" | "usage">(null);
+  const statsRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
 
   const running = state.runStartedAt !== null;
   const connected = state.connection === "open";
+
+  // Stats popover closes on Escape or a pointerdown outside it (DSH-style).
+  useEffect(() => {
+    if (!statsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setStatsOpen(null);
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (statsRef.current && !statsRef.current.contains(e.target as Node)) {
+        setStatsOpen(null);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+    };
+  }, [statsOpen]);
+
+  // Tick once a second while running so the footer elapsed time advances.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [running]);
 
   const searchFiles = useCallback(
     (q: string) => adapter.searchFiles?.(q) ?? Promise.resolve([]),
@@ -51,12 +101,19 @@ export function Composer({
     const text = value.trim();
     // While running, sending queues a follow-up turn (server-side queue).
     if (!text || !connected) return;
-    adapter.sendPrompt(text, attachments);
+    const annEntries = Object.entries(state.annotations).filter(([, notes]) => notes.length);
+    const annBlock = annEntries.length
+      ? `\n\n对以下文件的批注：\n${annEntries.flatMap(([p, notes]) =>
+          notes.map((n) => `- ${p}${n.line !== undefined ? `:L${n.line}` : ""}: ${n.text}`),
+        ).join("\n")}`
+      : "";
+    adapter.sendPrompt(text + annBlock, attachments);
+    if (annEntries.length) dispatch({ type: "ui/clear_annotations" });
     pushHistory(text);
     setValue("");
     setAttachments([]);
     setMenu(null);
-  }, [value, attachments, running, connected, adapter]);
+  }, [value, attachments, connected, adapter, state.annotations, dispatch]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu) {
@@ -114,18 +171,7 @@ export function Composer({
     const replaced = upto.replace(/@([\w./-]*)$/, `@${file} `);
     const next = replaced + rest;
     setValue(next);
-    setAttachments((prev) =>
-      prev.some((a) => a.path === file)
-        ? prev
-        : [
-            ...prev,
-            {
-              path: file,
-              name: file.split("/").at(-1) ?? file,
-              kind: "file" as const,
-            },
-          ],
-    );
+    setAttachments((prev) => appendAttachments(prev, [file]));
     setMenu(null);
     requestAnimationFrame(() => areaRef.current?.focus());
   };
@@ -147,6 +193,14 @@ export function Composer({
         onOpenPanel?.("terminal");
         setValue("");
         break;
+      case "plugins":
+        onOpenPanel?.("plugins");
+        setValue("");
+        break;
+      case "mcp":
+        onOpenPanel?.("mcp");
+        setValue("");
+        break;
       case "settings":
         onOpenSettings?.();
         setValue("");
@@ -158,33 +212,32 @@ export function Composer({
   };
 
   const addPaths = (paths: string[]) => {
-    const clean = paths.map((p) => p.trim()).filter(Boolean);
-    if (!clean.length) return;
-    setAttachments((prev) => [
-      ...prev,
-      ...clean.map((p) => ({
-        path: p,
-        name: p.split(/[\\/]/).at(-1) ?? p,
-        kind: "file" as const,
-      })),
-    ]);
+    setAttachments((prev) => appendAttachments(prev, paths));
   };
 
   const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
-    addPaths(Array.from(e.target.files ?? []).map(resolveFilePath));
+    addPaths(filesToPaths(e.target.files ?? []));
     e.target.value = "";
   };
 
+  const dragCountRef = useRef(0);
+
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    dragCountRef.current = 0;
     setDragging(false);
-    const paths: string[] = [];
-    for (const file of Array.from(e.dataTransfer.files)) {
-      paths.push(resolveFilePath(file));
-    }
+    const paths = filesToPaths(e.dataTransfer.files);
     const text = e.dataTransfer.getData("text/plain");
     if (text && !paths.length) paths.push(text.trim());
     addPaths(paths);
+  };
+
+  // Paste images/files straight from the clipboard (screenshots included).
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length) return;
+    e.preventDefault();
+    addPaths(filesToPaths(files));
   };
 
   const tokens = estimateTokens(value);
@@ -192,20 +245,36 @@ export function Composer({
   return (
     <div className="shrink-0 px-4 pb-2 pt-2">
       <div
-        onDragOver={(e) => {
+        onDragEnter={(e) => {
           e.preventDefault();
+          dragCountRef.current += 1;
           setDragging(true);
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragOver={(e) => e.preventDefault()}
+        onDragLeave={() => {
+          dragCountRef.current = Math.max(0, dragCountRef.current - 1);
+          if (!dragCountRef.current) setDragging(false);
+        }}
         onDrop={onDrop}
+        onPaste={onPaste}
         className={cn(
           "relative mx-auto w-full max-w-[var(--transcript-max)] rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)]",
-          "transition-colors duration-[var(--dur-fast)]",
+          "transition-colors duration-[var(--dur-fast)] focus-within:border-[var(--color-line-strong)]",
           dragging
             ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
             : "border-[var(--color-line)]",
         )}
       >
+        {dragging && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[var(--radius-composer)] border border-dashed border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+          >
+            <span className="text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+              释放以添加文件或图片
+            </span>
+          </div>
+        )}
         {menu === "mention" && (
           <MentionMenu
             query={menuQuery}
@@ -218,28 +287,12 @@ export function Composer({
           <SlashMenu query={menuQuery} onPick={runSlashCommand} onClose={() => setMenu(null)} />
         )}
 
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1 px-2.5 pt-2">
-            {attachments.map((a) => (
-              <span
-                key={a.path}
-                className="inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-1.5 py-0.5 font-code text-[length:var(--font-size-caption)] text-[var(--color-secondary)]"
-              >
-                @{a.name}
-                <button
-                  type="button"
-                  aria-label={`移除 ${a.name}`}
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((x) => x.path !== a.path))
-                  }
-                  className="text-[var(--color-muted)] hover:text-[var(--color-danger)]"
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+        <AttachmentChips
+          attachments={attachments}
+          onRemove={(path) =>
+            setAttachments((prev) => prev.filter((x) => x.path !== path))
+          }
+        />
 
         <input
           ref={fileInputRef}
@@ -259,28 +312,34 @@ export function Composer({
           placeholder={running ? "运行中，可继续输入下一轮" : "描述任务，按 ↑ 调出历史记录"}
           aria-label="输入任务"
           className={cn(
-            "block w-full resize-none bg-transparent px-3 py-2.5 text-[length:var(--font-size-body)] leading-relaxed",
+            "block w-full resize-none bg-transparent px-3.5 py-2 text-[length:var(--font-size-body)] leading-relaxed",
             "text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:outline-none",
           )}
-          style={{ minHeight: 44, maxHeight: 200, fieldSizing: "content" } as React.CSSProperties}
+          style={{ minHeight: 36, maxHeight: 200, fieldSizing: "content" } as React.CSSProperties}
         />
 
-        <div className="flex items-center gap-1.5 px-2 pb-2">
+        <div className="flex items-center gap-1 px-2 pb-2">
           <IconButton
             label="附加文件"
-            icon={Paperclip}
+            icon={Plus}
             className="rounded-full"
             onClick={() => fileInputRef.current?.click()}
           />
+          <PermissionMenuButton
+            withIcon
+            currentId={state.permissionId}
+            onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
+            className="h-8 shrink-0 rounded-full px-2 text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+          />
 
-          <span className="font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+          <span className="font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
             {tokens > 0 ? `${formatTokens(tokens)} tok` : ""}
           </span>
 
-          {/* Right cluster: the send button is ALWAYS present at the far
-              right; while running a stop button sits beside it and sending
-              queues as a follow-up (the server holds a follow queue). */}
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+          {/* Right cluster: model (name + reasoning) like the reference
+              composer, then the always-present send button; while running a
+              stop button sits beside it and sending queues as a follow-up. */}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap text-[length:var(--font-size-caption)] text-[var(--color-muted)] xl:flex">
               <CornerDownLeft size={10} />
               <span>发送</span>
@@ -289,6 +348,22 @@ export function Composer({
               <CornerDownLeft size={10} />
               <span>换行</span>
             </span>
+
+            <ModelMenuButton
+              currentId={state.modelId}
+              reasoningId={state.reasoningId}
+              onReasoningChange={(id) => dispatch({ type: "ui/set_reasoning", reasoningId: id })}
+              onSelect={(id) => {
+                dispatch({ type: "ui/set_model", modelId: id });
+                const p = providerOfModel(id);
+                if (p && p !== state.providerId) {
+                  dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+                }
+              }}
+              align="end"
+              side="top"
+              className="h-8 rounded-full px-2"
+            />
 
             {running && (
               <button
@@ -307,12 +382,12 @@ export function Composer({
               onClick={submit}
               disabled={!value.trim() || !connected}
               aria-label="发送"
-              title="发送"
+              title={connected ? "发送" : "未连接，发送不可用"}
               className={cn(
-                "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors duration-[var(--dur-fast)]",
+                "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
                 value.trim() && connected
-                  ? "bg-[var(--color-accent)] text-[var(--color-base)] hover:opacity-90"
-                  : "bg-[var(--color-active)] text-[var(--color-secondary)]",
+                  ? "bg-[var(--color-accent)] text-[var(--color-base)] shadow-[var(--shadow-card)] hover:opacity-90"
+                  : "bg-[var(--color-active)] text-[var(--color-muted)]",
               )}
             >
               <ArrowUp size={16} strokeWidth={2} />
@@ -327,6 +402,136 @@ export function Composer({
           {modLabel}K 命令面板
         </span>
         {!connected && <span className="text-[var(--color-warning)]">未连接</span>}
+        {running && state.runStartedAt && (
+          <span className="font-code tabular-nums">
+            运行中 {formatElapsed(state.runStartedAt, Date.now())}
+          </span>
+        )}
+        {(() => {
+          const s = state.activeId ? state.sessions[state.activeId] : undefined;
+          const total = (s?.tokensIn ?? 0) + (s?.tokensOut ?? 0);
+          if (!state.lastUsage && total === 0) return null;
+          const turns = state.nodes.filter((n) => n.kind === "user").length;
+          const steps = state.nodes.filter((n) => n.kind === "tool").length;
+          const cacheRate =
+            s && s.tokensIn > 0 ? Math.round((s.tokensCached / s.tokensIn) * 100) : 0;
+          const exact = (n: number) => n.toLocaleString("en-US");
+          // DSH-style compact totals: 798M / 798k, no forced decimal.
+          const compact = (n: number) =>
+            n >= 1_000_000
+              ? `${Math.round(n / 1_000_000)}M`
+              : n >= 100_000
+                ? `${Math.round(n / 1000)}k`
+                : formatTokens(n);
+          const statBtn =
+            "flex items-center gap-1.5 rounded-[var(--radius-chip)] px-1 py-0.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:text-[var(--color-primary)]";
+          return (
+            <div ref={statsRef} className="relative ml-auto hidden shrink-0 md:block">
+              <div className="flex items-center gap-4 whitespace-nowrap">
+                <button
+                  type="button"
+                  data-composer-stat="activity"
+                  aria-expanded={statsOpen === "activity"}
+                  aria-haspopup="dialog"
+                  title="会话统计"
+                  className={statBtn}
+                  onClick={() => setStatsOpen((v) => (v === "activity" ? null : "activity"))}
+                >
+                  <RotateCcw
+                    size={13}
+                    strokeWidth={1.5}
+                    aria-hidden
+                    className="shrink-0 text-[var(--color-muted)]"
+                  />
+                  <span className="tabular-nums">
+                    {turns} 轮 {steps} 步
+                  </span>
+                  {state.lastUsage && (
+                    <>
+                      <span aria-hidden className="text-[var(--color-muted)]">·</span>
+                      <span className="tabular-nums">
+                        {Math.round(state.lastUsage.speed)} tok/s
+                      </span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-composer-stat="usage"
+                  aria-expanded={statsOpen === "usage"}
+                  aria-haspopup="dialog"
+                  title="Token 用量"
+                  className={statBtn}
+                  onClick={() => setStatsOpen((v) => (v === "usage" ? null : "usage"))}
+                >
+                  <Database
+                    size={13}
+                    strokeWidth={1.5}
+                    aria-hidden
+                    className="shrink-0 text-[var(--color-muted)]"
+                  />
+                  <span className="tabular-nums">{compact(total)} tok</span>
+                  <span aria-hidden className="text-[var(--color-muted)]">·</span>
+                  <span>缓存命中</span>
+                  <span className="tabular-nums">{cacheRate}%</span>
+                </button>
+              </div>
+
+              {statsOpen && (
+                <div
+                  role="dialog"
+                  aria-label={statsOpen === "activity" ? "会话统计" : "Token 用量"}
+                  className="absolute bottom-full right-0 z-30 mb-2 w-72 rounded-[var(--radius-card)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-3 shadow-[var(--shadow-menu)]"
+                >
+                  <div className="flex items-center">
+                    <p className="m-0 flex-1 text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
+                      {statsOpen === "activity" ? "会话统计" : "Token 用量"}
+                    </p>
+                    <button
+                      type="button"
+                      aria-label="关闭统计"
+                      onClick={() => setStatsOpen(null)}
+                      className="grid h-6 w-6 place-items-center rounded-[var(--radius-chip)] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+                    >
+                      <X size={13} strokeWidth={1.5} />
+                    </button>
+                  </div>
+                  {statsOpen === "activity" ? (
+                    <dl className="m-0 mt-2 flex flex-col gap-1.5">
+                      <StatRow label="轮次与步数" value={`${turns} 轮 ${steps} 步`} />
+                      <StatRow
+                        label="输出速度（TPS）"
+                        value={state.lastUsage ? `${Math.round(state.lastUsage.speed)} tok/s` : "—"}
+                      />
+                      <StatRow
+                        label="首 token 延迟（TTFT）"
+                        value={
+                          typeof state.lastUsage?.ttft === "number"
+                            ? `${(state.lastUsage.ttft / 1000).toFixed(1)}s`
+                            : "—"
+                        }
+                      />
+                      {state.lastUsage && (
+                        <StatRow
+                          label="本轮输入 / 输出"
+                          value={`↓ ${exact(state.lastUsage.input)} · ↑ ${exact(state.lastUsage.output)}`}
+                        />
+                      )}
+                    </dl>
+                  ) : (
+                    <dl className="m-0 mt-2 flex flex-col gap-1.5">
+                      <StatRow label="累计输入" value={exact(s?.tokensIn ?? 0)} />
+                      <StatRow label="累计输出" value={exact(s?.tokensOut ?? 0)} />
+                      <StatRow label="缓存读取（累计）" value={exact(s?.tokensCached ?? 0)} />
+                      <StatRow label="总计" value={`${exact(total)} tok`} strong />
+                      <StatRow label="缓存命中率" value={`${cacheRate}%`} />
+                    </dl>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

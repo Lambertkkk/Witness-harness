@@ -8,11 +8,15 @@ import {
   Globe,
   Layers,
   Monitor,
+  Paperclip,
   Plus,
   Terminal,
 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { MentionMenu } from "./composer/MentionMenu";
+import { appendAttachments, filesToPaths } from "./composer/attachments";
+import { AttachmentChips } from "./composer/AttachmentChips";
+import type { FileAttachment } from "../types/harness";
 import { useHarness } from "../state/store";
 import { usePromptHistory } from "../hooks/usePromptHistory";
 import { estimateTokens, formatTokens } from "../lib/format";
@@ -20,7 +24,7 @@ import { cn } from "../lib/cn";
 import { IconButton } from "../ui/primitives/IconButton";
 import { Logo } from "../ui/primitives/Logo";
 import { ModelMenuButton, PermissionMenuButton } from "./topbar/ModelPicker";
-import { MODELS } from "../lib/models";
+import { providerOfModel } from "../lib/customModels";
 
 /**
  * First-run surface.
@@ -39,6 +43,9 @@ export function Welcome() {
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
   const [mentionOpen, setMentionOpen] = useState(false);
   const [menuQuery, setMenuQuery] = useState("");
+  const [attachments, setAttachments] = useState<FileAttachment[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const searchFiles = useCallback(
     (q: string) => adapter.searchFiles?.(q) ?? Promise.resolve([]),
@@ -62,19 +69,48 @@ export function Welcome() {
     const upto = value.slice(0, caret);
     const rest = value.slice(caret);
     setValue(upto.replace(/@([\w./-]*)$/, `@${file} `) + rest);
+    setAttachments((prev) => appendAttachments(prev, [file]));
     setMentionOpen(false);
     requestAnimationFrame(() => areaRef.current?.focus());
   };
 
   const tokens = estimateTokens(value);
-  const canSend = value.trim().length > 0;
+  const canSend = value.trim().length > 0 || attachments.length > 0;
+
+  const addPaths = (paths: string[]) => {
+    setAttachments((prev) => appendAttachments(prev, paths));
+  };
+
+  const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    addPaths(filesToPaths(e.target.files ?? []));
+    e.target.value = "";
+  };
+
+  const dragCountRef = useRef(0);
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragCountRef.current = 0;
+    setDragging(false);
+    const paths = filesToPaths(e.dataTransfer.files);
+    const text = e.dataTransfer.getData("text/plain");
+    if (text && !paths.length) paths.push(text.trim());
+    addPaths(paths);
+  };
+
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length) return;
+    e.preventDefault();
+    addPaths(filesToPaths(files));
+  };
 
   // Recent projects come from real session state, not literals.
   const projects = useMemo(() => {
     const byProject = new Map<string, { count: number; last: number; cwd: string }>();
     for (const id of state.order) {
       const s = state.sessions[id];
-      if (!s) continue;
+      if (!s || s.empty || s.archived) continue;
       const prev = byProject.get(s.project);
       byProject.set(s.project, {
         count: (prev?.count ?? 0) + 1,
@@ -90,11 +126,14 @@ export function Welcome() {
 
   const submit = () => {
     const text = value.trim();
-    if (!text) return;
-    adapter.sendPrompt(text, []);
-    pushHistory(text);
+    if (!text && !attachments.length) return;
+    // A prompt with only attachments still needs text for the server;
+    // the attachment paths ride along in the adapter payload either way.
+    adapter.sendPrompt(text || "请查看附加文件", attachments);
+    pushHistory(text || "请查看附加文件");
     setMentionOpen(false);
     setValue("");
+    setAttachments([]);
   };
 
   const insertMention = () => {
@@ -127,7 +166,36 @@ export function Welcome() {
         </h1>
 
         {/* composer: textarea + one toolbar row */}
-        <div className="relative rounded-[var(--radius-composer)] border border-[var(--color-line)] bg-[var(--color-composer)] shadow-[var(--shadow-card)]">
+        <div
+          onDragEnter={(e) => {
+            e.preventDefault();
+            dragCountRef.current += 1;
+            setDragging(true);
+          }}
+          onDragOver={(e) => e.preventDefault()}
+          onDragLeave={() => {
+            dragCountRef.current = Math.max(0, dragCountRef.current - 1);
+            if (!dragCountRef.current) setDragging(false);
+          }}
+          onDrop={onDrop}
+          onPaste={onPaste}
+          className={cn(
+            "relative rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)] transition-colors duration-[var(--dur-fast)] focus-within:border-[var(--color-line-strong)]",
+            dragging
+              ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+              : "border-[var(--color-line)]",
+          )}
+        >
+          {dragging && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[var(--radius-composer)] border border-dashed border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+            >
+              <span className="text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+                释放以添加文件或图片
+              </span>
+            </div>
+          )}
           {mentionOpen && (
             <MentionMenu
               query={menuQuery}
@@ -136,6 +204,20 @@ export function Welcome() {
               onClose={() => setMentionOpen(false)}
             />
           )}
+          <AttachmentChips
+            attachments={attachments}
+            onRemove={(path) =>
+              setAttachments((prev) => prev.filter((x) => x.path !== path))
+            }
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="welcome-file-input"
+            onChange={onPickFiles}
+          />
           <textarea
             ref={areaRef}
             value={value}
@@ -174,6 +256,12 @@ export function Welcome() {
               className="rounded-full"
               onClick={insertMention}
             />
+            <IconButton
+              label="附加文件"
+              icon={Paperclip}
+              className="rounded-full"
+              onClick={() => fileInputRef.current?.click()}
+            />
             <PermissionMenuButton
               withIcon
               currentId={state.permissionId}
@@ -195,7 +283,7 @@ export function Welcome() {
                 }
                 onSelect={(id) => {
                   dispatch({ type: "ui/set_model", modelId: id });
-                  const p = MODELS.find((m) => m.id === id)?.provider;
+                  const p = providerOfModel(id);
                   if (p && p !== state.providerId) {
                     dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
                   }

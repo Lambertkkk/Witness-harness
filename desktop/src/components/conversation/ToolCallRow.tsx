@@ -4,7 +4,6 @@ import { cn } from "../../lib/cn";
 import { formatDuration } from "../../lib/format";
 import type { ToolNode } from "../../types/harness";
 import { Icon } from "../../ui/primitives/Icon";
-import { Text } from "../../ui/primitives/Text";
 import { ToolDot } from "../StatusDot";
 
 const ICONS: Record<string, LucideIcon> = {
@@ -16,29 +15,59 @@ const ICONS: Record<string, LucideIcon> = {
   grep: Search,
 };
 
-function prettifyArgs(args: string): string {
+const VERBS: Record<string, string> = {
+  bash: "执行命令",
+  read_file: "读取文件",
+  write_file: "写入文件",
+  edit_file: "编辑文件",
+  list_dir: "列出目录",
+  grep: "搜索代码",
+};
+
+function truncate(text: string, max = 56): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
+}
+
+/** Human one-line summary of a tool call (never raw JSON). */
+export function summarizeArgs(name: string, args: string): string {
+  let parsed: Record<string, unknown> | undefined;
   try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    const first = Object.entries(parsed)[0];
-    if (!first) return "";
-    const [, v] = first;
-    const text = typeof v === "string" ? v : JSON.stringify(v);
-    return text.length > 72 ? text.slice(0, 72) + "…" : text;
+    parsed = JSON.parse(args) as Record<string, unknown>;
   } catch {
-    return args.length > 72 ? args.slice(0, 72) + "…" : args;
+    return truncate(args);
+  }
+  if (!parsed) return "";
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const base = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
+  switch (name) {
+    case "bash":
+      return truncate(str(parsed["command"]).split(/\r?\n/)[0] ?? "");
+    case "read_file":
+    case "write_file":
+    case "edit_file":
+      return truncate(base(str(parsed["path"])));
+    case "grep":
+      return truncate([str(parsed["pattern"]), base(str(parsed["path"]))].filter(Boolean).join(" "));
+    case "list_dir":
+      return truncate(base(str(parsed["path"])));
+    default: {
+      const first = Object.values(parsed).find((v) => typeof v === "string") ?? "";
+      return truncate(typeof first === "string" ? first : "");
+    }
   }
 }
 
 /**
- * A tool call as one quiet summary line (icon · name · arg preview · status),
- * like a step trace rather than a card. Expanding reveals the parameters and
- * output in a left-ruled detail block, the same language as an expanded
- * reasoning block.
+ * A tool call as one quiet summary line (chevron · status dot · icon · verb ·
+ * human summary · status), in the UI face throughout — raw args/output only
+ * appear in the expanded detail block, in code type.
  */
 export function ToolCallRow({ node }: { node: ToolNode }) {
   const [open, setOpen] = useState(false);
   const IconComponent = ICONS[node.name] ?? Wrench;
-  const preview = prettifyArgs(node.args);
+  const verb = VERBS[node.name] ?? node.name;
+  const summary = summarizeArgs(node.name, node.args);
 
   const statusText =
     node.status === "running"
@@ -76,22 +105,17 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
         />
         <ToolDot status={node.status} />
         <Icon icon={IconComponent} size="sm" className="shrink-0 text-[var(--color-muted)]" />
-        <span className="shrink-0 font-code text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
-          {node.name}
+        <span className="shrink-0 text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+          {verb}
         </span>
-        {preview && (
-          <span className="min-w-0 flex-1 truncate font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
-            {preview}
+        {summary && (
+          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+            {summary}
           </span>
         )}
-        <Text
-          as="span"
-          size="caption"
-          numeric
-          className={cn("ml-auto shrink-0 font-code", statusTone)}
-        >
+        <span className={cn("ml-auto shrink-0 text-[length:var(--font-size-caption)] tabular-nums", statusTone)}>
           {statusText}
-        </Text>
+        </span>
       </button>
 
       {open && (

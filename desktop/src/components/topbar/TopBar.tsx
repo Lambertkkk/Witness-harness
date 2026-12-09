@@ -2,12 +2,11 @@ import { useEffect, useState } from "react";
 import { Command, GitBranch, PanelLeftOpen, PanelRight } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { IS_ELECTRON } from "../../lib/electron";
-import { MODELS } from "../../lib/models";
+import { providerOfModel } from "../../lib/customModels";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { useHarness } from "../../state/store";
-import { basename } from "../../lib/format";
+import { basename, formatTokens } from "../../lib/format";
 import { modLabel } from "../../hooks/useKeyboard";
-import { StatusDot } from "../StatusDot";
 import { ColumnHead } from "../layout/Column";
 import { ModelPicker, PermissionPicker } from "./ModelPicker";
 import { UsageRing } from "./UsageMeter";
@@ -26,7 +25,7 @@ export function TopBar({
   dockOpen?: boolean;
   onToggleDock?: () => void;
 }) {
-  const { state, dispatch, adapter, setAdapterKind } = useHarness();
+  const { state, dispatch, adapter } = useHarness();
 
   const [branch, setBranch] = useState<string | null>(null);
   const cwdKey = state.activeId ? (state.sessions[state.activeId]?.cwd ?? "") : "";
@@ -65,14 +64,30 @@ export function TopBar({
         <span className="min-w-0 truncate whitespace-nowrap text-[length:var(--font-size-body)] font-semibold text-[var(--color-primary)]">
           {project}
         </span>
-        {cwd && (
-          <span
-            className="hidden min-w-0 truncate whitespace-nowrap font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] xl:block"
-            title={cwd}
-          >
-            {basename(cwd)}
-          </span>
-        )}
+        {cwd &&
+          (window.witness?.pickDirectory ? (
+            <button
+              type="button"
+              title={`${cwd}（点击切换工作区）`}
+              aria-label="选择工作区目录"
+              onClick={async () => {
+                const picked = await window.witness?.pickDirectory?.();
+                if (!picked) return;
+                dispatch({ type: "ui/reset" });
+                adapter.newSession?.(picked);
+              }}
+              className="hidden min-w-0 truncate whitespace-nowrap text-left font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)] xl:block"
+            >
+              {basename(cwd)}
+            </button>
+          ) : (
+            <span
+              className="hidden min-w-0 truncate whitespace-nowrap font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] xl:block"
+              title={cwd}
+            >
+              {basename(cwd)}
+            </span>
+          ))}
         {branch && (
           <span
             className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1.5 py-0.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)] md:flex"
@@ -96,7 +111,7 @@ export function TopBar({
             onReasoningChange={(id) => dispatch({ type: "ui/set_reasoning", reasoningId: id })}
             onSelect={(id) => {
               dispatch({ type: "ui/set_model", modelId: id });
-              const p = MODELS.find((m) => m.id === id)?.provider;
+              const p = providerOfModel(id);
               if (p && p !== state.providerId) {
                 dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
               }
@@ -120,19 +135,15 @@ export function TopBar({
         {!empty && <GroupDivider />}
 
         {(session?.tokensIn ?? 0) + (session?.tokensOut ?? 0) > 0 && (
-          <UsageRing tokensIn={session?.tokensIn ?? 0} tokensOut={session?.tokensOut ?? 0} />
-        )}
-
-        {!empty && !import.meta.env.PROD && (
-          <button
-            type="button"
-            onClick={() => setAdapterKind(state.adapter === "mock" ? "real" : "mock")}
-            title="切换数据源"
-            className="flex h-6 items-center gap-1.5 rounded-[var(--radius-chip)] px-1.5 text-[length:var(--font-size-caption)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
-          >
-            <StatusDot status={state.connection === "open" ? "running" : "failed"} size={5} />
-            {state.adapter === "mock" ? "演示" : "实时"}
-          </button>
+          <>
+            <UsageRing tokensIn={session?.tokensIn ?? 0} tokensOut={session?.tokensOut ?? 0} />
+            <span
+              className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]"
+              title="本会话累计 tokens（最新上下文 + 累计输出）"
+            >
+              {formatTokens((session?.tokensIn ?? 0) + (session?.tokensOut ?? 0))} tok
+            </span>
+          </>
         )}
 
         {onToggleDock && !empty && (

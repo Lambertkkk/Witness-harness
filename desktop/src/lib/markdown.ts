@@ -18,7 +18,29 @@ export type MdBlock =
   | { kind: "code"; lang: string; code: string }
   | { kind: "heading"; level: number; text: string }
   | { kind: "list"; ordered: boolean; items: string[] }
-  | { kind: "quote"; text: string };
+  | { kind: "quote"; text: string }
+  | {
+      kind: "table";
+      headers: string[];
+      rows: string[][];
+      aligns: Array<"left" | "center" | "right">;
+    };
+
+const TABLE_SEP_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$/;
+
+function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+function parseAlign(cell: string): "left" | "center" | "right" {
+  const c = cell.trim();
+  if (c.startsWith(":") && c.endsWith(":")) return "center";
+  if (c.endsWith(":")) return "right";
+  return "left";
+}
 
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const UL_RE = /^\s*[-*+]\s+(.*)$/;
@@ -87,6 +109,28 @@ export function parseMarkdown(src: string): MdBlock[] {
       continue;
     }
 
+    // GFM table: header row + separator row of dashes/colons/pipes.
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      TABLE_SEP_RE.test(lines[i + 1]) &&
+      lines[i + 1].includes("-")
+    ) {
+      flushText();
+      const headers = splitTableRow(line);
+      const aligns = splitTableRow(lines[i + 1]).map(parseAlign);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+        const cells = splitTableRow(lines[i]);
+        rows.push(headers.map((_, ci) => cells[ci] ?? ""));
+        i++;
+      }
+      i--;
+      blocks.push({ kind: "table", headers, rows, aligns });
+      continue;
+    }
+
     const ul = UL_RE.exec(line);
     const ol = OL_RE.exec(line);
     if (ul || ol) {
@@ -118,15 +162,16 @@ export function parseMarkdown(src: string): MdBlock[] {
   return blocks;
 }
 
-/** Inline spans for a text block: `code` and **bold**. */
+/** Inline spans for a text block: `code`, **bold**, and [links](https://…). */
 export interface InlineSpan {
-  kind: "text" | "code" | "bold";
+  kind: "text" | "code" | "bold" | "link";
   value: string;
+  href?: string;
 }
 
 export function parseInline(text: string): InlineSpan[] {
   const out: InlineSpan[] = [];
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/g;
   let last = 0;
   let m: RegExpExecArray | null;
 
@@ -135,6 +180,8 @@ export function parseInline(text: string): InlineSpan[] {
     const token = m[0];
     if (token.startsWith("`")) {
       out.push({ kind: "code", value: token.slice(1, -1) });
+    } else if (token.startsWith("[")) {
+      out.push({ kind: "link", value: m[2] ?? "", href: m[3] ?? "" });
     } else {
       out.push({ kind: "bold", value: token.slice(2, -2) });
     }

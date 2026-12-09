@@ -1,52 +1,136 @@
-import { useMemo } from "react";
+import {
+  Eye,
+  FileDiff,
+  Folder,
+  LayoutGrid,
+  ListTodo,
+  Network,
+  PackageOpen,
+  Puzzle,
+  Terminal,
+  type LucideIcon,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { useHarness } from "../../state/store";
-import { cn } from "../../lib/cn";
-import { IS_ELECTRON } from "../../lib/electron";
 import { ColumnBody, ColumnHead } from "../layout/Column";
 import { TabStrip } from "../../ui/composites/TabStrip";
 import { ChangesPanel } from "./ChangesPanel";
 import { FilesPanel } from "./FilesPanel";
+import { DeliverablesPanel } from "./DeliverablesPanel";
+import { McpPanel } from "./McpPanel";
+import { OverviewPanel } from "./OverviewPanel";
+import { PluginsPanel } from "./PluginsPanel";
 import { PreviewPanel } from "./PreviewPanel";
+import { ProgressPanel } from "./ProgressPanel";
 import { TerminalPanel } from "./TerminalPanel";
 
-export type PanelId = "changes" | "files" | "terminal" | "preview";
+export type PanelId =
+  | "overview"
+  | "changes"
+  | "files"
+  | "terminal"
+  | "deliverables"
+  | "preview"
+  | "progress"
+  | "plugins"
+  | "mcp";
 
-const TABS: Array<{ id: PanelId; label: string }> = [
-  { id: "changes", label: "变更" },
-  { id: "files", label: "文件" },
-  { id: "terminal", label: "终端" },
-  { id: "preview", label: "预览" },
+const TABS: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
+  { id: "overview", label: "总览", icon: LayoutGrid },
+  { id: "changes", label: "变更", icon: FileDiff },
+  { id: "files", label: "文件", icon: Folder },
+  { id: "terminal", label: "终端", icon: Terminal },
+  { id: "deliverables", label: "交付物", icon: PackageOpen },
+  { id: "preview", label: "预览", icon: Eye },
+  { id: "progress", label: "进度", icon: ListTodo },
+  { id: "plugins", label: "插件", icon: Puzzle },
+  { id: "mcp", label: "MCP", icon: Network },
 ];
 
 export function WorkPanel({
   active,
   onChange,
+  previewPath: controlledPath,
+  onPreviewPathChange,
 }: {
   active: PanelId;
   onChange: (id: PanelId) => void;
+  /** Controlled preview file (lifted so conversation cards can open it). */
+  previewPath?: string | null;
+  onPreviewPathChange?: (path: string | null) => void;
 }) {
   const { state } = useHarness();
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
   const diffCount = session?.diff.length ?? 0;
+  const [internalPath, setInternalPath] = useState<string | null>(null);
+  const previewPath = controlledPath !== undefined ? controlledPath : internalPath;
+  const setPreviewPath = (path: string | null) => {
+    if (onPreviewPathChange) onPreviewPathChange(path);
+    else setInternalPath(path);
+  };
+  const openPreview = (path: string) => {
+    setPreviewPath(path);
+    onChange("preview");
+  };
 
+  const progressCount = state.todos.filter((t) => t.status !== "completed").length;
   const tabs = useMemo(
-    () => TABS.map((t) => ({ ...t, count: t.id === "changes" ? diffCount : undefined })),
-    [diffCount],
+    () =>
+      TABS.map((t) => ({
+        ...t,
+        count:
+          t.id === "changes" || t.id === "deliverables"
+            ? diffCount
+            : t.id === "progress"
+              ? progressCount || undefined
+              : undefined,
+      })),
+    [diffCount, progressCount],
   );
 
   return (
     <>
       {/* head: fixed 44px, transparent, one 1px bottom divider */}
-      <ColumnHead className={cn("px-1.5", IS_ELECTRON && "pr-36")}>
-        <TabStrip tabs={tabs} value={active} onChange={onChange} ariaLabel="工作面板" />
+      {/* No caption-button reserve here: the icon rail sits left and the
+          window controls overlay the blank drag space at the far right. */}
+      <ColumnHead className="drag px-1.5">
+        <TabStrip
+          tabs={tabs}
+          value={active}
+          onChange={onChange}
+          ariaLabel="工作面板"
+          className="no-drag"
+          iconOnly
+        />
         <span className="sr-only">当前面板 {TABS.find((t) => t.id === active)?.label}</span>
       </ColumnHead>
 
       <ColumnBody>
+        {active === "overview" && (
+          <OverviewPanel
+            onOpenPreview={openPreview}
+            onShowDeliverables={() => onChange("deliverables")}
+          />
+        )}
         {active === "changes" && <ChangesPanel />}
-        {active === "files" && <FilesPanel onLeafClick={() => onChange("changes")} />}
+        {active === "files" && <FilesPanel onLeafClick={openPreview} />}
         {active === "terminal" && <TerminalPanel />}
-        {active === "preview" && <PreviewPanel />}
+        {active === "deliverables" && (
+          <DeliverablesPanel
+            onOpenPreview={openPreview}
+            onShowChanges={() => onChange("changes")}
+          />
+        )}
+        {active === "preview" && (
+          <PreviewPanel
+            path={previewPath}
+            cwd={session?.cwd}
+            onClose={() => setPreviewPath(null)}
+          />
+        )}
+        {active === "progress" && <ProgressPanel />}
+        {active === "plugins" && <PluginsPanel />}
+        {active === "mcp" && <McpPanel />}
       </ColumnBody>
     </>
   );

@@ -4,7 +4,15 @@ import type {
   FileAttachment,
   HarnessEvent,
 } from "../../types/harness";
-import type { HarnessAdapter } from "../types";
+import type { HarnessAdapter, SessionSearchHit } from "../types";
+import type {
+  FileReadResult,
+  McpListResult,
+  McpServerSummary,
+  PluginSummary,
+} from "../../types/harness";
+import { readCachedPluginProviders } from "../../lib/customModels";
+import type { ApprovalRule } from "../../lib/models";
 
 /**
  * Maps harness JSON-RPC traffic onto the UI event contract.
@@ -33,7 +41,7 @@ const nextDeltaId = (prefix: string) => `${prefix}-${++seq}`;
  * message and render one word per paragraph — so the id stays stable until
  * something genuinely interrupts the prose (a tool call, or a new turn).
  */
-class MessageAssembler {
+export class MessageAssembler {
   private assistantId = nextDeltaId("a");
   private reasoningId = nextDeltaId("r");
 
@@ -75,6 +83,52 @@ export function mapUpdate(
     case "turn_start":
       ids.rotate();
       break;
+
+    case "usage": {
+      out.push({
+        type: "usage",
+        sessionId,
+        inputTokens: Number(update.inputTokens ?? 0),
+        outputTokens: Number(update.outputTokens ?? 0),
+        cachedTokens: Number(update.cachedTokens ?? 0),
+        ...(typeof update.firstTokenMs === "number" ? { firstTokenMs: update.firstTokenMs } : {}),
+        at,
+      });
+      break;
+    }
+
+    case "files_created": {
+      const paths = Array.isArray(update.paths)
+        ? update.paths.filter((p): p is string => typeof p === "string" && p.length > 0)
+        : [];
+      if (paths.length) {
+        out.push({ type: "files_created", sessionId, paths, at });
+      }
+      break;
+    }
+
+    case "todos": {
+      const todos = Array.isArray(update.todos)
+        ? update.todos.flatMap((t) => {
+            const o = t as Record<string, unknown>;
+            const content = String(o.content ?? "");
+            return content
+              ? [{ content, status: String(o.status ?? "pending") }]
+              : [];
+          })
+        : [];
+      out.push({ type: "todos_changed", sessionId, todos, at });
+      break;
+    }
+
+    case "session_title": {
+      // Server-generated session name after the first exchange.
+      const title = String(update.title ?? "").trim();
+      if (title) {
+        out.push({ type: "session_title_changed", sessionId, title, at });
+      }
+      break;
+    }
 
     case "user_message": {
       // History replay (session/resume): one full user message per update.
@@ -170,11 +224,19 @@ export function mapUpdate(
       });
       break;
 
-    case "notice":
+    case "notice": {
+      const message = String(update.message ?? "");
+      if (message) {
+        out.push({
+          type: "notice",
+          sessionId,
+          level: update.level === "warn" ? "warn" : "info",
+          message,
+          at,
+        });
+      }
       break;
-
-    case "files_created":
-      break;
+    }
 
     case "truncated":
       out.push({
@@ -233,6 +295,12 @@ export class RealAdapter implements HarnessAdapter {
   private nextId = 1;
   private approvalIds = new Map<string, string>(); // callId -> rpc id
   private unlisten: (() => void) | null = null;
+  private exitUnlisten: (() => void) | null = null;
+  private stderrUnlisten: (() => void) | null = null;
+  /** Last server stderr lines, surfaced in handshake failure advice. */
+  private stderrTail: string[] = [];
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private preferredShell?: string;
   private reconnectAttempts = 0;
   private stopped = false;
   /** Real PTY session id; created lazily when the terminal panel is first used. */
@@ -250,7 +318,7 @@ export class RealAdapter implements HarnessAdapter {
         type: "error",
         sessionId: "",
         message: "未检测到桌面桥接（window.witness）",
-        advice: "RealAdapter 需要在 Electron 中运行；浏览器预览请切到 MockAdapter。",
+        advice: "本地服务需要在 Electron 桌面端中运行；浏览器预览仅供查看布局。",
         retryable: false,
         at: Date.now(),
       });
@@ -258,6 +326,21 @@ export class RealAdapter implements HarnessAdapter {
     }
 
     this.unlisten = bridge.onMessage((line: string) => this.onLine(line));
+    this.exitUnlisten = bridge.onExit(() => this.onServerExit());
+    this.stderrUnlisten =
+      bridge.onServerStderr?.((line) => {
+        this.stderrTail = [...this.stderrTail.slice(-7), line];
+      }) ?? null;
+    // Seed from the main-process buffer: the server started before this
+    // subscription existed, and its first crash lines are the useful ones.
+    void bridge
+      .getServerStderr?.()
+      .then((lines) => {
+        if (Array.isArray(lines) && lines.length) {
+          this.stderrTail = [...lines.slice(-8)];
+        }
+      })
+      .catch(() => {});
     void this.handshake();
   }
 
@@ -276,6 +359,12 @@ export class RealAdapter implements HarnessAdapter {
     }
     this.unlisten?.();
     this.unlisten = null;
+    this.exitUnlisten?.();
+    this.exitUnlisten = null;
+    this.stderrUnlisten?.();
+    this.stderrUnlisten = null;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     // Settle outstanding requests so callers don't sit on a 15s timeout after
     // a transport swap; treat them as cancelled rather than hanging.
     for (const [, resolve] of this.pending) {
@@ -289,7 +378,7 @@ export class RealAdapter implements HarnessAdapter {
 
   sendPrompt(text: string, attachments: FileAttachment[]): void {
     if (!this.sessionId) return;
-    // Optimistic local echo (mirrors MockAdapter): without it the user's
+    // Optimistic local echo: without it the user's
     // own bubble never renders in real mode — the server's turn_start
     // prompt is not mapped to a user node.
     this.emit?.({
@@ -353,7 +442,7 @@ export class RealAdapter implements HarnessAdapter {
     const previous = this.sessionId;
     this.sessionId = sessionId;
     this.ids = new MessageAssembler();
-    void this.request("session/resume", { sessionId }).then((m) => {
+    void this.request("session/resume", { sessionId, limit: 300 }).then((m) => {
       if (m.error && this.sessionId === sessionId) {
         this.sessionId = previous;
         this.emit?.({
@@ -387,6 +476,157 @@ export class RealAdapter implements HarnessAdapter {
     });
   }
 
+  async readFile(path: string, cwd?: string): Promise<FileReadResult | undefined> {
+    if (!window.witness) return undefined;
+    const m = await this.request("witness/files/read", {
+      path,
+      ...(cwd ? { cwd } : {}),
+    });
+    const file = (m.result as { file?: Record<string, unknown> } | undefined)?.file;
+    if (!file || typeof file.absPath !== "string") return undefined;
+    const kind = file.kind === "pdf" || file.kind === "docx" || file.kind === "binary" ? file.kind : "text";
+    return {
+      kind,
+      absPath: file.absPath,
+      size: Number(file.size ?? 0),
+      ...(typeof file.content === "string" ? { content: file.content } : {}),
+      ...(file.truncated === true ? { truncated: true } : {}),
+    };
+  }
+
+  async writeFile(path: string, cwd: string | undefined, content: string): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/files/write", {
+      path,
+      content,
+      ...(cwd ? { cwd } : {}),
+    });
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
+  }
+
+  archiveSession(sessionId: string, archived: boolean): void {
+    void this.request("witness/sessions/archive", { sessionId, archived });
+  }
+
+  async listPlugins(): Promise<PluginSummary[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/plugins/list", {});
+    const plugins = (m.result as { plugins?: unknown } | undefined)?.plugins;
+    if (!Array.isArray(plugins)) return [];
+    return plugins.flatMap((raw) => {
+      const o = raw as Record<string, unknown>;
+      const name = String(o.name ?? "");
+      if (!name) return [];
+      const rawProvider = o.provider as Record<string, unknown> | undefined;
+      const provider =
+        rawProvider && typeof rawProvider.id === "string" && typeof rawProvider.baseURL === "string"
+          ? {
+              id: String(rawProvider.id),
+              label: String(rawProvider.label ?? rawProvider.id),
+              baseURL: String(rawProvider.baseURL),
+              defaultModel: String(rawProvider.defaultModel ?? ""),
+              keyEnv: String(rawProvider.keyEnv ?? ""),
+              keyHint: String(rawProvider.keyHint ?? "sk-..."),
+              keyUrl: String(rawProvider.keyUrl ?? ""),
+              models: Array.isArray(rawProvider.models)
+                ? rawProvider.models.flatMap((m) => {
+                    const mm = m as Record<string, unknown>;
+                    const mid = String(mm.id ?? "");
+                    return mid
+                      ? [{ id: mid, label: String(mm.label ?? mid), hint: String(mm.hint ?? "") }]
+                      : [];
+                  })
+                : [],
+              authAvailable: rawProvider.authAvailable === true,
+              ...(rawProvider.auth && typeof rawProvider.auth === "object"
+                ? {
+                    auth: {
+                      file: String((rawProvider.auth as Record<string, unknown>).file ?? ""),
+                      format:
+                        (rawProvider.auth as Record<string, unknown>).format === "json"
+                          ? ("json" as const)
+                          : ("raw" as const),
+                    },
+                  }
+                : {}),
+            }
+          : undefined;
+      return [
+        {
+          name,
+          version: String(o.version ?? ""),
+          description: String(o.description ?? ""),
+          path: String(o.path ?? ""),
+          source:
+            o.source === "user"
+              ? ("user" as const)
+              : o.source === "bundled"
+                ? ("bundled" as const)
+                : ("workspace" as const),
+          ...(provider ? { provider } : {}),
+        },
+      ];
+    });
+  }
+
+  async listMcpServers(probe: boolean, onlyName?: string): Promise<McpListResult> {
+    if (!window.witness) return { servers: [] };
+    const m = await this.request("witness/mcp/list", {
+      probe,
+      ...(onlyName ? { onlyName } : {}),
+    });
+    const result = m.result as { servers?: unknown; configError?: unknown } | undefined;
+    const rawServers = Array.isArray(result?.servers) ? result.servers : [];
+    const servers: McpServerSummary[] = rawServers.flatMap((raw) => {
+      const o = raw as Record<string, unknown>;
+      const name = String(o.name ?? "");
+      if (!name) return [];
+      return [
+        {
+          name,
+          command: String(o.command ?? ""),
+          ...(typeof o.url === "string" && o.url ? { url: o.url } : {}),
+          args: Array.isArray(o.args)
+            ? o.args.filter((a): a is string => typeof a === "string")
+            : [],
+          envKeys: Array.isArray(o.envKeys)
+            ? o.envKeys.filter((a): a is string => typeof a === "string")
+            : [],
+          connected: typeof o.connected === "boolean" ? o.connected : null,
+          toolCount: Number(o.toolCount ?? 0),
+          source:
+            o.source === "user" || o.source === "workbuddy" || o.source === "codebuddy"
+              ? o.source
+              : ("workspace" as const),
+          ...(typeof o.error === "string" && o.error ? { error: o.error } : {}),
+        },
+      ];
+    });
+    return {
+      servers,
+      ...(typeof result?.configError === "string" && result.configError
+        ? { configError: result.configError }
+        : {}),
+    };
+  }
+
+  async addMcpServer(server: {
+    name: string;
+    command: string;
+    args?: string[];
+    env?: Record<string, string>;
+  }): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/mcp/add", { server });
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
+  }
+
+  async removeMcpServer(name: string): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/mcp/remove", { name });
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
+  }
+
   async listFiles(): Promise<string[]> {
     if (!window.witness) return [];
     const m = await this.request("witness/files/list", {});
@@ -399,6 +639,75 @@ export class RealAdapter implements HarnessAdapter {
     const m = await this.request("witness/git/branch", {});
     const branch = (m.result as { branch?: unknown } | undefined)?.branch;
     return typeof branch === "string" && branch ? branch : null;
+  }
+
+  async searchSessions(query: string): Promise<SessionSearchHit[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/sessions/search", { query });
+    const sessions = (m.result as { sessions?: unknown } | undefined)?.sessions;
+    if (!Array.isArray(sessions)) return [];
+    return sessions.flatMap((raw) => {
+      const s = raw as Record<string, unknown>;
+      const sessionId = String(s.id ?? s.sessionId ?? "");
+      if (!sessionId) return [];
+      const updated =
+        typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) : NaN;
+      return [
+        {
+          sessionId,
+          title: String(s.title || s.firstPrompt || "未命名会话").trim().slice(0, 60),
+          cwd: String(s.cwd ?? ""),
+          model: String(s.model ?? "unknown"),
+          snippet: String(s.snippet ?? ""),
+          at: Number.isFinite(updated) ? updated : Date.now(),
+        },
+      ];
+    });
+  }
+
+  /** Start a fresh session (optionally in another workspace directory). */
+  newSession(cwd?: string): void {
+    const sel = readStoredSelection();
+    void this.request(
+      "session/new",
+      {
+        ...(cwd ? { cwd } : {}),
+        ...(sel.modelId ? { model: sel.modelId } : {}),
+        ...(sel.providerId ? { provider: sel.providerId } : {}),
+        ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
+        ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
+        ...(sel.reasoningId ? { reasoningEffort: sel.reasoningId } : {}),
+      },
+      8000,
+    ).then((m) => {
+      const result = m.result as
+        | { sessionId?: string; cwd?: string; model?: string }
+        | undefined;
+      if (!result?.sessionId) {
+        this.emit?.({
+          type: "error",
+          sessionId: "",
+          message: `新建会话失败：${m.error?.message ?? "未返回 sessionId"}`,
+          retryable: true,
+          at: Date.now(),
+        });
+        return;
+      }
+      this.sessionId = result.sessionId;
+      this.ids = new MessageAssembler();
+      this.emit?.({
+        type: "session_created",
+        sessionId: result.sessionId,
+        title: basename(result.cwd ?? cwd ?? "") || "新会话",
+        project: basename(result.cwd ?? cwd ?? "") || "workspace",
+        cwd: result.cwd ?? cwd ?? "",
+        model: result.model ?? sel.modelId ?? "unknown",
+        at: Date.now(),
+        activate: true,
+        empty: true,
+      });
+      this.refreshDiff();
+    });
   }
 
   refreshDiff(): void {
@@ -427,11 +736,52 @@ export class RealAdapter implements HarnessAdapter {
     void this.request("terminal/resize", { terminalId: this.terminalId, cols, rows });
   }
 
+  async listApprovalRules(): Promise<ApprovalRule[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/approvals/list", {});
+    const rules = (m.result as { rules?: unknown } | undefined)?.rules;
+    if (!Array.isArray(rules)) return [];
+    return rules.flatMap((raw) => {
+      const r = raw as Record<string, unknown>;
+      const key = typeof r.key === "string" ? r.key : "";
+      if (!key) return [];
+      return [
+        {
+          key,
+          name: String(r.name ?? ""),
+          family: String(r.family ?? ""),
+          addedAt: String(r.addedAt ?? ""),
+        },
+      ];
+    });
+  }
+
+  async revokeApprovalRule(key: string): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/approvals/revoke", { key });
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
+  }
+
+  /** Restart the PTY with a chosen shell (undefined = server default). */
+  restartTerminal(shell?: string): void {
+    this.preferredShell = shell || undefined;
+    if (this.terminalId) {
+      void this.request("terminal/close", { terminalId: this.terminalId });
+      this.terminalId = null;
+      this.terminalPending = false;
+    }
+    this.ensureTerminal();
+  }
+
   /** Create the server-side PTY once, then announce it to the UI. */
   ensureTerminal(): void {
     if (this.terminalId || this.terminalPending) return;
     this.terminalPending = true;
-    void this.request("terminal/create", { cols: 80, rows: 24 }).then((m) => {
+    void this.request("terminal/create", {
+      cols: 80,
+      rows: 24,
+      ...(this.preferredShell ? { shell: this.preferredShell } : {}),
+    }).then((m) => {
       this.terminalPending = false;
       const result = m.result as { terminalId?: string } | undefined;
       if (!result?.terminalId) {
@@ -458,12 +808,48 @@ export class RealAdapter implements HarnessAdapter {
 
   /* ---------------- internals ---------------- */
 
+  /** Server process exited mid-session: settle pending calls and re-handshake with backoff. */
+  private onServerExit(): void {
+    if (this.stopped) return;
+    for (const [, resolve] of this.pending) {
+      resolve({ error: { code: -1, message: "server exited" } });
+    }
+    this.pending.clear();
+    this.sessionId = null;
+    this.terminalId = null;
+    this.terminalPending = false;
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    if (this.reconnectAttempts >= 5) {
+      const tail = this.stderrTail.slice(-3).join(" ").slice(0, 240);
+      this.emit?.({
+        type: "error",
+        sessionId: "",
+        message: "多次重连失败",
+        advice: tail
+          ? `服务端记录：${tail}`
+          : "检查 `witness --server` 进程是否仍在运行。",
+        retryable: true,
+        at: Date.now(),
+      });
+      return;
+    }
+    const delay = 250 * Math.pow(2, this.reconnectAttempts++);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.stopped) void this.handshake();
+    }, delay);
+  }
+
   private async handshake(): Promise<void> {
     const emit = this.emit;
     if (!emit) return;
     emit({ type: "status_change", sessionId: "", status: "idle", at: Date.now() });
 
-    const init = await this.request("initialize", {});
+    const init = await this.request("initialize", {}, 8000);
     if (init.error) {
       this.failHandshake(init.error.message);
       return;
@@ -471,7 +857,7 @@ export class RealAdapter implements HarnessAdapter {
 
     // List existing sessions first (live + persisted on the server) so
     // recent tasks are visible after a restart, not just this run's.
-    const listed = await this.request("session/list", {});
+    const listed = await this.request("session/list", {}, 8000);
     const listedSessions = (
       listed.result as { sessions?: unknown[] } | undefined
     )?.sessions;
@@ -492,12 +878,17 @@ export class RealAdapter implements HarnessAdapter {
           project: basename(cwd) || "workspace",
           cwd,
           model: String(s.model ?? "unknown"),
+          archived: s.archived === true,
+          tokensIn: typeof s.tokensIn === "number" ? s.tokensIn : undefined,
+          tokensOut: typeof s.tokensOut === "number" ? s.tokensOut : undefined,
+          tokensCached:
+            typeof s.tokensCached === "number" ? s.tokensCached : undefined,
           at: Number.isFinite(updated) ? updated : Date.now(),
         });
       }
     }
 
-    const created = await this.request("session/new", {});
+    const created = await this.request("session/new", {}, 8000);
     const result = created.result as
       | { sessionId?: string; cwd?: string; model?: string }
       | undefined;
@@ -517,17 +908,21 @@ export class RealAdapter implements HarnessAdapter {
       cwd: result.cwd ?? "",
       model: result.model ?? "unknown",
       at: Date.now(),
+      activate: true,
     });
 
     this.refreshDiff();
   }
 
   private failHandshake(message: string): void {
+    const tail = this.stderrTail.slice(-3).join(" ").slice(0, 240);
     this.emit?.({
       type: "error",
       sessionId: "",
-      message,
-      advice: "确认 harness server 已启动，或切回 MockAdapter 继续看界面。",
+      message: `本地服务连接失败（${message}）`,
+      advice: tail
+        ? `服务端报错：${tail}。修复后点重新连接重试。`
+        : "服务端无响应。稍后点重新连接重试。",
       retryable: true,
       at: Date.now(),
     });
@@ -535,11 +930,14 @@ export class RealAdapter implements HarnessAdapter {
     // Bounded backoff reconnect: 250 → 500 → 1000 → 2000 → 4000ms.
     if (this.stopped) return;
     if (this.reconnectAttempts >= 5) {
+      const tail = this.stderrTail.slice(-3).join(" ").slice(0, 240);
       this.emit?.({
         type: "error",
         sessionId: "",
         message: "多次重连失败",
-        advice: "检查 `witness --server` 进程是否仍在运行。",
+        advice: tail
+          ? `服务端记录：${tail}`
+          : "检查 `witness --server` 进程是否仍在运行。",
         retryable: true,
         at: Date.now(),
       });
@@ -551,15 +949,16 @@ export class RealAdapter implements HarnessAdapter {
     }, delay);
   }
 
-  private request(method: string, params: unknown): Promise<RpcMessage> {
+  private request(method: string, params: unknown, timeoutMs = 15000): Promise<RpcMessage> {
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.pending.set(id, resolve);
       window.witness?.send(JSON.stringify({ id, method, params }));
-      // Never hang the UI on a lost reply.
+      // Never hang the UI on a lost reply. Handshake calls pass a short
+      // timeout so a dead server surfaces in seconds, not 15s per round.
       setTimeout(() => {
         if (this.pending.delete(id)) resolve({ error: { code: -1, message: "timeout" } });
-      }, 15000);
+      }, timeoutMs);
     });
   }
 
@@ -628,6 +1027,7 @@ export class RealAdapter implements HarnessAdapter {
         toolName: String(params.name ?? "tool"),
         reason,
         danger: /rm |rmdir|del |git reset|git clean|drop |truncate/i.test(reason),
+        turnId: typeof params.turnId === "string" ? params.turnId : undefined,
         at: Date.now(),
       });
       return;
@@ -687,7 +1087,11 @@ function readStoredSelection(): {
       baseURL:
         typeof raw.providerBaseURL === "string" && raw.providerBaseURL
           ? raw.providerBaseURL
-          : undefined,
+          : // Plugin providers have no builtin server preset: fall back to
+            // the endpoint declared in their plugin manifest.
+            (providerId
+              ? readCachedPluginProviders().find((p) => p.id === providerId)?.baseURL
+              : undefined),
       apiKey: providerId
         ? (localStorage.getItem(`witness:api-key:${providerId}`) ?? undefined)
         : undefined,

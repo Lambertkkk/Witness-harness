@@ -1,83 +1,233 @@
+import { Check, Copy, ExternalLink, FileText, Pencil, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Globe, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import { useHarness } from "../../state/store";
 import { IconButton } from "../../ui/primitives/IconButton";
+import { Button } from "../../ui/primitives/Button";
 import { EmptyState } from "../../ui/composites/EmptyState";
+import { MarkdownView } from "../conversation/MarkdownView";
+import { DockHead } from "./DockHead";
+import type { FileReadResult } from "../../types/harness";
+import { formatTokens } from "../../lib/format";
 
 /**
- * Preview surface: probes common local dev-server ports and embeds the
- * first reachable one in an iframe. Probing uses `no-cors` — an opaque
- * response still proves something is listening, which is all we need;
- * the iframe itself then loads with its own policies.
+ * File preview surface: Markdown renders (and can be edited + saved back
+ * through the confined workspace write), plain text/code shows as mono
+ * text, PDFs embed via file://, and Office/binary files open externally.
  */
 
-const PROBE_PORTS = [5173, 5174, 3000, 4173, 8080];
-
-async function probePort(port: number): Promise<boolean> {
-  try {
-    await fetch(`http://127.0.0.1:${port}/`, {
-      mode: "no-cors",
-      signal: AbortSignal.timeout(700),
-    });
-    return true;
-  } catch {
-    return false;
-  }
+function toFileUrl(absPath: string): string {
+  if (/^file:\/\//i.test(absPath)) return absPath;
+  const slashed = absPath.replace(/\\/g, "/");
+  const encoded = slashed
+    .replace(/ /g, "%20")
+    .replace(/#/g, "%23")
+    .replace(/\?/g, "%3F");
+  return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
 }
 
-export function PreviewPanel({ url: presetUrl }: { url?: string }) {
-  const [url, setUrl] = useState<string | undefined>(presetUrl);
-  const [probing, setProbing] = useState(!presetUrl);
-  const [nonce, setNonce] = useState(0);
+function baseName(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
+}
 
-  const probe = useCallback(async () => {
-    if (presetUrl) return;
-    setProbing(true);
-    for (const port of PROBE_PORTS) {
-      if (await probePort(port)) {
-        setUrl(`http://127.0.0.1:${port}/`);
-        setProbing(false);
-        return;
+function extOf(p: string): string {
+  const name = baseName(p);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
+
+export function PreviewPanel({
+  path,
+  cwd,
+  onClose,
+}: {
+  path: string | null;
+  cwd?: string;
+  onClose: () => void;
+}) {
+  const { adapter } = useHarness();
+  const [data, setData] = useState<FileReadResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!path) return;
+    setLoading(true);
+    setFailed(false);
+    setEditing(false);
+    try {
+      const result = await adapter.readFile?.(path, cwd);
+      if (!result) {
+        setFailed(true);
+        setData(null);
+      } else {
+        setData(result);
       }
+    } catch {
+      setFailed(true);
+      setData(null);
+    } finally {
+      setLoading(false);
     }
-    setUrl(undefined);
-    setProbing(false);
-  }, [presetUrl]);
+  }, [adapter, path, cwd]);
 
   useEffect(() => {
-    void probe();
-  }, [probe, nonce]);
+    void load();
+  }, [load]);
+
+  const openExternal = async () => {
+    if (!data) return;
+    const err = await window.witness?.openPath?.(data.absPath);
+    if (err) toast.error(`打开失败：${err}`);
+  };
+
+  const copyPath = async () => {
+    if (!data) return;
+    try {
+      await navigator.clipboard.writeText(data.absPath);
+      toast.success("路径已复制");
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
+  const save = async () => {
+    if (!path) return;
+    setSaving(true);
+    const ok = (await adapter.writeFile?.(path, cwd, draft).catch(() => false)) ?? false;
+    setSaving(false);
+    if (ok) {
+      toast.success("已保存");
+      setEditing(false);
+      if (data) setData({ ...data, content: draft });
+    } else {
+      toast.error("保存失败：文件不可写或不在工作区内");
+    }
+  };
+
+  const ext = path ? extOf(path) : "";
+  const isMarkdown = MARKDOWN_EXTS.has(ext);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[var(--color-line)] px-2.5">
-        <Globe size={16} strokeWidth={1.5} className="text-[var(--color-muted)]" />
-        <span className="truncate font-code text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-          {url ? url.replace(/^http:\/\//, "") : probing ? "检测中…" : "未连接"}
-        </span>
-        <IconButton
-          label="重新检测"
-          icon={RefreshCw}
-          iconSize="sm"
-          className="ml-auto"
-          onClick={() => setNonce((n) => n + 1)}
-        />
-      </div>
+      <DockHead
+        meta={
+          path ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate font-code text-[length:var(--font-size-meta)] text-[var(--color-primary)]" title={path}>
+                {baseName(path)}
+              </span>
+              {ext && (
+                <span className="shrink-0 rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1 font-code text-[length:var(--font-size-caption)] uppercase text-[var(--color-muted)]">
+                  {ext}
+                </span>
+              )}
+              {data && (
+                <span className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
+                  {formatTokens(data.size)} B
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+              文件预览
+            </span>
+          )
+        }
+        actions={
+          <>
+            {data?.kind === "text" && !editing && (
+              <IconButton label="编辑文件" icon={Pencil} iconSize="sm" onClick={() => { setDraft(data.content ?? ""); setEditing(true); }} />
+            )}
+            {editing && (
+              <Button size="sm" variant="primary" disabled={saving} onClick={() => void save()}>
+                <Check size={13} strokeWidth={1.5} />
+                {saving ? "保存中…" : "保存"}
+              </Button>
+            )}
+            {data && (
+              <>
+                <IconButton label="在系统中打开" icon={ExternalLink} iconSize="sm" onClick={() => void openExternal()} />
+                <IconButton label="复制文件路径" icon={Copy} iconSize="sm" onClick={() => void copyPath()} />
+              </>
+            )}
+            {path && <IconButton label="关闭预览" icon={X} iconSize="sm" onClick={onClose} />}
+          </>
+        }
+      />
 
-      <div className="min-h-0 flex-1">
-        {url ? (
-          <iframe
-            key={nonce}
-            src={url}
-            title="预览"
-            className="h-full w-full border-0 bg-white"
-            sandbox="allow-scripts allow-same-origin allow-forms"
+      <div className="flex min-h-0 flex-1 flex-col">
+        {!path ? (
+          <EmptyState
+            icon={FileText}
+            text="从「文件」或「交付物」中选择一个文件，在这里预览。Markdown 可直接编辑保存，PDF 内嵌阅读，Word 等在系统应用中打开。"
           />
+        ) : loading ? (
+          <p className="m-0 px-3 py-6 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+            正在读取 {baseName(path)}…
+          </p>
+        ) : failed || !data ? (
+          <EmptyState
+            icon={FileText}
+            text="文件不存在，或不在当前工作区内（预览仅限工作区文件）。"
+            action="重新读取"
+            onAction={() => void load()}
+          />
+        ) : editing ? (
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            aria-label="编辑文件内容"
+            spellCheck={false}
+            className="min-h-0 flex-1 resize-none bg-transparent px-3 py-2.5 font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-primary)] focus:outline-none"
+          />
+        ) : data.kind === "pdf" ? (
+          <iframe
+            src={toFileUrl(data.absPath)}
+            title={baseName(path)}
+            className="h-full w-full flex-1 border-0 bg-white"
+          />
+        ) : data.kind === "docx" && data.content ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <p className="m-0 border-b border-[var(--color-line)] px-3 py-1.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+              已提取正文（表格与图片请在 Word 中查看）
+            </p>
+            <pre className="m-0 whitespace-pre-wrap break-words px-3 py-2.5 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-primary)]">
+              {data.content}
+            </pre>
+          </div>
+        ) : data.kind === "text" ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {data.truncated && (
+              <p className="m-0 border-b border-[var(--color-line)] px-3 py-1.5 text-[length:var(--font-size-caption)] text-[var(--color-warning)]">
+                文件较大，仅显示前 {formatTokens(data.content?.length ?? 0)} 字节（共 {formatTokens(data.size)} B）
+              </p>
+            )}
+            {isMarkdown ? (
+              <div className="px-4 py-3 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-primary)]">
+                <MarkdownView text={data.content ?? ""} />
+              </div>
+            ) : (
+              <pre className="m-0 whitespace-pre-wrap break-words px-3 py-2.5 font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-secondary)]">
+                {data.content ?? ""}
+              </pre>
+            )}
+          </div>
         ) : (
           <EmptyState
-            icon={Globe}
-            text={probing ? "正在检测本地开发服务器…" : "未检测到本地开发服务器（5173/3000 等常见端口）"}
-            action={probing ? undefined : "重新检测"}
-            onAction={() => setNonce((n) => n + 1)}
+            icon={FileText}
+            text={
+              data.kind === "docx"
+                ? "Word 文档无法内嵌渲染，点击下方在系统 Word 中打开（修改后可在此重新预览到最新版）。"
+                : "该文件类型无法内嵌预览，点击下方在系统默认应用中打开。"
+            }
+            action="打开文件"
+            onAction={() => void openExternal()}
           />
         )}
       </div>

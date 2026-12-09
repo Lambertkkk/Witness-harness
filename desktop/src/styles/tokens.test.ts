@@ -116,7 +116,7 @@ describe("column surfaces: monotonic left→right", () => {
 describe("grid constitution", () => {
   it("heads and feet share one height across all columns", () => {
     expect(TOKENS).toMatch(/--col-head-height:\s*44px/);
-    expect(TOKENS).toMatch(/--col-foot-height:\s*32px/);
+    expect(TOKENS).toMatch(/--col-foot-height:\s*38px/);
   });
 
   it("structural segments are transparent by contract", () => {

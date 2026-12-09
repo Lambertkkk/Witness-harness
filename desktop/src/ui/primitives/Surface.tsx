@@ -135,9 +135,13 @@ export function SurfaceFoot({
  */
 export function Gutter({
   onResize,
+  onReset,
   ariaLabel = "调整面板宽度",
 }: {
+  /** Incremental drag delta (pixels since the last move event). */
   onResize?: (deltaX: number) => void;
+  /** Double-click / Home restores the column's default width. */
+  onReset?: () => void;
   ariaLabel?: string;
 }) {
   if (!onResize) {
@@ -160,14 +164,31 @@ export function Gutter({
       style={{ width: 1 }}
       onPointerDown={(e) => {
         e.preventDefault();
-        const startX = e.clientX;
-        const move = (ev: PointerEvent) => onResize(ev.clientX - startX);
+        let lastX = e.clientX;
+        const move = (ev: PointerEvent) => {
+          const dx = ev.clientX - lastX;
+          lastX = ev.clientX;
+          if (dx !== 0) onResize(dx);
+        };
         const up = () => {
           window.removeEventListener("pointermove", move);
           window.removeEventListener("pointerup", up);
         };
         window.addEventListener("pointermove", move);
         window.addEventListener("pointerup", up);
+      }}
+      onDoubleClick={() => onReset?.()}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          onResize(-8);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          onResize(8);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          onReset?.();
+        }
       }}
     >
       {/* widen the hit area without widening the visible line */}

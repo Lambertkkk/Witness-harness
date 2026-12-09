@@ -1,13 +1,17 @@
 /* Electron main process (CommonJS entry). Mirrors electron/main.ts. */
-const { app, BrowserWindow, ipcMain, shell, Menu } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require("electron");
 const { spawn } = require("node:child_process");
-const { existsSync } = require("node:fs");
+const { existsSync, mkdirSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
 let win = null;
 let server = null;
 let serverLineBuf = "";
+// Ring buffer of recent server stderr lines. The server is spawned before
+// the renderer subscribes, so early crash lines would be lost without this;
+// the renderer pulls them at startup via app:server-stderr.
+let serverStderrBuffer = [];
 
 /**
  * Write to a stdio stream without ever throwing. When Electron is launched from
@@ -24,6 +28,59 @@ function safeWrite(stream, text) {
 }
 
 function serverCommand() {
+  // Packaged build: the harness server ships as an extraResource
+  // (electron-builder.yml → <resources>/server, staged by
+  // scripts/stage-server.mjs). Run its built entry with this same Electron
+  // binary in Node mode (ELECTRON_RUN_AS_NODE is set at spawn time).
+  if (app.isPackaged) {
+    const serverDir = path.join(process.resourcesPath, "server");
+    // History must survive reinstalls: the server's default sessions dir is
+    // <cwd>/.harness/sessions, and the resources dir is replaced on upgrade.
+    // Pin packaged sessions to the per-user appData dir (stable across
+    // installs); both env overrides are honored when the user sets them, so
+    // pointing HARNESS_SESSIONS_DIR at a dev checkout's .harness/sessions
+    // makes packaged builds see that history too. The default workspace is
+    // the home directory (the cwd picker can switch per session).
+    // Default workspace: a dedicated empty dir under userData — NOT the home
+    // directory (first-prompt symbol scans over $HOME are pathological).
+    const workspaceDir = path.join(app.getPath("userData"), "workspace");
+    try {
+      mkdirSync(workspaceDir, { recursive: true });
+    } catch {
+      /* server will surface FS errors itself */
+    }
+    // Extra session stores to merge (dev/CLI history recognition): user-level
+    // store always, plus a sibling llm-harness checkout's .harness/sessions
+    // when this unpacked build sits next to one (dev smoke layout).
+    const extraDirs = [path.join(os.homedir(), ".witness", "sessions")];
+    const appDir = path.dirname(app.getAppPath());
+    for (const up of ["../../..", "../../../.."]) {
+      const candidate = path.resolve(
+        appDir,
+        up,
+        "llm-harness",
+        ".harness",
+        "sessions",
+      );
+      if (existsSync(candidate)) extraDirs.push(candidate);
+    }
+    if (process.env.HARNESS_SESSIONS_DIR_EXTRA) {
+      extraDirs.push(...process.env.HARNESS_SESSIONS_DIR_EXTRA.split(path.delimiter));
+    }
+    const env = {
+      HARNESS_SESSIONS_DIR:
+        process.env.HARNESS_SESSIONS_DIR ?? path.join(app.getPath("userData"), "sessions"),
+      HARNESS_CWD: process.env.HARNESS_CWD ?? workspaceDir,
+      HARNESS_WORKSPACE: process.env.HARNESS_WORKSPACE ?? workspaceDir,
+      HARNESS_SESSIONS_DIR_EXTRA: [...new Set(extraDirs)].join(path.delimiter),
+    };
+    return {
+      cmd: process.execPath,
+      args: [path.join(serverDir, "dist", "server", "cli.js")],
+      cwd: serverDir,
+      env,
+    };
+  }
   const override = process.env.WITNESS_SERVER_CMD;
   if (override) {
     const parts = override.split(/\s+/);
@@ -48,6 +105,14 @@ function serverCommand() {
   };
 }
 
+// Bounded auto-restart: if the server dies (crash, bad build), respawn it a
+// few times instead of leaving the renderer in "connecting" forever. The
+// counter resets after the child survives 15s; quitting suppresses restarts.
+let serverQuitting = false;
+let serverRestartCount = 0;
+let serverRestartTimer = null;
+let serverAliveTimer = null;
+
 function startHarnessServer() {
   // Idempotent: one server per app. Anything else would leak a tsx process and
   // a whole PTY tree on every adapter switch.
@@ -56,16 +121,32 @@ function startHarnessServer() {
     // A dead-but-not-reaped reference: drop it before spawning the next one.
     server = null;
   }
-  const { cmd, args, cwd } = serverCommand();
+  const { cmd, args, cwd, env: serverEnv } = serverCommand();
   server = spawn(cmd, args, {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     // process.execPath is electron.exe; make it behave as plain Node for tsx.
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    env: { ...process.env, ...serverEnv, ELECTRON_RUN_AS_NODE: "1" },
   });
+  const pushServerStderr = (line) => {
+    const capped = String(line).trim().slice(0, 300);
+    if (!capped) return;
+    serverStderrBuffer = [...serverStderrBuffer.slice(-19), capped];
+    if (win && !win.isDestroyed()) win.webContents.send("server:stderr", capped);
+  };
   if (server.stderr)
-    server.stderr.on("data", (d) => safeWrite(process.stderr, `[witness-server] ${d}`));
+    server.stderr.on("data", (d) => {
+      const text = d.toString("utf8");
+      safeWrite(process.stderr, `[witness-server] ${text}`);
+      // Forward to the renderer so a packaged server that fails to start
+      // explains itself in the UI instead of an infinite "connecting".
+      for (const line of text.split(/\r?\n/)) pushServerStderr(line);
+    });
+  server.on("error", (err) => {
+    pushServerStderr(`spawn error: ${String(err && err.message ? err.message : err)}`);
+  });
+  pushServerStderr(`spawned server pid=${server.pid} args=${args.join(" ")}`);
   if (server.stdout)
     server.stdout.on("data", (d) => {
       serverLineBuf += d.toString("utf8");
@@ -78,16 +159,36 @@ function startHarnessServer() {
       }
     });
   const child = server;
+  if (serverAliveTimer) clearTimeout(serverAliveTimer);
+  serverAliveTimer = setTimeout(() => {
+    // Survived long enough to count as healthy: forgive past crashes.
+    serverRestartCount = 0;
+  }, 15000);
+  if (serverAliveTimer.unref) serverAliveTimer.unref();
   child.on("exit", (code) => {
     // Only clear the slot if it still points at THIS child: a quick restart
     // could have replaced it, and clobbering that reference leaks a process.
     if (server === child) server = null;
+    pushServerStderr(`server exited code=${code}`);
     if (win) win.webContents.send("server:exit", code);
+    if (serverQuitting) return;
+    serverRestartCount += 1;
+    if (serverRestartCount > 5) {
+      safeWrite(
+        process.stderr,
+        `[witness-server] gave up restarting after ${serverRestartCount} rapid exits (last code ${code})\n`,
+      );
+      return;
+    }
+    serverRestartTimer = setTimeout(startHarnessServer, 800);
+    if (serverRestartTimer.unref) serverRestartTimer.unref();
   });
 }
 
 /** Kill the server child and everything it spawned (PTY shells included). */
 function stopHarnessServer() {
+  serverQuitting = true;
+  if (serverRestartTimer) clearTimeout(serverRestartTimer);
   const child = server;
   server = null;
   if (!child || child.killed) return;
@@ -128,12 +229,12 @@ function createWindow() {
     // Height matches the renderer's 44px column-head row; the renderer
     // reserves the same width at the top-right in Electron (see TopBar).
     ...(process.platform === "win32"
-      ? { titleBarOverlay: { color: "#202020", symbolColor: "#ffffff", height: 44 } }
+      ? { titleBarOverlay: { color: "#e8e8e8", symbolColor: "#171717", height: 44 } }
       : {}),
     // No native File/Edit/View menu: the app has its own 38px titlebar and
     // stacking both would show two chrome rows (v2 §1).
     autoHideMenuBar: true,
-    backgroundColor: "#050505",
+    backgroundColor: "#efefef",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -143,7 +244,12 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   const isDev = process.env.NODE_ENV !== "production" && !app.isPackaged;
   if (isDev) win.loadURL("http://127.0.0.1:5173");
-  else win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  else
+    win
+      .loadFile(path.join(__dirname, "..", "dist", "index.html"))
+      .catch((err) =>
+        safeWrite(process.stderr, `[renderer failed to load] ${String(err)}\n`),
+      );
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: "deny" };
@@ -174,6 +280,36 @@ app.whenReady().then(() => {
 process.on("EPIPE", () => {});
 process.stdout?.on?.("error", () => {});
 process.stderr?.on?.("error", () => {});
+
+/** Native directory picker for workspace switching (TopBar cwd). */
+ipcMain.handle("app:pick-directory", async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ["openDirectory", "createDirectory"],
+  });
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+});
+
+/** Renderer theme → Windows caption-button overlay colors follow it. */
+ipcMain.on("app:titlebar-theme", (_event, light, dockOpen) => {
+  if (!win || win.isDestroyed() || process.platform !== "win32") return;
+  // The overlay sits over the top-right column head: dock surface when the
+  // dock is open, canvas surface when it is not — no visible seam block.
+  const color = light ? (dockOpen ? "#e8e8e8" : "#efefef") : dockOpen ? "#272727" : "#202020";
+  win.setTitleBarOverlay({
+    color,
+    symbolColor: light ? "#171717" : "#ffffff",
+    height: 44,
+  });
+});
+
+/** Open a local file with the OS default application (preview panel). */
+ipcMain.handle("app:open-path", async (_event, target) => {
+  if (typeof target !== "string" || !target.trim()) return "invalid path";
+  return shell.openPath(target);
+});
+
+/** Buffered server stderr lines (startup diagnostics) for the renderer to pull. */
+ipcMain.handle("app:server-stderr", () => serverStderrBuffer);
 
 /** Local (no-login) user info for the sidebar identity row. */
 ipcMain.handle("app:user-info", () => {

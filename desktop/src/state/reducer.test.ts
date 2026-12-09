@@ -147,7 +147,7 @@ describe("reducer: approvals", () => {
 });
 
 describe("reducer: transport isolation", () => {
-  it("switching adapters drops the previous stream entirely", () => {
+  it("reset clears the transcript but keeps sessions", () => {
     let state = applyAll(boot(), [
       {
         type: "message_delta",
@@ -155,17 +155,16 @@ describe("reducer: transport isolation", () => {
         messageId: "a-1",
         role: "assistant",
         channel: "text",
-        delta: "mock 内容",
+        delta: "第一句话",
         at: 0,
       },
     ]);
     expect(state.nodes.length).toBe(1);
 
-    state = reducer(state, { type: "ui/set_adapter", adapter: "real" });
+    state = reducer(state, { type: "ui/reset" });
     expect(state.nodes).toEqual([]);
-    expect(state.sessions).toEqual({});
-    expect(state.activeId).toBeNull();
-    expect(state.connection).toBe("connecting");
+    expect(state.sessions[SESSION]).toBeDefined();
+    expect(state.activeId).toBe(SESSION);
   });
 });
 
@@ -217,5 +216,41 @@ describe("reducer: selection & provider config", () => {
     expect(cleared.nodes).toEqual([]);
     expect(cleared.sessions[SESSION]).toBeDefined();
     expect(cleared.runStartedAt).toBeNull();
+  });
+
+  it("queues per-file annotations and clears them after sending", () => {
+    let state = reducer(EMPTY_STATE, {
+      type: "ui/add_annotation",
+      path: "src/a.ts",
+      text: "这里注意空值",
+    });
+    state = reducer(state, {
+      type: "ui/add_annotation",
+      path: "src/a.ts",
+      text: "补测试",
+    });
+    state = reducer(state, {
+      type: "ui/add_annotation",
+      path: "src/b.ts",
+      text: "另一个文件",
+    });
+    expect(state.annotations["src/a.ts"]).toEqual([
+      { text: "这里注意空值" },
+      { text: "补测试" },
+    ]);
+
+    state = reducer(state, {
+      type: "ui/add_annotation",
+      path: "src/a.ts",
+      text: "这一行有边界问题",
+      line: 42,
+    });
+    expect(state.annotations["src/a.ts"]?.[2]).toEqual({ text: "这一行有边界问题", line: 42 });
+
+    state = reducer(state, { type: "ui/remove_annotation", path: "src/a.ts", index: 0 });
+    expect(state.annotations["src/a.ts"]?.[0]).toEqual({ text: "补测试" });
+
+    state = reducer(state, { type: "ui/clear_annotations" });
+    expect(state.annotations).toEqual({});
   });
 });

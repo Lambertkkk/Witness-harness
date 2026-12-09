@@ -1,7 +1,7 @@
 import { Archive, Pin, PinOff, MoreHorizontal } from "lucide-react";
 import * as React from "react";
 import { cn } from "../../lib/cn";
-import { formatElapsed, formatRelative } from "../../lib/format";
+import { formatElapsed, formatRelative, formatTokens } from "../../lib/format";
 import { useHarness } from "../../state/store";
 import type { SessionSummary } from "../../types/harness";
 import { StatusDot } from "../StatusDot";
@@ -21,7 +21,28 @@ import {
   ContextMenuTrigger,
 } from "../ui/context-menu";
 
-export function SessionRow({ session }: { session: SessionSummary }) {
+function highlightedSnippet(text: string, query?: string): React.ReactNode {
+  if (!query) return text;
+  const idx = text.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="font-medium text-[var(--color-primary)]">
+        {text.slice(idx, idx + query.length)}
+      </span>
+      {text.slice(idx + query.length)}
+    </>
+  );
+}
+
+export function SessionRow({
+  session,
+  highlightQuery,
+}: {
+  session: SessionSummary;
+  highlightQuery?: string;
+}) {
   const { state, dispatch, adapter } = useHarness();
   const active = state.activeId === session.sessionId;
   const running = session.status === "running";
@@ -41,8 +62,11 @@ export function SessionRow({ session }: { session: SessionSummary }) {
       sessionId: session.sessionId,
       pinned: !session.pinned,
     });
-  const archive = () =>
-    dispatch({ type: "ui/archive_session", sessionId: session.sessionId });
+  const toggleArchive = () => {
+    const next = !session.archived;
+    dispatch({ type: "ui/archive_session", sessionId: session.sessionId, archived: next });
+    adapter.archiveSession?.(session.sessionId, next);
+  };
 
   const menuItems = (
     <>
@@ -51,9 +75,9 @@ export function SessionRow({ session }: { session: SessionSummary }) {
         {session.pinned ? "取消置顶" : "置顶"}
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem danger onSelect={archive}>
+      <ContextMenuItem onSelect={toggleArchive}>
         <Archive size={13} />
-        归档
+        {session.archived ? "取消归档" : "归档"}
       </ContextMenuItem>
     </>
   );
@@ -80,7 +104,11 @@ export function SessionRow({ session }: { session: SessionSummary }) {
               ? "bg-[var(--color-hover)] text-[var(--color-primary)]"
               : "text-[var(--color-primary)] hover:bg-[var(--color-hover)]",
           )}
-          style={{ height: "var(--sidebar-item-height)" }}
+          style={
+            session.snippet
+              ? { minHeight: "var(--sidebar-item-height)" }
+              : { height: "var(--sidebar-item-height)" }
+          }
         >
           {/* 2px accent indicator on the selected row, not a full grey block. */}
           {active && (
@@ -91,16 +119,34 @@ export function SessionRow({ session }: { session: SessionSummary }) {
           )}
           <StatusDot status={session.status} />
 
-          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-section)]">
-            {session.pinned && (
-              <Pin
-                size={11}
-                className="mr-1 inline-block -translate-y-px text-[var(--color-muted)]"
-                aria-label="已置顶"
-              />
+          <span className="flex min-w-0 flex-1 flex-col justify-center">
+            <span className="truncate text-[length:var(--font-size-body)]">
+              {session.pinned && (
+                <Pin
+                  size={11}
+                  className="mr-1 inline-block -translate-y-px text-[var(--color-muted)]"
+                  aria-label="已置顶"
+                />
+              )}
+              {session.title || session.sessionId}
+            </span>
+            {session.snippet && (
+              <span className="truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                {highlightedSnippet(session.snippet, highlightQuery)}
+              </span>
             )}
-            {session.title || session.sessionId}
           </span>
+
+          {/* Per-session token total (latest prompt + cumulative output),
+              shown when the session actually consumed tokens. */}
+          {session.tokensOut > 0 && (
+            <span
+              className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]"
+              title={`本会话共 ${formatTokens(session.tokensIn + session.tokensOut)} tokens`}
+            >
+              {formatTokens(session.tokensIn + session.tokensOut)}
+            </span>
+          )}
 
           {/* Model name is only shown on hover so the title keeps its width. */}
           {running && state.runStartedAt && state.activeId === session.sessionId ? (
@@ -129,9 +175,9 @@ export function SessionRow({ session }: { session: SessionSummary }) {
                 {session.pinned ? "取消置顶" : "置顶"}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem danger onSelect={archive}>
+              <DropdownMenuItem onSelect={toggleArchive}>
                 <Archive size={13} />
-                归档
+                {session.archived ? "取消归档" : "归档"}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

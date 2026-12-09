@@ -46,8 +46,21 @@ export type HarnessEvent =
       cwd: string;
       model: string;
       at: number;
+      /** Content-search snippet to show under the title (optional). */
+      snippet?: string;
+      /** Persisted archive state from the server (optional). */
+      archived?: boolean;
+      /** Persisted cumulative token totals (optional). */
+      tokensIn?: number;
+      tokensOut?: number;
+      tokensCached?: number;
+      /** True until the first message lands (sidebar hides empty sessions). */
+      empty?: boolean;
+      /** Make this session active immediately (default: only if none active). */
+      activate?: boolean;
     }
   | { type: "status_change"; sessionId: string; status: SessionStatus; at: number }
+  | { type: "session_title_changed"; sessionId: string; title: string; at: number }
   | {
       type: "message_delta";
       sessionId: string;
@@ -83,6 +96,7 @@ export type HarnessEvent =
       toolName: string;
       reason: string;
       danger: boolean;
+      turnId?: string;
       at: number;
     }
   | {
@@ -93,6 +107,29 @@ export type HarnessEvent =
       at: number;
     }
   | { type: "diff_updated"; sessionId: string; files: DiffFile[]; at: number }
+  | {
+      type: "notice";
+      sessionId: string;
+      level: "info" | "warn";
+      message: string;
+      at: number;
+    }
+  | {
+      type: "usage";
+      sessionId: string;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      firstTokenMs?: number;
+      at: number;
+    }
+  | { type: "files_created"; sessionId: string; paths: string[]; at: number }
+  | {
+      type: "todos_changed";
+      sessionId: string;
+      todos: Array<{ content: string; status: string }>;
+      at: number;
+    }
   | { type: "terminal_created"; terminalId: string; at: number }
   | { type: "terminal_output"; terminalId: string; data: string; at: number }
   | {
@@ -107,6 +144,69 @@ export type HarnessEvent =
 export type HarnessEventType = HarnessEvent["type"];
 
 /* ------------------------------ domain ------------------------------ */
+
+/** One queued file annotation (optionally pinned to a diff line). */
+export interface FileAnnotation {
+  text: string;
+  /** New-file line number in the diff, when pinned from a diff row. */
+  line?: number;
+}
+
+/** Declarative OpenAI-compatible provider a plugin can register. */
+export interface PluginProviderInfo {
+  id: string;
+  label: string;
+  baseURL: string;
+  defaultModel: string;
+  keyEnv: string;
+  keyHint: string;
+  keyUrl: string;
+  models: Array<{ id: string; label: string; hint: string }>;
+  /** Local login-file credential source (token resolved server-side). */
+  auth?: { file: string; format: "raw" | "json"; field?: string };
+  /** True when the auth file exists on this machine right now. */
+  authAvailable?: boolean;
+}
+
+/** One discovered plugin manifest (.harness/plugins/<dir>/plugin.json). */
+export interface PluginSummary {
+  name: string;
+  version: string;
+  description: string;
+  path: string;
+  source: "workspace" | "user" | "bundled";
+  provider?: PluginProviderInfo;
+}
+
+/** One MCP server configured in .harness/mcp.json (env values never shown). */
+export interface McpServerSummary {
+  name: string;
+  command: string;
+  /** Remote HTTP MCP endpoint (streamableHttp entries have no command). */
+  url?: string;
+  args: string[];
+  envKeys: string[];
+  /** null = connection not probed yet. */
+  connected: boolean | null;
+  toolCount: number;
+  error?: string;
+  /** Config file this entry came from. */
+  source: "workspace" | "user" | "workbuddy" | "codebuddy";
+}
+
+export interface McpListResult {
+  servers: McpServerSummary[];
+  configError?: string;
+}
+
+/** Result of a confined workspace file read (preview panel). */
+export interface FileReadResult {
+  kind: "text" | "pdf" | "docx" | "binary";
+  absPath: string;
+  size: number;
+  content?: string;
+  truncated?: boolean;
+}
 
 export interface FileAttachment {
   path: string;
@@ -176,8 +276,25 @@ export interface ApprovalNode {
   toolName: string;
   reason: string;
   danger: boolean;
+  turnId?: string;
   status: "waiting" | "resolved";
   decision?: ApprovalDecision;
+  at: number;
+}
+
+/** Deliverable files created by a turn (inline card under the reply). */
+export interface FilesNode {
+  kind: "files";
+  key: string;
+  paths: string[];
+  at: number;
+}
+
+export interface NoticeNode {
+  kind: "notice";
+  key: string;
+  level: "info" | "warn";
+  message: string;
   at: number;
 }
 
@@ -196,6 +313,8 @@ export type ConversationNode =
   | ReasoningNode
   | ToolNode
   | ApprovalNode
+  | FilesNode
+  | NoticeNode
   | ErrorNode;
 
 export interface SessionSummary {
@@ -208,14 +327,21 @@ export interface SessionSummary {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Content-search snippet, when this entry came from a text search. */
+  snippet?: string;
+  /** Archived on the server (hidden from the list unless searching). */
+  archived?: boolean;
+  /** No message yet — hidden from the sidebar until the first exchange. */
+  empty?: boolean;
   diff: DiffFile[];
   tokensIn: number;
   tokensOut: number;
+  tokensCached: number;
 }
 
 export interface AppState {
-  /** Adapter currently feeding the UI. */
-  adapter: "mock" | "real";
+  /** The one transport feeding the UI (mock mode was removed). */
+  adapter: "real";
   connection: "connecting" | "open" | "closed";
   sessions: Record<string, SessionSummary>;
   order: string[];
@@ -244,14 +370,29 @@ export interface AppState {
   reasoningId: string;
   /** Custom endpoint URL override for the selected provider ("" = preset default). */
   providerBaseURL: string;
+  /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
+  annotations: Record<string, FileAnnotation[]>;
   sidebarCollapsed: boolean;
   /** Runtime indicator. */
   runStartedAt: number | null;
   errorBanner: string | null;
+  /** Latest per-request usage for the ACTIVE session (status bar meters). */
+  lastUsage: {
+    input: number;
+    output: number;
+    cached: number;
+    /** Completion tokens/sec over the last request window. */
+    speed: number;
+    /** Time to first token on the last request (ms), when reported. */
+    ttft?: number;
+    at: number;
+  } | null;
+  /** Current turn's todo list (Progress panel). */
+  todos: Array<{ content: string; status: string }>;
 }
 
 export const EMPTY_STATE: AppState = {
-  adapter: "mock",
+  adapter: "real",
   connection: "connecting",
   sessions: {},
   order: [],
@@ -261,7 +402,7 @@ export const EMPTY_STATE: AppState = {
   activeTerminalId: null,
   statusFilter: null,
   projectFilter: null,
-  theme: "dark",
+  theme: "light",
   density: "comfortable",
   uiFont: "Inter",
   codeFont: "JetBrains Mono",
@@ -270,7 +411,10 @@ export const EMPTY_STATE: AppState = {
   providerId: DEFAULT_PROVIDER_ID,
   reasoningId: DEFAULT_REASONING_ID,
   providerBaseURL: "",
+  annotations: {},
   sidebarCollapsed: false,
   runStartedAt: null,
   errorBanner: null,
+  lastUsage: null,
+  todos: [],
 };

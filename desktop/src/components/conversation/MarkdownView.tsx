@@ -1,0 +1,141 @@
+import { useMemo } from "react";
+import { parseInline, parseMarkdown, type MdBlock } from "../../lib/markdown";
+import { InlineCode } from "../../ui/composites/FileChip";
+import { CodeBlock } from "./CodeBlock";
+
+/** Inline spans: `code`, **bold**, [links](https://…), and plain runs. */
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {parseInline(text).map((span, k) =>
+        span.kind === "code" ? (
+          <InlineCode key={k}>{span.value}</InlineCode>
+        ) : span.kind === "bold" ? (
+          <strong key={k} className="font-semibold">
+            {span.value}
+          </strong>
+        ) : span.kind === "link" ? (
+          <a
+            key={k}
+            href={span.href}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[var(--color-accent)] underline underline-offset-2 transition-opacity hover:opacity-75"
+          >
+            {span.value}
+          </a>
+        ) : (
+          <span key={k}>{span.value}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+function alignClass(align: "left" | "center" | "right" | undefined): string {
+  return align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left";
+}
+
+function MdPiece({ block }: { block: MdBlock }) {
+  switch (block.kind) {
+    case "code":
+      return <CodeBlock lang={block.lang} code={block.code} />;
+
+    case "heading": {
+      const size =
+        block.level <= 2
+          ? "text-[length:var(--font-size-welcome)]"
+          : block.level === 3
+            ? "text-[length:var(--font-size-section)]"
+            : "text-[length:var(--font-size-body)]";
+      return (
+        <p className={`m-0 mb-2 mt-3 text-[var(--color-primary)] font-semibold ${size} first:mt-0`}>
+          <Inline text={block.text} />
+        </p>
+      );
+    }
+
+    case "list":
+      return (
+        <ul className="m-0 mb-2 mr-0 ml-4 list-disc space-y-0.5 pl-1">
+          {block.items.map((item, i) => (
+            <li key={i} className="whitespace-pre-wrap break-words marker:text-[var(--color-muted)]">
+              <Inline text={item} />
+            </li>
+          ))}
+        </ul>
+      );
+
+    case "table":
+      return (
+        <div className="mb-2 overflow-x-auto rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)]">
+          <table className="w-full border-collapse text-[length:var(--font-size-body)]">
+            <thead>
+              <tr>
+                {block.headers.map((h, ci) => (
+                  <th
+                    key={ci}
+                    className={`border-b border-[var(--color-line-strong)] bg-[var(--color-hover)] px-3 py-2 font-semibold text-[var(--color-primary)] ${alignClass(block.aligns[ci])}`}
+                  >
+                    <Inline text={h} />
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, ri) => (
+                <tr
+                  key={ri}
+                  className="transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+                >
+                  {row.map((cell, ci) => (
+                    <td
+                      key={ci}
+                      className={`border-b border-[var(--color-line)] px-3 py-2 text-[var(--color-primary)] last:border-b-0 ${alignClass(block.aligns[ci])}`}
+                    >
+                      <Inline text={cell} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+
+    case "quote":
+      return (
+        <blockquote className="m-0 mb-2 border-l-2 border-[var(--color-line-strong)] pl-3 text-[var(--color-secondary)]">
+          <p className="m-0 whitespace-pre-wrap break-words">
+            <Inline text={block.text} />
+          </p>
+        </blockquote>
+      );
+
+    case "text":
+      return (
+        <>
+          {block.text.split(/\n{2,}/).map((para, j) => (
+            <p
+              key={j}
+              className="m-0 mb-2 last:mb-0 whitespace-pre-wrap break-words"
+            >
+              <Inline text={para} />
+            </p>
+          ))}
+        </>
+      );
+  }
+}
+
+/** Shared markdown rendering for assistant messages and file previews. */
+export function MarkdownView({ text }: { text: string }) {
+  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  return (
+    <>
+      {blocks.map((block, i) => (
+        <MdPiece key={i} block={block} />
+      ))}
+    </>
+  );
+}

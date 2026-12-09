@@ -1,9 +1,17 @@
-import { Terminal as TerminalIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Select as UiSelect } from "../ui/select";
+import { DockHead } from "./DockHead";
 import { useHarness } from "../../state/store";
 import { resolveTheme, type ThemeName } from "../../ui/tokens";
 
 let xtermCssInjected = false;
+
+const SHELLS = [
+  { value: "", label: "自动" },
+  { value: "pwsh.exe", label: "PowerShell 7" },
+  { value: "powershell.exe", label: "PowerShell" },
+  { value: "cmd.exe", label: "CMD" },
+];
 
 /**
  * Terminal surface.
@@ -20,6 +28,7 @@ export function TerminalPanel() {
   );
   const writtenRef = useRef(0);
 
+  const [shell, setShell] = useState("");
   const terminalId = state.activeTerminalId;
   const buffer = terminalId ? (state.terminals[terminalId] ?? []) : [];
   const theme = resolveTheme(state.theme as ThemeName);
@@ -144,18 +153,35 @@ export function TerminalPanel() {
     writtenRef.current = buffer.length;
   }, [buffer]);
 
+  const statusText = !terminalId
+    ? "正在启动…"
+    : buffer.length === 0
+      ? "等待命令"
+      : "已连接";
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-base)]">
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[var(--color-line)] px-2.5">
-        <TerminalIcon size={11} className="text-[var(--color-muted)]" />
-        <span className="font-code text-[length:var(--font-size-group)] text-[var(--color-secondary)]">bash</span>
-        {buffer.length === 0 && (
-          <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-            {terminalId ? "等待命令" : "正在启动"}
+      <DockHead
+        meta={
+          <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            {statusText}
           </span>
-        )}
-      </div>
-      <div className="min-h-0 flex-1 overflow-hidden p-1.5">
+        }
+        actions={
+          <UiSelect
+            className="h-6"
+            value={SHELLS.find((s) => s.value === shell)?.label ?? "自动"}
+            options={SHELLS.map((s) => s.label)}
+            ariaLabel="终端 Shell"
+            onChange={(label) => {
+              const v = SHELLS.find((s) => s.label === label)?.value ?? "";
+              setShell(v);
+              adapter.restartTerminal?.(v || undefined);
+            }}
+          />
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">
         <div ref={hostRef} className="h-full w-full" />
       </div>
     </div>

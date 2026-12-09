@@ -11,7 +11,6 @@ import {
 import { EMPTY_STATE, type AppState, type HarnessEvent } from "../types/harness";
 import { reducer, settleStreaming, type Action } from "./reducer";
 import type { HarnessAdapter } from "../adapters/types";
-import { MockAdapter } from "../adapters/mock/MockAdapter";
 import { RealAdapter } from "../adapters/real/RealAdapter";
 import {
   DEFAULT_MODEL_ID,
@@ -24,9 +23,6 @@ interface HarnessContextValue {
   state: AppState;
   dispatch: (a: Action) => void;
   adapter: HarnessAdapter;
-  setAdapterKind: (kind: "mock" | "real") => void;
-  /** Demo-only helpers exposed so the shell can trigger scripted states. */
-  mock: MockAdapter | null;
 }
 
 const HarnessContext = createContext<HarnessContextValue | null>(null);
@@ -38,7 +34,6 @@ interface Prefs {
   density: AppState["density"];
   uiFont: string;
   codeFont: string;
-  adapter: "mock" | "real";
   modelId: string;
   permissionId: string;
   providerId: string;
@@ -64,15 +59,17 @@ function writePrefs(p: Prefs): void {
 
 function initialPrefs(): Prefs {
   const saved = readPrefs();
-  const envDefault =
-    (import.meta.env.VITE_HARNESS_ADAPTER as "mock" | "real" | undefined) ?? "mock";
   return {
-    theme: saved.theme ?? "dark",
+    theme: saved.theme ?? "light",
     density: saved.density ?? "comfortable",
     uiFont: saved.uiFont ?? "Inter",
     codeFont: saved.codeFont ?? "JetBrains Mono",
-    adapter: saved.adapter ?? envDefault,
-    modelId: saved.modelId ?? DEFAULT_MODEL_ID,
+    // Migrate the display-name id stored by the brief rename experiment
+    // back to the wire id (label shows deepseek-v4.1-flash regardless).
+    modelId:
+      saved.modelId === "deepseek-v4.1-flash"
+        ? DEFAULT_MODEL_ID
+        : (saved.modelId ?? DEFAULT_MODEL_ID),
     permissionId: saved.permissionId ?? DEFAULT_PERMISSION_ID,
     providerId: saved.providerId ?? DEFAULT_PROVIDER_ID,
     reasoningId: saved.reasoningId ?? DEFAULT_REASONING_ID,
@@ -88,7 +85,6 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     density: prefs.current.density,
     uiFont: prefs.current.uiFont,
     codeFont: prefs.current.codeFont,
-    adapter: prefs.current.adapter,
     modelId: prefs.current.modelId,
     permissionId: prefs.current.permissionId,
     providerId: prefs.current.providerId,
@@ -105,24 +101,35 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (e.type === "status_change" && (e.status === "idle" || e.status === "completed")) {
       dispatch({ type: "ui/settle_streaming" });
     }
+    // Transport-level signals (no session): connection state follows the
+    // real handshake, and failures become a visible banner instead of an
+    // endless skeleton. A created session means the server answered.
+    if (e.type === "session_created") {
+      dispatch({ type: "ui/set_connection", connection: "open" });
+      dispatch({ type: "ui/set_error_banner", message: null });
+    }
+    if (e.type === "error" && e.sessionId === "") {
+      dispatch({ type: "ui/set_connection", connection: "closed" });
+      dispatch({
+        type: "ui/set_error_banner",
+        message: e.advice ? `${e.message} ${e.advice}` : e.message,
+      });
+    }
   };
 
-  const buildAdapter = useCallback((kind: "mock" | "real"): HarnessAdapter => {
-    return kind === "real" ? new RealAdapter() : new MockAdapter();
-  }, []);
+  const buildAdapter = useCallback((): HarnessAdapter => new RealAdapter(), []);
 
-  // Boot + restart when the adapter kind changes. Reads state.adapter (not the
-  // boot-time pref) so a runtime switch really rebuilds the transport.
+  // Boot the single real transport once. Connection starts as "connecting"
+  // and flips to "open" on the first session_created (handshake answered).
   useEffect(() => {
-    const adapter = buildAdapter(state.adapter);
+    const adapter = buildAdapter();
     adapterRef.current = adapter;
     adapter.start((e) => emitRef.current(e));
-    dispatch({ type: "ui/set_connection", connection: "open" });
     return () => {
       adapter.stop();
       adapterRef.current = null;
     };
-  }, [buildAdapter, state.adapter]);
+  }, [buildAdapter]);
 
   // Persist prefs and reflect them on <html>.
   useEffect(() => {
@@ -148,7 +155,6 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       density: state.density,
       uiFont: state.uiFont,
       codeFont: state.codeFont,
-      adapter: state.adapter,
       modelId: state.modelId,
       permissionId: state.permissionId,
       providerId: state.providerId,
@@ -160,7 +166,6 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.density,
     state.uiFont,
     state.codeFont,
-    state.adapter,
     state.modelId,
     state.permissionId,
     state.providerId,
@@ -168,21 +173,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.providerBaseURL,
   ]);
 
-  const setAdapterKind = useCallback((kind: "mock" | "real") => {
-    dispatch({ type: "ui/set_adapter", adapter: kind });
-  }, []);
-
   const value = useMemo<HarnessContextValue>(
     () => ({
       state,
       dispatch,
       adapter:
         adapterRef.current ??
-        ({ kind: "mock", start() {}, stop() {} } as unknown as HarnessAdapter),
-      setAdapterKind,
-      mock: adapterRef.current instanceof MockAdapter ? adapterRef.current : null,
+        ({ kind: "real", start() {}, stop() {} } as unknown as HarnessAdapter),
     }),
-    [state, setAdapterKind],
+    [state],
   );
 
   return <HarnessContext.Provider value={value}>{children}</HarnessContext.Provider>;

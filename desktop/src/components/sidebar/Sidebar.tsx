@@ -2,12 +2,12 @@ import {
   ChevronDown,
   ChevronRight,
   Command,
-  FileDiff,
   FolderGit2,
-  FolderTree,
-  Globe,
+  Network,
+  PackageOpen,
   PanelLeftClose,
   Plus,
+  Puzzle,
   Search,
   Settings,
   Terminal,
@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getProfileName, PROFILE_CHANGED_EVENT } from "../../lib/profile";
 import { cn } from "../../lib/cn";
 import { useHarness } from "../../state/store";
+import { basename } from "../../lib/format";
 import { modLabel } from "../../hooks/useKeyboard";
 import type { SessionSummary } from "../../types/harness";
 import { IconButton } from "../../ui/primitives/IconButton";
@@ -40,7 +41,8 @@ export function Sidebar({
   /** Currently open dock panel, highlighted in the nav; undefined = dock closed. */
   activePanel?: PanelId;
 }) {
-  const { state, dispatch } = useHarness();
+  const { state, dispatch, adapter } = useHarness();
+
   const [profileName, setProfileName] = useState(getProfileName);
   const [osUsername, setOsUsername] = useState<string | null>(null);
 
@@ -69,6 +71,38 @@ export function Sidebar({
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
 
+  // Content search: debounced server-side hits merge into the list as
+  // summarized sessions carrying a snippet (reducer dedups by id).
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      adapter
+        .searchSessions?.(q)
+        .then((hits) => {
+          if (!alive) return;
+          for (const h of hits) {
+            dispatch({
+              type: "session_created",
+              sessionId: h.sessionId,
+              title: h.title,
+              project: basename(h.cwd) || "workspace",
+              cwd: h.cwd,
+              model: h.model,
+              snippet: h.snippet,
+              at: h.at,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query, adapter, dispatch]);
+
   const loading = state.connection === "connecting" && state.order.length === 0;
 
   const visible = useMemo(() => {
@@ -76,7 +110,11 @@ export function Sidebar({
       .map((id) => state.sessions[id])
       .filter((s): s is SessionSummary => Boolean(s));
 
-    let list = all;
+    // Archived and never-conversed sessions are out of the way by default;
+    // archived ones reappear while searching (to unarchive from the menu).
+    let list = query.trim()
+      ? all.filter((s) => !s.empty)
+      : all.filter((s) => !s.archived && !s.empty);
     if (query.trim()) {
       const q = query.trim().toLowerCase();
       list = list.filter(
@@ -115,12 +153,12 @@ export function Sidebar({
   return (
     <>
       {/* head: fixed 44px, transparent, single 1px bottom divider */}
-      <ColumnHead className="gap-1 px-2">
+      <ColumnHead className="drag gap-1 px-2">
         <Logo className="ml-1 h-5 w-5 text-[var(--color-primary)]" />
         <span className="px-1.5 text-[length:var(--font-size-meta)] font-semibold tracking-tight text-[var(--color-primary)]">
           Witness
         </span>
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className="no-drag ml-auto flex items-center gap-0.5">
           <IconButton
             label="搜索会话"
             icon={Search}
@@ -161,7 +199,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={onNewSession}
-          className="mb-1 flex w-full items-center gap-2 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] text-left text-[length:var(--font-size-section)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+          className="mb-1 flex w-full items-center gap-2 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] text-left text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
           style={{ height: "var(--sidebar-item-height)" }}
         >
           <Plus size={16} strokeWidth={1.5} className="shrink-0 text-[var(--color-primary)]" />
@@ -172,28 +210,28 @@ export function Sidebar({
         <nav aria-label="快捷入口" className="mb-3 flex flex-col gap-px">
           <NavRow icon={Command} label="命令面板" hint={`${modLabel}K`} onClick={onOpenPalette} />
           <NavRow
-            icon={FileDiff}
-            label="变更"
-            active={activePanel === "changes"}
-            onClick={() => onOpenPanel("changes")}
-          />
-          <NavRow
-            icon={FolderTree}
-            label="文件"
-            active={activePanel === "files"}
-            onClick={() => onOpenPanel("files")}
-          />
-          <NavRow
             icon={Terminal}
             label="终端"
             active={activePanel === "terminal"}
             onClick={() => onOpenPanel("terminal")}
           />
           <NavRow
-            icon={Globe}
-            label="预览"
-            active={activePanel === "preview"}
-            onClick={() => onOpenPanel("preview")}
+            icon={PackageOpen}
+            label="交付物"
+            active={activePanel === "deliverables"}
+            onClick={() => onOpenPanel("deliverables")}
+          />
+          <NavRow
+            icon={Puzzle}
+            label="插件"
+            active={activePanel === "plugins"}
+            onClick={() => onOpenPanel("plugins")}
+          />
+          <NavRow
+            icon={Network}
+            label="MCP"
+            active={activePanel === "mcp"}
+            onClick={() => onOpenPanel("mcp")}
           />
           <NavRow icon={Settings} label="设置" onClick={onOpenSettings} />
         </nav>
@@ -230,7 +268,11 @@ export function Sidebar({
                 {!collapsed && (
                   <div className="flex flex-col gap-px">
                     {items.map((s) => (
-                      <SessionRow key={s.sessionId} session={s} />
+                      <SessionRow
+                        key={s.sessionId}
+                        session={s}
+                        highlightQuery={query.trim() || undefined}
+                      />
                     ))}
                   </div>
                 )}
@@ -255,32 +297,20 @@ export function Sidebar({
           >
             {displayInitial}
           </span>
-          <span className="flex min-w-0 flex-col justify-center">
-            <span className="truncate text-[length:var(--font-size-meta)] font-medium leading-[var(--line-height-tight)] text-[var(--color-primary)]">
+          {/* Single-line identity row: shares one baseline (and the foot's
+              fixed height) with the centre StatusBar next door. */}
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
               {displayName}
             </span>
-            <span className="truncate text-[length:var(--font-size-caption)] leading-[var(--line-height-tight)] text-[var(--color-muted)]">
+            <span aria-hidden className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+              ·
+            </span>
+            <span className="truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
               本地工作区
             </span>
           </span>
         </button>
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              state.connection === "open"
-                ? "bg-[var(--color-success)]"
-                : state.connection === "connecting"
-                  ? "bg-[var(--color-warning)]"
-                  : "bg-[var(--color-danger)]",
-            )}
-          />
-          {state.connection === "open"
-            ? "本地已连接"
-            : state.connection === "connecting"
-              ? "连接中"
-              : "未连接"}
-        </span>
       </ColumnFoot>
     </>
   );
@@ -305,7 +335,7 @@ function NavRow({
       onClick={onClick}
       aria-current={active ? "true" : undefined}
       className={cn(
-        "relative flex w-full items-center gap-2.5 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] pr-2 text-left text-[length:var(--font-size-section)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+        "relative flex w-full items-center gap-2.5 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] pr-2 text-left text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
         active && "bg-[var(--color-hover)]",
       )}
       style={{ height: "var(--sidebar-item-height)" }}

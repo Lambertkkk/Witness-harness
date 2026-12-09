@@ -21,6 +21,8 @@ export interface ProviderPreset {
   keyHint: string;
   keyUrl: string;
   models: ModelOption[];
+  /** Plugin providers only: a local login file is currently usable. */
+  authAvailable?: boolean;
 }
 
 function models(provider: string, rows: Array<[string, string]>): ModelOption[] {
@@ -35,12 +37,16 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyEnv: "DEEPSEEK_API_KEY",
     keyHint: "sk-...",
     keyUrl: "https://platform.deepseek.com/api_keys",
-    models: models("deepseek", [
-      ["deepseek-flash", "快速"],
-      ["deepseek-v4-pro", "更强推理"],
-      ["deepseek-reasoner", "思考模式"],
-      ["deepseek-chat", "V3.2 非思考"],
-    ]),
+    // Wire id is deepseek-flash (the API rejects the display name);
+    // deepseek-v4.1-flash is the user-facing label only.
+    models: [
+      { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速", provider: "deepseek" },
+      ...models("deepseek", [
+        ["deepseek-v4-pro", "更强推理"],
+        ["deepseek-reasoner", "思考模式"],
+        ["deepseek-chat", "V3.2 非思考"],
+      ]),
+    ],
   },
   {
     id: "longcat",
@@ -145,6 +151,14 @@ export const DEFAULT_MODEL_ID = "deepseek-flash";
 export const DEFAULT_PROVIDER_ID = "deepseek";
 export const DEFAULT_PERMISSION_ID = "agent";
 export const DEFAULT_REASONING_ID = "high";
+
+/** A persisted "always allow" rule as returned by the server policy. */
+export interface ApprovalRule {
+  key: string;
+  name: string;
+  family: string;
+  addedAt: string;
+}
 
 /** API keys are stored locally per provider (never sent anywhere but the provider endpoint). */
 export function getApiKey(providerId: string): string {

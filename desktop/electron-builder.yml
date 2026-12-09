@@ -1,0 +1,39 @@
+# Witness desktop packaging (Windows NSIS first).
+# Build: pnpm run icon && pnpm run dist:win
+# (dist:win rebuilds the renderer, stages the harness server via
+#  scripts/stage-server.mjs, then runs electron-builder. The staged server
+#  ships as an extraResource at <resources>/server and is launched by
+#  electron/main.cjs when app.isPackaged.)
+appId: io.github.lambertkkk.witness
+productName: Witness
+copyright: Copyright © Lambertkkk
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**
+  - electron/**
+  - package.json
+
+extraResources:
+  - from: build/server
+    to: server
+    filter:
+      - "**/*"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Witness

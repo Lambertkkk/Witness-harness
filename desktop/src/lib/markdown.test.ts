@@ -14,6 +14,23 @@ describe("parseMarkdown", () => {
     expect(blocks[1]).toEqual({ kind: "text", text: "正文内容。" });
   });
 
+  it("parses GFM tables into header/rows/alignments", () => {
+    const blocks = parseMarkdown(
+      "前言\n\n| 问题 | 考点 |\n| :--- | ---: |\n| GIL | `thread` |\n| 装饰器 | **重点** |\n\n后记",
+    );
+    expect(blocks.map((b) => b.kind)).toEqual(["text", "table", "text"]);
+    const table = blocks[1];
+    expect(table.kind).toBe("table");
+    if (table.kind === "table") {
+      expect(table.headers).toEqual(["问题", "考点"]);
+      expect(table.aligns).toEqual(["left", "right"]);
+      expect(table.rows).toEqual([
+        ["GIL", "`thread`"],
+        ["装饰器", "**重点**"],
+      ]);
+    }
+  });
+
   it("parses fenced code with a language", () => {
     const blocks = parseMarkdown("说明：\n\n```ts\nconst a = 1;\n```\n\n结束");
     expect(blocks.map((b) => b.kind)).toEqual(["text", "code", "text"]);

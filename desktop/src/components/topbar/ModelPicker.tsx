@@ -1,20 +1,27 @@
-import { Check, ChevronDown, Shield } from "lucide-react";
+import { Check, ChevronDown, Search, Shield } from "lucide-react";
+import { toast } from "sonner";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
-import { MODELS, PERMISSIONS, PROVIDERS_FRONTEND, REASONING_LEVELS } from "../../lib/models";
+import { PERMISSIONS, PROVIDERS_FRONTEND, REASONING_LEVELS } from "../../lib/models";
+import { mergeProviderModels, useCustomModels } from "../../lib/customModels";
+import { OPEN_SETTINGS_EVENT, useConfiguredProviders } from "../../lib/modelConfig";
+import { usePluginProviders } from "../../lib/pluginProviders";
 import { Segmented } from "../../ui/primitives/Segmented";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
 /**
- * Shared model/permission menu buttons — the topbar group and the welcome
+ * Shared model/permission pickers — the topbar group and the welcome
  * composer render the same lists from the same store selection, differing
- * only in trigger chrome (passed via className).
+ * only in trigger chrome (passed via className). The model picker is a
+ * searchable popover (22 models across providers do not fit a plain menu);
+ * the permission picker stays a small dropdown menu.
  */
 
 export function ModelMenuButton({
@@ -37,10 +44,88 @@ export function ModelMenuButton({
   reasoningId?: string;
   onReasoningChange?: (id: string) => void;
 }) {
-  const current = MODELS.find((m) => m.id === currentId);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setIndex(0);
+    }
+  }, [open]);
+
+  const customs = useCustomModels();
+  const configured = useConfiguredProviders();
+  const pluginProviders = usePluginProviders();
+  const baseProviders = [
+    ...PROVIDERS_FRONTEND,
+    ...pluginProviders.filter((pp) => !PROVIDERS_FRONTEND.some((fp) => fp.id === pp.id)),
+  ];
+  const q = query.trim().toLowerCase();
+  // Only configured providers' models are offered — nothing selectable
+  // before the user has actually set a provider up.
+  // A plugin provider backed by a local login file counts as configured:
+  // the server resolves its token at prompt time.
+  const effectiveConfigured = new Set([
+    ...configured,
+    ...pluginProviders.filter((p) => p.authAvailable).map((p) => p.id),
+  ]);
+  const filtered = baseProviders.filter((p) => effectiveConfigured.has(p.id)).map((p) => {
+    const models = mergeProviderModels(p, customs);
+    return {
+      ...p,
+      models: models.filter((m) =>
+        !q
+          ? true
+          : `${m.id} ${m.label} ${m.hint} ${p.label}`.toLowerCase().includes(q),
+      ),
+    };
+  }).filter((p) => p.models.length > 0);
+  const flat = filtered.flatMap((p) => p.models);
+  const allModels = baseProviders.flatMap((p) => mergeProviderModels(p, customs));
+  const foundCurrent = allModels.find((m) => m.id === currentId);
+  const currentConfigured = !!foundCurrent && effectiveConfigured.has(foundCurrent.provider);
+  const current = currentConfigured ? foundCurrent : undefined;
+  let counter = -1;
+
+  const pick = (id: string) => {
+    onSelect(id);
+    setOpen(false);
+    const picked = allModels.find((m) => m.id === id);
+    toast.success(`模型已切换：${picked?.label ?? id}`, {
+      description: "下一轮对话起生效",
+    });
+  };
+
+  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!flat.length) return;
+      const next =
+        e.key === "ArrowDown"
+          ? (index + 1) % flat.length
+          : (index - 1 + flat.length) % flat.length;
+      setIndex(next);
+      requestAnimationFrame(() => {
+        listRef.current
+          ?.querySelector(`[data-model-idx="${next}"]`)
+          ?.scrollIntoView({ block: "nearest" });
+      });
+    } else if (e.key === "Enter") {
+      const m = flat[index];
+      if (m) {
+        e.preventDefault();
+        pick(m.id);
+      }
+    }
+  };
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <button
           type="button"
           aria-label="选择模型"
@@ -49,65 +134,138 @@ export function ModelMenuButton({
             className,
           )}
         >
-          <span className="font-medium text-[var(--color-primary)]">
-            {current?.label ?? currentId ?? "未选择"}
+          <span
+            className={cn(
+              currentConfigured
+                ? "font-medium text-[var(--color-primary)]"
+                : "text-[var(--color-muted)]",
+            )}
+          >
+            {current?.label ?? "未配置模型"}
           </span>
-          {showDefault && currentId === MODELS[0].id && (
+          {showDefault && currentConfigured && allModels[0] && currentId === allModels[0].id && (
             <span className="text-[var(--color-muted)]">default</span>
           )}
           <ChevronDown size={12} className="opacity-60" />
         </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} side={side} className="w-64 min-w-[var(--popover-min)]">
-        <div
-          className="overflow-y-auto"
-          style={{ maxHeight: "var(--radix-dropdown-menu-content-available-height)" }}
-        >
-        {PROVIDERS_FRONTEND.filter((p) => p.models.length > 0).map((p) => (
-          <div key={p.id}>
-            <DropdownMenuLabel>{p.label}</DropdownMenuLabel>
-            {p.models.map((m) => (
-              <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
-                <Check
-                  size={12}
-                  className={currentId === m.id ? "opacity-100" : "opacity-0"}
-                />
-                <span className="font-code">{m.label}</span>
-                <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-                  {m.hint}
-                </span>
-              </DropdownMenuItem>
-            ))}
-          </div>
-        ))}
-        {reasoningId && onReasoningChange ? (
-          <>
-            <DropdownMenuSeparator />
-            <div className="px-2 py-1.5">
-              <div className="mb-1.5 text-[length:var(--font-size-caption)] font-medium text-[var(--color-secondary)]">
-                推理强度
-              </div>
-              <Segmented
-                ariaLabel="推理强度"
-                size="sm"
-                fill
-                value={reasoningId}
-                onChange={onReasoningChange}
-                options={REASONING_LEVELS.map((l) => ({ value: l.id, label: l.label }))}
-              />
-            </div>
-          </>
-        ) : (
-          <>
-            <DropdownMenuSeparator />
-            <div className="px-2 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-              选择后对下一轮对话生效
-            </div>
-          </>
-        )}
+      </PopoverTrigger>
+      <PopoverContent
+        align={align}
+        side={side}
+        className="flex w-80 flex-col p-0"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--color-line)] px-3 py-2">
+          <Search size={13} className="shrink-0 text-[var(--color-muted)]" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setIndex(0);
+            }}
+            onKeyDown={onSearchKeyDown}
+            placeholder="搜索模型..."
+            aria-label="搜索模型"
+            className="w-full bg-transparent text-[length:var(--font-size-body)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:outline-none"
+          />
         </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-label="模型"
+          className="overflow-y-auto p-1"
+          style={{
+            maxHeight: `calc(var(--radix-popover-content-available-height) - ${reasoningId ? "104px" : "44px"})`,
+          }}
+        >
+          {flat.length === 0 ? (
+            effectiveConfigured.size === 0 ? (
+              <div className="flex flex-col items-center gap-2 px-3 py-4 text-center">
+                <span className="text-[length:var(--font-size-meta)] leading-relaxed text-[var(--color-muted)]">
+                  尚未配置模型服务。在设置里选择服务商、填写 API Key 并应用后，模型会出现在这里。
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    window.dispatchEvent(new Event(OPEN_SETTINGS_EVENT));
+                  }}
+                  className="rounded-[var(--radius-chip)] border border-[var(--color-line)] px-2.5 py-1 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]"
+                >
+                  打开设置
+                </button>
+              </div>
+            ) : (
+              <div className="px-2 py-3 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+                没有匹配的模型
+              </div>
+            )
+          ) : (
+            filtered.map((p) => (
+              <div key={p.id}>
+                <div className="px-2 py-1 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+                  {p.label}
+                </div>
+                {p.models.map((m) => {
+                  counter++;
+                  const i = counter;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="option"
+                      aria-selected={i === index}
+                      data-model-idx={i}
+                      onMouseEnter={() => setIndex(i)}
+                      onClick={() => pick(m.id)}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-[var(--radius-chip)] px-2 py-1.5 text-left text-[length:var(--font-size-body)] transition-colors duration-[var(--dur-fast)]",
+                        i === index
+                          ? "bg-[var(--color-hover)] text-[var(--color-primary)]"
+                          : "text-[var(--color-secondary)]",
+                      )}
+                    >
+                      <span className="w-3 shrink-0">
+                        {currentId === m.id && <Check size={12} />}
+                      </span>
+                      <span className="truncate font-medium">{m.label}</span>
+                      <span className="ml-auto shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                        {m.hint}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+
+        {reasoningId && onReasoningChange ? (
+          <div className="shrink-0 border-t border-[var(--color-line)] px-2 py-1.5">
+            <div className="mb-1.5 text-[length:var(--font-size-caption)] font-medium text-[var(--color-secondary)]">
+              推理强度
+            </div>
+            <Segmented
+              ariaLabel="推理强度"
+              size="sm"
+              fill
+              value={reasoningId}
+              onChange={onReasoningChange}
+              options={REASONING_LEVELS.map((l) => ({ value: l.id, label: l.label }))}
+            />
+          </div>
+        ) : (
+          <div className="shrink-0 border-t border-[var(--color-line)] px-3 py-1.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            选择后对下一轮对话生效
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

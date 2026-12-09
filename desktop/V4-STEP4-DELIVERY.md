@@ -387,7 +387,314 @@ Electron 下系统用户名待真机确认（清单 P0-6 回归项）。
 验证：浏览器实测菜单向上弹出、分组与推理强度区可见、选 LongCat 后标签更新；
 设置页模型服务区完整渲染。服务端生效以本机 e2e + 真机为准。
 
-## 21. 下一步（步骤④续）
+## 21. 清单收尾批：斜杠命令/Preview/文件树/真实分支/隔离与懒加载
+
+- 斜杠命令真执行：/clear 清屏（ui/clear_nodes）、/diff 刷新并打开变更、
+  /terminal 打开终端、/settings 打开设置；无 RPC 的 compact/undo/model
+  已摘下菜单。浏览器实测 /clear 清空时间线。
+- Preview改为端口探测（5173 等常见口 no-cors 探活）+ iframe 嵌入 + 刷新；
+  探不到显示诚实空态，不再是假页面骨架。
+- Files 面板接服务端 `witness/files/list` 真实树（失败回退变更路径）；
+  叶子文件仅在有变更时可跳变更面板；行 hover 回 token。
+- 顶栏接真实 git 分支（`witness/git/branch`，非仓库不渲染）。
+- 附件真实路径：preload 暴露 `webUtils.getPathForFile`，Composer 选择/拖拽共用。
+- Welcome 输入框接 @ 菜单（与 docked 输入框同一 MentionMenu/搜索）。
+- 打包版隐藏演示数据源切换（顶栏+设置），画廊/设置懒加载，
+  新增 `pnpm verify` 一键脚本；reducer 补模型/权限/清节点用例。
+
+验证：浏览器实测文件树、Preview 嵌入、/clear、@ 搜索均正常，console 0 错误；
+服务端新用例以本机 test 为准。剩余见 COMPLETION-CHECKLIST.md（P0-6 真机回归、
+P1-1 审批策略、P1-3 批注回注、P1-7 全文搜索、P2 打包等）。
+
+## 22. 清单收尾批二：审批策略/重连/终端 shell/批注回注
+
+- **审批策略落盘**（服务端）：「始终允许」按工具+命令族（bash 取首 token）
+  记忆到 `.harness/approval-rules.json`，跨会话自动放行并发已记忆 notice；
+  设置页新增「审批规则」可查看/撤销（RPC list/revoke）。
+- **断线重连**：RealAdapter 接 `onExit`——服务端退出即结算 pending、
+  有界退避重新握手（成功后侧栏靠 session/list 恢复可见）。
+- **终端 shell**：头部可选自动/PowerShell 7/PowerShell/CMD，切换即重开 PTY；
+  服务端按基名白名单校验后才 spawn。
+- **Diff 批注**：变更面板按文件加/删批注，下一轮发送时注入 prompt 并清空
+  （浏览器实测：加注→发送→用户气泡含批注块）；行级批注已补——DiffView 行悬停
+  「添加行批注」定位行号，列表与注入格式均携带 `L<行号>`。
+- **审批 turn 绑定**：loop 把当前 turnId 透传到 askApproval，LiveSession 记录在
+  pending 上并随请求下发；回合已翻页的过期决策在 resolveApproval 处被拒绝。
+- **适配器映射单测**：新增 `RealAdapter.test.ts` 覆盖 delta 聚合、工具轮转、
+  回放用户消息、turn_end 状态。
+- 桌面端新增 reducer 批注用例；服务端新增策略单测与文件列表/分支 e2e。
+
+验证：浏览器实测批注全链路与文件树/Preview/斜杠命令（上轮），console 0 错误；
+服务端与 Electron 真机回归待本机 test 确认。
+
+## 23. 模型搜索列表 + 会话全文搜索 + cwd 选择器
+
+- 模型选择改 Popover 大列表（参照截图式）：顶部搜索框（按 id/label/提示/服务商过滤）、
+  按服务商分组全量模型、底部推理强度四档常驻；键盘 ↑↓+Enter 可达、选中回车关闭。
+  新增 `@radix-ui/react-popover` 依赖（components/ui/popover.tsx 原语）。
+  首次验证发现该依赖漏装导致模块 500，已补 package.json 声明（需 pnpm install）。
+- 会话全文搜索：服务端 `witness/sessions/search` 扫最近 200 个持久化会话日志的
+  用户/助手可见文本，返回首个命中片段；侧栏搜索防抖（250ms）合并结果，
+  新会话入列表、已有会话补 snippet 展示（行高自适应两行）。
+- cwd 选择器：顶栏目录名在 Electron 下可点开原生目录对话框，选中后在新工作区
+  新建会话（服务端 `session/new` 接受 cwd 并以此建 LiveSession）；浏览器下保持文本。
+
+验证：模型菜单分组/搜索结构与设置页已浏览器确认；Popover 搜索闭环待装依赖后复测。
+另修一处重复显示：侧栏脚的「本地已连接」与中间状态栏「本地服务已连接」为同一状态
+双份展示，已删除侧栏右侧状态，连接状态只在中间状态栏一处显示。
+
+## 24. 回放分页 + Preview 手动地址 + Welcome 附件 + 打包配置
+
+- **P0-3 回放上限**：服务端 `replayHistory(limit)` 默认只回放最近 300 条派生消息，
+  超出时先发一条 info 级 notice 说明「仅显示最近 N 条（共 M 条），完整历史仍在会话文件」；
+  `session/resume` 接受 `limit`（1..1000 钳制）并在响应里回 `replayed` 计数。
+  前端新增 notice 事件/节点类型（居中 muted 小字，warn 用 warning 色），
+  RealAdapter 的 notice 映射打开（此前忽略），附单测；服务端 e2e 加尾窗回放用例。
+- **P0-5 Preview 手动地址**：头部地址栏可直接输入（含裸端口如 `3000`，自动归一化为
+  `http://127.0.0.1:3000/`），回车或失焦应用并记住到 localStorage；点「自动」清除后恢复
+  端口探测。探测端口扩到 10 个（含 3001/4000/5000/8000）。
+  归一化逻辑抽到 `src/lib/preview.ts` 并加单测。地址不合法时输入框标红并给空态提示。
+- **P0-7 Welcome 附件**：附件逻辑抽共享——`composer/attachments.ts`
+  （路径解析/去重追加）与 `AttachmentChips.tsx`，Composer 与 Welcome 共用；
+  Welcome 新增回形针选择、拖放、chips、@ 引用入附件，发送携带附件路径
+  （仅附件时自动补一句「请查看附加文件」）。
+- **P2-1 打包配置落地**：新增 `electron-builder.yml`（NSIS）、
+  `scripts/make-icon.mjs`（纯 Node 按 Logo 光圈几何生成 `build/icon.ico`）、
+  `scripts/stage-server.mjs`（定位两种仓布局，把 harness 的 dist+生产依赖 staged 到
+  `build/server/`）；`electron/main.cjs` 在 packaged 时从
+  `process.resourcesPath/server` 拉起服务端。`pnpm run dist:win` 一键打包；
+  细节见 `PACKAGING.md`。本机验证待用户执行 install/icon/dist。
+
+## 25. 侧栏新增插件与 MCP 面板（真实发现口径）
+
+- 侧栏快捷入口新增「插件」（Puzzle 图标）与「MCP」（Network 图标），右栏页签同步
+  增加两张，`/plugins`、`/mcp` 斜杠命令可达；TabStrip 改横向可滚防窄栏溢出。
+- MCP：服务端新增 `witness/mcp/list`，读工作区 `.harness/mcp.json`（与 CLI McpClient
+  同源），只回命令/args/env 键名不回值，配置损坏时回 configError；probe=true 时经
+  McpClient 实连探测 connected 与工具数后断开。面板含「检测连接」按钮与状态点。
+- 插件：harness 尚无插件运行时（tools/index 注明 No plugins），故先落地发现协议——
+  服务端 `witness/plugins/list` 扫 `.harness/plugins/<dir>/plugin.json` 与
+  `~/.witness/plugins/`，工作区同名优先，坏清单显式报「解析失败」；面板只展示
+  名称/版本/描述/路径，明确注明加载协议未接入、不提供假启停开关。
+- 适配器：RealAdapter 实现两条 RPC 映射；MockAdapter 返回空清单（演示模式空态）。
+  服务端新增 extensions 单测覆盖 MCP 配置摘要/不泄密钥/坏配置、插件发现/坏清单。
+
+## 26. 打包服务端可运行化 + 设置/变更面板重做
+
+- **打包黑屏与服务端起不来（真机冒烟抓到）**：根因两条——Vite 默认绝对资源路径在
+  `file://` 下 404（设 `base: "./"`）；staging 拷 pnpm junction 丢包导致服务端
+  `ERR_MODULE_NOT_FOUND: dotenv`。staging 改为 esbuild 单文件打包服务端
+  （`src/server/cli.ts` → `dist/server/cli.js`，仅 node-pty 外置并拷其实目录），
+  esbuild 加入桌面端 devDependencies，旧 dist 拷贝法保留为 fallback。
+  后续隔离测试抓到单文件包的真死因：ESM bundle 里 CJS 依赖（dotenv）的 `require("fs")`
+  走 esbuild shim 直接抛错，服务端启动即崩——已在 bundle 配置加 `createRequire` banner
+  （同时补 `__dirname/__filename`）。
+- **历史会话识别**：打包版服务端会话目录原随 cwd 落在 resources 内（重装即丢、且与
+  开发版历史对不上）。main 在 packaged 时注入 `HARNESS_SESSIONS_DIR=<userData>/sessions`
+  与 `HARNESS_CWD/HARNESS_WORKSPACE=<home>`（均可由同名环境变量覆盖：指向开发仓
+  `.harness/sessions` 即可与开发版共用历史）；主进程对服务端意外退出做有界自动重启（5 次）。
+- **窗口拖拽**：左/右栏列头补 `drag`，按钮区 `no-drag`（中栏原有）。
+- **设置关不掉**：窗口较窄时对话框右上角 X 会被 Windows 标题栏按钮盖住。设置新增底部
+  关闭按钮（Esc/点外部亦可），对话框整体加 `max-h` 与内部 flex 滚动，保证关闭钮始终在视口内；
+  浏览器实测 X/Esc/底部按钮三条关闭路径均通。重开设置时草稿从 store 重新同步。
+- **模型服务页重构**：服务商下拉+多行 Row 改为服务商卡片网格（选中打勾、显示 env 名）、
+  模型 chips（label+hint）、全宽字段（自定义模型 ID/Base URL/API Key + 获取 Key 链接）、
+  一行「将配置为 X」生效摘要 + 应用按钮。
+- **变更面板重做**：每文件带阴影卡片改为扁平发丝线列表（状态色条、目录 muted/文件名主色、
+  批注数徽标、头部刷新钮）；空态区分未连接；TabStrip 选中线改到按钮内底边，
+  横向滚动不再裁掉指示线（此前 `overflow-x-auto` 把外置 -bottom 标记裁掉）。
+
+## 27. 连接失败可见化 + 实时/演示常驻切换
+
+- 真机冒烟仍卡「正在连接本地服务」：根因是握手请求 15s 超时×多轮重试全程无 UI 错误
+  （`errorBanner` 有状态无渲染）。已改：握手三请求 4s 超时；主进程把 server stderr
+  逐行回传渲染层（preload `onServerStderr`），RealAdapter 保留尾部报错拼进失败 advice；
+  store 以握手成功（首个 `session_created`）为准置连接 open，传输级错误置 closed 并写横幅；
+  App 在中栏顶部渲染红色错误横幅（消息+建议+切演示/重新连接/关闭）。
+  浏览器无桥接场景实测：横幅出现、状态未连接、不再无限 skeleton。
+- 按用户要求反转 P1-8：切换钮常驻顶栏与设置数据区（打包版可见），默认实时、演示随时切。
+- 设置页小修：API Key 提示下移一行、配置摘要允许换行不再截断。
+
+## 28. 右栏六面板统一优化
+
+- 新增共享 `DockHead`（28px：图标+标题+meta+弹性中槽+右侧动作），变更/文件/终端/
+  预览/插件/MCP 六面板头部全部收敛到同一实现语言。
+- 页签选中态改软底 wash（hover 色底+主色中粗字），去掉易被横向滚动裁剪的底部指示线。
+- 文件面板：补头部（总数+刷新重扫）；变更文件主色显示并带 warning 小点；空态区分未连接。
+- 终端面板：头部改「终端 + 连接状态 + Shell 选择」，去掉写死的 bash 标签；xterm 满幅贴边。
+- 预览面板：地址栏改带边框 pill 输入框（非法时红边），自动/刷新动作收进头部右侧。
+- 插件/MCP：行加 hover 底色，与其余面板列表语言一致。
+浏览器实测：六面板逐个切换渲染正常，console 仅剩预览探测的既有port噪音（非本次引入）。
+
+## 29. 自定义模型清单 + 启动报错缓冲拉取
+
+- 模型清单不再只认预置目录：新增 `lib/customModels.ts`（localStorage 按服务商存
+  用户自加的模型 id，预置去重合并）。设置页可添加/移除（chip 上 ×），模型选择器
+  搜索与分组实时包含自定义项，TopBar/Welcome 选自定义模型时服务商同步切换。
+  浏览器实测：添加→chip 与存储→选择器可搜到→移除，全链路通。
+- 未配置不展示模型：新增 `lib/modelConfig.ts` 已配置服务商集合（设置里应用过或存有
+  Key）。模型选择器只列已配置服务商；全未配置时触发钮显示「未配置模型」，菜单为空态
+  文案+「打开设置」入口（事件桥到 App）。设置页服务商卡片标「已配置/未配置」，
+  点「应用配置」即登记。浏览器实测：清除配置后无任何预置模型出现。
+- 打包服务端超时且横幅无报错尾巴：服务端在渲染层订阅前已启动，早期 stderr 丢失。
+  主进程改为环形缓存最近 20 行并经 `app:server-stderr` 供渲染层启动时拉取
+  （订阅推送保留），spawn/退出事件也写入同一缓冲；放弃重连的两处错误文案都带上尾巴。
+  握手超时放宽到 8s（首次启动杀软扫描可能慢）。下次打包启动若仍失败，横幅将带服务端原始报错。
+- 设置页按图 2 改两栏：左分类导航（通用设置/模型服务/审批规则/快捷键，选中软底），
+  右侧内容区按分类渲染；对话框宽度 token 520→760px。浏览器实测四分类切换与关闭路径正常。
+
+## 30. 后端全量复查：首条消息无响应 + 历史合并 + 输入框拖放/粘贴
+
+- **首条消息没反应（真机）**：打包默认工作区是家目录，首条 prompt 前的符号扫描走遍
+  家目录大树（AppData 等）迟迟不回。修复：符号扫描加目录访问上限（1500）与 OS 目录
+  排除（AppData/Library/Program Files 等），LiveSession 扫描加 3s 超时降级为空图；
+  打包默认工作区改到独立空目录 `<userData>/workspace`（主进程创建）。
+- **历史会话识别**：服务端 `session/list`/`search`/`resume` 改为多存储合并——主目录
+  优先、其余按 id 去重；额外目录 = `~/.witness/sessions` + `HARNESS_SESSIONS_DIR_EXTRA`
+  （打包主进程注入用户级目录与同级 llm-harness 开发仓的 `.harness/sessions`，存在才加），
+  恢复时按文件所在目录打开，开发/CLI 历史在打包版可见可续。
+- **输入框**：两个输入框支持拖放（拖入浮层提示「释放以添加文件或图片」，计数防抖闪烁）、
+  粘贴图片/文件入附件；图片附件芯片带缩略图（加载失败回退文件名）；聚焦时边框加深。
+  浏览器合成粘贴事件实测：图片+文本文件均入附件。
+- **新建会话卡死（真机）**：App 的 newSession 只调了同值 setAdapterKind（适配器不重建）
+  + ui/reset 清屏，等于把界面清进 connecting 后没人去建新会话。改为直接调当前适配器
+  `adapter.newSession()`（real 发 session/new 并以 activate 回执切活动会话，mock 重播 fixture），
+  8s 超时。浏览器 mock 实测：点新建→清空→重新播制且不卡 connecting。
+- **输入框按参考图2改版**：坞输入框工具行改为「+ 附加、权限芯片、tok」左侧与
+  「模型（名+推理档）+发送」右侧布局（与 Welcome 一致的模型/权限选择器下沉到坞内）；
+  composer 表面深灰再沉一档（#3d3d3d→#2b2b2b）、圆角 22→16px、空输入高度收紧；
+  发送钮未连接/空文本时标题说明原因。浏览器实测：有文本时发送钮浅银底可用且能发出，
+  未配置模型时右侧显示「未配置模型」。
+
+## 31. 默认亮色主题 + 字体升档 + 模型改名 deepseek-v4.1-flash
+
+- 默认主题改浅色（新用户/无偏好时）；浅色梯度整体提亮去灰（canvas #f7f7f7、
+  sidebar #e9e9e9、elevated 纯白），主文字 #171717、muted 加深；
+  Windows 标题栏覆盖层跟随主题（ipc `app:titlebar-theme`，store 主题 effect
+  每次变更都通知主进程；窗口底色同步浅色）。
+- 字号整体升一档：caption 10→11、meta 12→12.5、body 13→13.5、section 15→16
+  （compact 同步 +0.5），代码 12.5→13。会话菜单「归档」去掉 danger 红字，
+  与「置顶」统一中性色（归档非破坏性操作，不用警示色）。
+- 模型改名（最终形态）：DeepSeek API 只接受线上 ID `deepseek-flash`
+  （传展示名会 400，实测原文「THE SUPPORTED API MODEL NAMES ARE
+  DEEPSEEK-FLASH, DEEPSEEK-V4-PRO」；官方文档亦确认该模型现为
+  DeepSeek-V4.1-Flash-1017、调用名不变）。故线上 ID 保持 `deepseek-flash`，
+  所有展示面（前端预置 label、服务端目录 label）显示 `deepseek-v4.1-flash`；
+  服务端 normalizeModelId 把展示名与 flash/v4.1 等别名统一映射回线上 ID
+  （switchProvider、桌面同服务商选择、loadConfig 出口三处），前端已存偏好
+  若为展示名启动时迁移回线上 ID。相关断言测试同步更新。
+- 错误卡片：长报错不再被单行截断——标题固定短标签，正文代码字换行全量显示，
+  超 140 字先折叠两行 + 「展开全文」；advice 独立次级行。
+  浏览器实测：浅色欢迎页干净明亮，触发钮显示 deepseek-v4.1-flash default。
+  首轮 verify 抓到 token 阶梯测试 4 红：暗色 composer 不得比 elevated 暗、
+  每级亮度差 ≥6——改为 dock #262626/elevated #303030/composer #363636；
+  浅色六级在 222–255 均匀展开（每级 ≥6 且互不撞值）。次轮再抓浮点边缘
+  （名义差 6 算出 5.999…）：全阶梯步差留 ≥7 裕量后通过。
+  改名连带：loadConfig 出口对 DeepSeek 模型名归一化（env/profile 里的旧名
+  也 canonical 化），否则 cfg.model 与目录新 ID 对不上、`/model` 的「当前」标记丢失。
+- **首次发言自动命名会话**：LiveSession 首轮完成后 ensureTitle——优先复用日志里
+  服务端标题（ADR 0016），否则用当前模型一次短概括（8s 超时、失败回退原话截取），
+  写入 thread/title 并发 session_title 更新；前端 session_title_changed 事件实时改名
+  （重启后列表也读同一标题）。服务端 e2e + 前端映射单测覆盖。
+- **mock 模式整段删除 + 右栏头部去重**：删 MockAdapter 与切换入口（顶栏钮、设置数据源、
+  命令面板项、横幅切演示），store 固定单一 RealAdapter，旧偏好 adapter 字段忽略；
+  mock 目录文件已清空可整目录删除。右栏六面板 DockHead 去掉与页签重复的标题/图标，
+  只留 meta 与动作（变更统计、文件数、终端状态、预览地址栏、插件/MCP 计数与来源路径）。
+  Windows 标题栏覆盖层按「主题×右栏开闭」取色（dock 面/画布面），消除右上角色块接缝。
+
+- **node-pty 打包校验 + 预览下线 + 插件服务商运行时**：staging 拷 node-pty 后强制
+  校验（package.json 与原生二进制齐全，缺失直接让打包失败；候选含 .pnpm 真实目录），
+  杜绝打包版运行时 `Cannot find module 'node-pty'`。预览面板整段移除（页签/侧栏入口/PanelId）。
+  插件清单新增可选 `provider` 声明（服务端校验 id/baseURL/模型列表）：桌面端并入
+  设置与模型选择器（未配置不展示），每轮 prompt 把 endpoint+模型+Key 发往服务端，
+  LiveSession 对未知 provider 走自定义端点路径。自带 `plugins/trae`（火山 Ark）与
+  `plugins/workbuddy`（腾讯 LKEAP）两个清单，装到 `.harness/plugins/` 或
+  `~/.witness/plugins/` 后用自己的 Key 调用；详见 PLUGINS.md。
+  两插件同时随服务端打包（staging 拷入 `resources/server/plugins/`），
+  服务端扫描时作为最低优先级「内置」来源，无需手动拷贝即可在面板与设置中出现，
+  同名用户/工作区插件可覆盖。
+
+- **空会话不落盘 + 归档做实 + 对话用量**：从未发过消息的会话（握手即建）不再出现在
+  历史列表（桌面端合并列表过滤 turnCount=0 且前端 empty 标记会话首条消息前不可见；
+  CLI 的 listDetailed 不变以保 `/session` 序号语义）；新增 thread/archive 事件与
+  `witness/sessions/archive` RPC，归档状态持久化、列表默认隐藏（搜索可见可恢复）、
+  会话行菜单双向切换。Markdown 新增 GFM 表格渲染（此前管道符原样显示）。服务端
+  每请求 usage 事件接通到前端：底栏右侧显示本轮输入/输出 tokens、生成速度与
+  提示词缓存命中率（lastUsage 按活动会话维护）。
+- **插件登录态直连（Trae/WorkBuddy）**：plugin provider 新增 `auth` 文件来源声明
+  （raw/json 字段/通配 vault 文件），服务端发消息时本机读取 token（不经前端、不落日志）；
+  登录文件存在即算已配置。内置 trae（读 ~/.trae-cn/trae-jwt-token → api.trae.cn）
+  与 workbuddy（读 DSH vault accessToken → 腾讯云 Copilot 端点）改走登录态，Key 可留空。
+  端点/模型为可编辑默认值（plugin.json），见 PLUGINS.md。
+  模型目录运行时发现：listPluginsWithDiscovery 按平台真实目录协议拉取——
+  Trae 走 POST /api/ide/v1/get_detail_param（多 function 并集、倍率在
+  display_contact_config）、WorkBuddy 走 GET /v3/config 的 cli roster
+  （credits 倍率作 hint），5 分钟缓存，失败保留兜底。首轮发现失败复盘：
+  Trae 网关认的鉴权是 Cloud-IDE-JWT+X-Ide-Token+channel/app-id 与本机
+  identity 头（machine/device id 取自桌面 storage.json 或 CLI argv.json，
+  llm/tra​e.ts traeIdentityHeaders 与发现共用）；模型切换加 toast 反馈。
+  llm/tra​e.ts 适配器（llm_utils_chat 请求转换 + OpenAI SSE 解析），
+  WorkBuddy 走标准 OpenAI 兼容网关。会话列表摘要改读头尾切片（256KB+64KB），
+  百级会话启动不再整文件扫描。首轮发现失败复盘：Trae 鉴权是
+  `Cloud-IDE-JWT`+`X-Ide-Token`+channel 头体系（非 Bearer），WorkBuddy 目录
+  是 `{code,data}` 信封且要带 X-User-Id（JWT sub）——两边已按 DSH 插件口径对齐。
+  对话表格改承托底色+主色文字+hover 行（图 2 深灰表样式）。
+  次轮再对齐：Trae 补 X-Cloudide-Token/x-uid/请求 ID 与本机 identity 头
+  （llm/tra​e.ts traeIdentityHeaders：桌面 storage.json 优先、CLI argv.json 兜底，
+  发现与聊天共用）；凭据优先读 DSH 刷新缓存 credentials[0]；工具行改人话摘要。
+  三轮对齐：get_detail_param 的基址应为 CN 聊天网关 trae-api-cn.mchost.guru
+  （api.trae.cn 仅 pay/ug 用途，直打目录端点 404），插件 baseURL 已改。
+  （动词+首行/文件名，UI 字体，原始参数仅展开可见）；每会话总 token 显示在
+  顶栏用量环旁数字与侧栏行内。三轮对齐再补：Trae 身份头由 llm/tra​e.ts
+  traeIdentityHeaders 统一构造（桌面 storage.json 的 telemetry/device-center/
+  iCubeLastVersion + product.json appVersion，版本码数值化兜底 20260716，
+  CLI argv.json 兜底），发现与聊天共用；CN function 名单按优先序五项；
+  发现失败结果缓存 60s 防重复撞网关。会话总量口径统一累计：服务端 listDetailed 按
+  turnId 汇总 usage/record，live summary 带基数种子，历史会话在侧栏行与
+  顶栏均可见总量。对话区按参考图折叠：推理块收起为「思考过程」行（流式时
+  头下预览最后三行）、连续工具/思考 ≥3 条折叠为计数汇总行、运行中尾行显示
+  「正在执行 <摘要> | 已使用 N 次工具」或「思考中…」（图标换旋转加载圆环）。
+  页脚指标行按参考图：轮次/步数/TTFT/速度 与 会话总 token/缓存命中率
+  （服务端摘要补累计 cachedTokens，前端按会话累计口径展示）。
+  页脚统计照 DSH（composer.dock 的 activity/usage 双控件）：圆箭头时间线
+  「N 轮 M 步 · tok/s」+ 数据库圆柱「总 tok · 缓存命中」，无衬线宽间距，
+  两枚均为按钮，点开为「会话统计」（轮步/TPS/TTFT/本轮出入）与「Token 用量」
+  （累计输入/输出/缓存/总计/命中率）浮卡，Esc 或点外关闭；紧凑总数 798M 式
+  （≥100k 取整 k、≥1M 取整 M）。右栏纯文字页签（400px 栏截断）改图标分段轨
+  （TabStrip 新增 iconOnly：图标+悬停提示+计数角点，方向键巡航保留），并新增
+  「总览」页：一张折叠分组卡片堆进度（大标题+「跟踪较长任务的进度」副题）与
+  交付物（副题为工作区名、右侧文件夹图标、文件行点开预览），照 DSH 右栏信息
+  展示卡形态；进度/交付物页内头部同步大标题+副标题式样。右栏头去掉 Electron
+  标题栏预留内边距（窗口按钮压在右侧拖拽空白区上），总览为打开右栏默认页。
+  MCP 来源扩展：workspace/.harness + 用户级 ~/.witness + WorkBuddy/CodeBuddy
+  本地配置合并（disabled 条目跳过、远程 HTTP 条目保留 url 展示），面板可展开、
+  单个探测、工作区条目增删写回。
+  底部状态行整行删除：连接状态由横幅/页脚未连接提示承担，运行时长与
+  用量明细（输入/输出/速度/缓存）移到输入框页脚行右侧；脚栏高度 32→38px。
+  窗口拖拽规则化：列头整条 draggable，头内按钮/输入/链接/tab 自动 no-drag
+  （CSS 后代规则），任意顶栏空白区均可拖窗。
+  侧栏字号对齐 MiniMax Code：body 档 13.5→14px（其 ui-body 为 14px），
+  侧栏主行（新建会话/快捷导航/会话标题）由 section 16px 降到 body 14px；
+  三栏宽度可拖：左栏接既有 Gutter（200–420px）、右栏沿用（280–760px）、
+  中栏 flex 自适应，左右宽度持久化（localStorage），Gutter 改增量拖拽并支持
+  双击/Home 复位与方向键微调。
+
+- **交付物页 + 文件预览（学 Bunny 右栏）**：新增「交付物」页签列本会话工作区变更文件
+  （即产出物），点击在「预览」页打开：Markdown 渲染且可编辑保存回工作区（confined
+  RPC read/write）、文本/代码等宽展示、PDF 经 file:// 内嵌、Word/二进制在系统应用
+  打开；文件面板叶子点击同样进预览。Markdown 补链接渲染并抽共享 MarkdownView。
+  尚未实现：会话内联文件卡片、进度（长任务目标跟踪）面板、TTFT 指标、docx 内嵌渲染
+  （走系统 Word）、图片附件在回复中的内嵌展示。
+- **剩余功能补完**：侧栏删除文件/变更/预览三项（页签保留）；MCP 面板升级为
+  已安装列表（工作区/用户级/WorkBuddy/CodeBuddy 多来源合并）+ 展开详情 +
+  单行探测 + 工作区增删写回；内联文件卡（files_created 事件→对话内卡片→点开进预览，
+  previewPath 状态提升到 App）；进度页（todos 事件实时渲染）；TTFT
+  （loop 首 chunk 计时→usage 事件→页脚显示）；docx 正文提取（zip 的
+  word/document.xml 解析后内嵌文本）；搜索片段命中词高亮；字体自托管
+  （@fontsource inter/jetbrains-mono 随包分发）。仍缺：自动更新、浅色截图矩阵、
+  无障碍全量审计、图片附件回复内嵌展示、MCP 工具进桌面会话执行面。
+
+## 33. 下一步（步骤④续）
 
 - 右栏各面板内容层继续下沉样式：Changes 文件行、Files 树、Terminal 头、
   Preview 内部组件统一到 L1/L2（本轮只动了空态）。

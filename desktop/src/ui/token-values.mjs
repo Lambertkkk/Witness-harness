@@ -11,22 +11,22 @@ export const darkSurfaces = {
   base: "#050505",
   sidebar: "#0d0d0d",
   canvas: "#202020",
-  dock: "#282828",
-  elevated: "#323232",
-  composer: "#3d3d3d",
+  dock: "#272727",
+  elevated: "#303030",
+  composer: "#383838",
   hover: "#3f3f3f",
   active: "#4d4d4d",
 };
 
 export const lightSurfaces = {
-  base: "#d0d0d0",
-  sidebar: "#d8d8d8",
-  canvas: "#ededed",
-  dock: "#e6e6e6",
-  elevated: "#f5f5f5",
+  base: "#dadada",
+  sidebar: "#e1e1e1",
+  canvas: "#efefef",
+  dock: "#e8e8e8",
+  elevated: "#f6f6f6",
   composer: "#ffffff",
-  hover: "#eaeaea",
-  active: "#dcdcdc",
+  hover: "#e4e4e4",
+  active: "#d7d7d7",
 };
 
 /* ---- text: exactly three tiers ---- */
@@ -37,9 +37,9 @@ export const darkText = {
 };
 
 export const lightText = {
-  primary: "#000000",
-  secondary: "#4d4d4d",
-  muted: "#757575",
+  primary: "#171717",
+  secondary: "#444444",
+  muted: "#6e6e6e",
 };
 
 /* ---- one accent; semantics stay desaturated ---- */
@@ -106,20 +106,20 @@ export const radius = {
   chip: "6px",
   control: "8px",
   block: "10px",
-  composer: "22px",
+  composer: "16px",
   pill: "999px",
 };
 
 /* ---- spacing grid: 4 / 8 / 12 / 16 / 24 ---- */
 export const space = { 1: "4px", 2: "8px", 3: "12px", 4: "16px", 6: "24px" };
 
-/* ---- type scale: 10 / 11 / 12 / 13 / 15 / 22 / 32 ---- */
+/* ---- type scale: 11 / 12 / 12.5 / 14 / 16 / 22 / 32 ---- */
 export const fontSize = {
-  caption: "10px",
-  group: "11px",
-  meta: "12px",
-  body: "13px",
-  section: "15px",
+  caption: "11px",
+  group: "12px",
+  meta: "12.5px",
+  body: "14px",
+  section: "16px",
   welcome: "22px",
   hero: "32px",
 };
@@ -144,7 +144,7 @@ export const motion = {
 /* ---- control sizes ---- */
 export const size = {
   colHead: "44px",
-  colFoot: "32px",
+  colFoot: "38px",
   sidebarWidth: "260px",
   dockWidth: "380px",
   dockMin: "280px",
@@ -175,7 +175,7 @@ export const layout = {
   transcriptMax: "880px",
   welcomeMax: "820px",
   paletteMax: "520px",
-  settingsMax: "520px",
+  settingsMax: "760px",
   popoverMin: "160px",
   selectMin: "160px",
   tooltipMax: "320px",
@@ -209,39 +209,39 @@ export const focus = {
 export const densities = {
   comfortable: {
     colHead: "44px",
-    colFoot: "32px",
+    colFoot: "38px",
     sidebarItem: "32px",
     composerMin: "72px",
+    body: "14px",
+    meta: "12.5px",
+    code: "13px",
+  },
+  compact: {
+    colHead: "38px",
+    colFoot: "32px",
+    sidebarItem: "28px",
+    composerMin: "60px",
     body: "13px",
     meta: "12px",
     code: "12.5px",
   },
-  compact: {
-    colHead: "38px",
-    colFoot: "28px",
-    sidebarItem: "28px",
-    composerMin: "60px",
-    body: "12.5px",
-    meta: "11.5px",
-    code: "12px",
-  },
 };
 
-/* ---- code syntax tones: five low-saturation colours, text only ---- */
+/* ---- code syntax tones: five vivid-but-balanced colours, text only ---- */
 export const darkCode = {
-  keyword: "#d0a3a3",
-  string: "#a9c09a",
-  number: "#d9bc82",
-  comment: "#8a8a8a",
-  fn: "#b4c7d9",
+  keyword: "#f08a9b",
+  string: "#9fdc8f",
+  number: "#eec27a",
+  comment: "#9a9a9a",
+  fn: "#84bdf2",
 };
 
 export const lightCode = {
-  keyword: "#9e5f5f",
-  string: "#6b8552",
-  number: "#9a742f",
+  keyword: "#c2435a",
+  string: "#5d8a3c",
+  number: "#9c6f14",
   comment: "#8f8f8f",
-  fn: "#5f7488",
+  fn: "#3f6f9f",
 };
 
 /* ---- bundled themes ---- */
