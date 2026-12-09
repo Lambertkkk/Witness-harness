@@ -1,4 +1,9 @@
-import { DEFAULT_MODEL_ID, DEFAULT_PERMISSION_ID } from "../lib/models";
+import {
+  DEFAULT_MODEL_ID,
+  DEFAULT_PERMISSION_ID,
+  DEFAULT_PROVIDER_ID,
+  DEFAULT_REASONING_ID,
+} from "../lib/models";
 
 /** ==========================================================================
  * Harness protocol domain model.
@@ -233,6 +238,12 @@ export interface AppState {
   modelId: string;
   /** Selected permission id (chat/agent/full); sent with each prompt. */
   permissionId: string;
+  /** Selected provider preset id (deepseek/longcat/openai/.../custom). */
+  providerId: string;
+  /** Reasoning effort level id (low/medium/high/max); sent with each prompt. */
+  reasoningId: string;
+  /** Custom endpoint URL override for the selected provider ("" = preset default). */
+  providerBaseURL: string;
   sidebarCollapsed: boolean;
   /** Runtime indicator. */
   runStartedAt: number | null;
@@ -256,6 +267,9 @@ export const EMPTY_STATE: AppState = {
   codeFont: "JetBrains Mono",
   modelId: DEFAULT_MODEL_ID,
   permissionId: DEFAULT_PERMISSION_ID,
+  providerId: DEFAULT_PROVIDER_ID,
+  reasoningId: DEFAULT_REASONING_ID,
+  providerBaseURL: "",
   sidebarCollapsed: false,
   runStartedAt: null,
   errorBanner: null,

@@ -119,6 +119,7 @@
   --empty-max: 240px;
   --menu-max-height: 320px;
   --dialog-max: 560px;
+  --dialog-max-height: calc(100vh - 48px);
   --radius-tiny: 3px;
   --shadow-tooltip: 0 4px 16px rgb(0 0 0 / 0.28);
   --shadow-menu: 0 8px 28px rgb(0 0 0 / 0.34);

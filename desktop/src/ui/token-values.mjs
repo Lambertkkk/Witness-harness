@@ -182,6 +182,7 @@ export const layout = {
   emptyMax: "240px",
   menuMaxHeight: "320px",
   dialogMax: "560px",
+  dialogMaxHeight: "calc(100vh - 48px)",
   indicator: "2px",
   caretWidth: "2px",
   radiusTiny: "3px",

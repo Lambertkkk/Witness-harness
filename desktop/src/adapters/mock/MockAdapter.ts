@@ -2,6 +2,21 @@ import type { ApprovalDecision, FileAttachment, HarnessEvent } from "../../types
 import type { HarnessAdapter } from "../types";
 import { AFTER_APPROVAL, FAILURE_SCRIPT, FIXTURE, SEED_SESSIONS, SEED_STATUSES } from "./fixture";
 
+/** Demo file list for @-mention search (the real adapter queries the server). */
+const MOCK_FILES = [
+  "src/App.tsx",
+  "src/main.tsx",
+  "src/state/reducer.ts",
+  "src/state/store.tsx",
+  "src/components/composer/Composer.tsx",
+  "src/components/conversation/Conversation.tsx",
+  "src/adapters/real/RealAdapter.ts",
+  "src/types/harness.ts",
+  "src/lib/diff.ts",
+  "package.json",
+  "vite.config.ts",
+];
+
 /**
  * Replays a scripted event stream. Used for visual acceptance without a backend.
  *
@@ -89,6 +104,31 @@ export class MockAdapter implements HarnessAdapter {
       ],
       0,
     );
+  }
+
+  async searchFiles(query: string): Promise<FileAttachment[]> {
+    const q = query.trim().toLowerCase();
+    return MOCK_FILES.filter((f) => !q || f.toLowerCase().includes(q))
+      .slice(0, 20)
+      .map((path) => ({
+        path,
+        name: path.split("/").at(-1) ?? path,
+        kind: "file" as const,
+      }));
+  }
+
+  async listFiles(): Promise<string[]> {
+    return [
+      ...MOCK_FILES,
+      "src/components/sidebar/Sidebar.tsx",
+      "src/components/workpanel/FilesPanel.tsx",
+      "src/lib/highlight.ts",
+      "README.md",
+    ];
+  }
+
+  async getGitBranch(): Promise<string | null> {
+    return "main";
   }
 
   cancel(): void {

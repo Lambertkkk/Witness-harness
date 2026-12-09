@@ -3,11 +3,8 @@ import { cn } from "../../lib/cn";
 
 const COMMANDS = [
   { name: "clear", hint: "清空当前对话流" },
-  { name: "compact", hint: "压缩上下文" },
-  { name: "undo", hint: "回滚上一次改动" },
-  { name: "diff", hint: "刷新变更面板" },
-  { name: "model", hint: "切换模型" },
-  { name: "terminal", hint: "新建终端" },
+  { name: "diff", hint: "刷新并打开变更面板" },
+  { name: "terminal", hint: "打开终端面板" },
   { name: "settings", hint: "打开设置" },
 ];
 

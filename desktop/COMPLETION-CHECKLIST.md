@@ -26,16 +26,21 @@
 
 ## P0 — 功能闭环（缺这些不算完整产品，按序做）
 
-- [~] **P0-1 模型/权限选择真实生效**：已接通——选择入 store 单一真源（持久化 prefs），
-  Welcome 与顶栏共用下拉菜单组件；每次 prompt 透传 model/permission，服务端
-  `LiveSession.setModel/setPermission` 即时切换并重建 LLM 适配器；
-  新增 server e2e 覆盖（prompt 带参后 list 汇总反映新模型/权限模式）。
-  待办：Electron 真机确认切换后回答模型确已变化（mock 不校验模型）。
-- [ ] **P0-2 @ 引用真实文件搜索**：server 新增 `witness/files/search` RPC；
-  MentionMenu 接真数据（工作区文件索引/防抖），删除 `MOCK_FILES`。
-  附件路径在 Electron 下取真实路径：preload 暴露 `webUtils.getPathForFile`
-  （当前靠已弃用的 File.path 或仅文件名，真实环境会丢路径）。
-  验收：任意工作区文件可被 @ 选中且发送后 harness 能读到该文件。
+- [~] **P0-1 模型/权限选择真实生效 + 一键配置**：已接通——选择入 store 单一真源（持久化 prefs），
+  Welcome 与顶栏共用下拉菜单；模型菜单按服务商分组（含推理强度四档低/中/高/极高）；
+  每次 prompt 透传 model/provider/permission/reasoningEffort/apiKey/baseURL，服务端
+  `applyModelSelection` 即时切换（复用 switchProvider/applyProfile，非 deepseek 的
+  极高档钳制为 high）；服务端 PROVIDERS 已扩 OpenAI/OpenRouter/硅基流动/Ollama
+  （与 ENDPOINT_PRESETS 对齐，Ollama 免 key）；设置「模型服务」可一键配置
+  服务商/模型/自定义模型 ID/Base URL/API Key（key 仅存本机 localStorage，按服务商分键）。
+  待办：Electron 真机确认切换后回答模型确已变化（mock 不校验模型）；
+  自定义模型 ID 在菜单中无展示位时靠设置回填。
+- [~] **P0-2 @ 引用真实文件搜索**：服务端 `witness/files/search` 已实现
+  （工作区内扫描、跳过忽略目录与符号链接、按匹配度排序）+ 单测与 e2e；
+  前端 MentionMenu 改异步防抖搜索，MockAdapter 保留演示清单的同接口实现，
+  `MOCK_FILES` 已从 Composer 删除。待办：preload 暴露 `webUtils.getPathForFile`
+  取 Electron 真实路径（当前靠已弃用的 File.path 或仅文件名，真实环境会丢路径）；
+  Welcome 输入框的 @ 尚无菜单（仅文本）。
 - [~] **P0-3 会话历史回放与跨进程列表**：服务端 `session/list` 已合并持久化会话
   （Session.listDetailed，去重 live 优先）；`session/resume` 时按 deriveMessages
   回放 user_message/reasoning/text/tool 更新；前端握手拉列表渲染侧栏，选会话时

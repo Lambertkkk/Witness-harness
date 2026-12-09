@@ -1,6 +1,8 @@
-import { Command, PanelLeftOpen, PanelRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Command, GitBranch, PanelLeftOpen, PanelRight } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { IS_ELECTRON } from "../../lib/electron";
+import { MODELS } from "../../lib/models";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { useHarness } from "../../state/store";
 import { basename } from "../../lib/format";
@@ -24,7 +26,23 @@ export function TopBar({
   dockOpen?: boolean;
   onToggleDock?: () => void;
 }) {
-  const { state, dispatch, setAdapterKind } = useHarness();
+  const { state, dispatch, adapter, setAdapterKind } = useHarness();
+
+  const [branch, setBranch] = useState<string | null>(null);
+  const cwdKey = state.activeId ? (state.sessions[state.activeId]?.cwd ?? "") : "";
+  useEffect(() => {
+    let alive = true;
+    setBranch(null);
+    adapter
+      .getGitBranch?.()
+      .then((b) => {
+        if (alive) setBranch(b);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [adapter, cwdKey]);
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
   const project = session?.project || "当前工作区";
   const cwd = session?.cwd ?? "";
@@ -55,6 +73,15 @@ export function TopBar({
             {basename(cwd)}
           </span>
         )}
+        {branch && (
+          <span
+            className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1.5 py-0.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)] md:flex"
+            title={branch}
+          >
+            <GitBranch size={12} strokeWidth={1.5} />
+            <span className="font-code">{branch}</span>
+          </span>
+        )}
       </div>
 
       {!empty && <GroupDivider />}
@@ -65,7 +92,15 @@ export function TopBar({
         <div className="no-drag hidden shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[var(--radius-control)] border border-[var(--color-line)] p-0.5 lg:flex">
           <ModelPicker
             currentId={state.modelId}
-            onSelect={(id) => dispatch({ type: "ui/set_model", modelId: id })}
+            reasoningId={state.reasoningId}
+            onReasoningChange={(id) => dispatch({ type: "ui/set_reasoning", reasoningId: id })}
+            onSelect={(id) => {
+              dispatch({ type: "ui/set_model", modelId: id });
+              const p = MODELS.find((m) => m.id === id)?.provider;
+              if (p && p !== state.providerId) {
+                dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+              }
+            }}
           />
           <span className="h-3 w-px bg-[var(--color-line)]" />
           <PermissionPicker
@@ -88,7 +123,7 @@ export function TopBar({
           <UsageRing tokensIn={session?.tokensIn ?? 0} tokensOut={session?.tokensOut ?? 0} />
         )}
 
-        {!empty && (
+        {!empty && !import.meta.env.PROD && (
           <button
             type="button"
             onClick={() => setAdapterKind(state.adapter === "mock" ? "real" : "mock")}

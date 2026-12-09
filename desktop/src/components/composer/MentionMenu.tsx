@@ -1,29 +1,42 @@
-import { File, FolderOpen } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { File, Folder } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
+import type { FileAttachment } from "../../types/harness";
 
-/** @-mention picker: filters a file list, keyboard navigable. */
+/** @-mention picker: debounced async search, keyboard navigable. */
 export function MentionMenu({
   query,
-  files,
+  onSearch,
   onPick,
   onClose,
 }: {
   query: string;
-  files: string[];
+  onSearch: (query: string) => Promise<FileAttachment[]>;
   onPick: (file: string) => void;
   onClose: () => void;
 }) {
+  const [results, setResults] = useState<FileAttachment[]>([]);
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const matches = useMemo(() => {
-    const q = query.toLowerCase();
-    const list = q ? files.filter((f) => f.toLowerCase().includes(q)) : files;
-    return list.slice(0, 8);
-  }, [query, files]);
-
   useEffect(() => setIndex(0), [query]);
+
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(() => {
+      void onSearch(query)
+        .then((r) => {
+          if (alive) setResults(r.slice(0, 8));
+        })
+        .catch(() => {
+          if (alive) setResults([]);
+        });
+    }, 120);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query, onSearch]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -32,22 +45,22 @@ export function MentionMenu({
         onClose();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        setIndex((i) => (matches.length ? (i + 1) % matches.length : 0));
+        setIndex((i) => (results.length ? (i + 1) % results.length : 0));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setIndex((i) => (matches.length ? (i - 1 + matches.length) % matches.length : 0));
+        setIndex((i) => (results.length ? (i - 1 + results.length) % results.length : 0));
       } else if (e.key === "Enter" || e.key === "Tab") {
-        if (!matches.length) return;
+        if (!results.length) return;
         e.preventDefault();
         e.stopPropagation();
-        onPick(matches[index]);
+        onPick(results[index].path);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [matches, index, onPick, onClose]);
+  }, [results, index, onPick, onClose]);
 
-  if (!matches.length) {
+  if (!results.length) {
     return (
       <div className="absolute bottom-full left-0 z-20 mb-1 w-full rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-2 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
         没有匹配的文件
@@ -62,14 +75,14 @@ export function MentionMenu({
       aria-label="文件引用"
       className="absolute bottom-full left-0 z-20 mb-1 max-h-64 w-full overflow-y-auto rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-1 shadow-[var(--shadow-menu)]"
     >
-      {matches.map((file, i) => (
+      {results.map((file, i) => (
         <button
-          key={file}
+          key={file.path}
           type="button"
           role="option"
           aria-selected={i === index}
           onMouseEnter={() => setIndex(i)}
-          onClick={() => onPick(file)}
+          onClick={() => onPick(file.path)}
           className={cn(
             "flex w-full items-center gap-2 rounded-[var(--radius-chip)] px-2 py-1 text-left font-code text-[length:var(--font-size-meta)]",
             i === index
@@ -77,15 +90,17 @@ export function MentionMenu({
               : "text-[var(--color-secondary)]",
           )}
         >
-          <File size={11} className="shrink-0 opacity-60" />
-          <span className="truncate">{file}</span>
+          {file.kind === "folder" ? (
+            <Folder size={11} className="shrink-0 opacity-60" />
+          ) : (
+            <File size={11} className="shrink-0 opacity-60" />
+          )}
+          <span className="truncate">{file.path}</span>
         </button>
       ))}
       <div className="mt-1 flex items-center gap-2 border-t border-[var(--color-line)] px-2 pt-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-        <FolderOpen size={9} />
         <span>Enter 选择 · Esc 取消</span>
       </div>
     </div>
   );
 }
-

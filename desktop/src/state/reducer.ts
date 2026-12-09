@@ -19,6 +19,8 @@ export type UiAction =
   | { type: "ui/set_fonts"; uiFont?: string; codeFont?: string }
   | { type: "ui/set_model"; modelId: string }
   | { type: "ui/set_permission"; permissionId: string }
+  | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
+  | { type: "ui/set_reasoning"; reasoningId: string }
   | { type: "ui/toggle_sidebar" }
   | { type: "ui/set_status_filter"; status: SessionStatus | null }
   | { type: "ui/set_project_filter"; project: string | null }
@@ -354,6 +356,16 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/set_permission":
       return { ...state, permissionId: action.permissionId };
+
+    case "ui/set_provider_config":
+      return {
+        ...state,
+        providerId: action.providerId,
+        providerBaseURL: action.baseURL,
+      };
+
+    case "ui/set_reasoning":
+      return { ...state, reasoningId: action.reasoningId };
 
     case "ui/toggle_sidebar":
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };

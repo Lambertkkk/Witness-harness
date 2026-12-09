@@ -7,6 +7,8 @@ export interface WitnessBridge {
   onExit: (cb: (code: number) => void) => () => void;
   /** Local OS user (no login system; display name only). */
   userInfo: () => Promise<{ username: string } | null>;
+  /** Real filesystem path for a File (Electron webUtils); may be absent on old preloads. */
+  getPathForFile?: (file: File) => string;
 }
 
 declare global {

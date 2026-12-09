@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { HarnessProvider, useHarness } from "./state/store";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -10,12 +10,20 @@ import { WorkPanel, type PanelId } from "./components/workpanel/WorkPanel";
 import { Column, ColumnBody, Gutter } from "./components/layout/Column";
 import { Toaster } from "sonner";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
-import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { useShortcuts } from "./hooks/useKeyboard";
 import { cn } from "./lib/cn";
-import { UiGallery } from "./ui/gallery/UiGallery";
 import { LogoOptions } from "./components/LogoOptions";
+
+/** Dev baseline + settings load on demand, keeping them out of the main chunk. */
+const UiGallery = lazy(() =>
+  import("./ui/gallery/UiGallery").then((m) => ({ default: m.UiGallery })),
+);
+const SettingsDialog = lazy(() =>
+  import("./components/settings/SettingsDialog").then((m) => ({
+    default: m.SettingsDialog,
+  })),
+);
 import "./styles/globals.css";
 
 /**
@@ -41,7 +49,9 @@ export default function App() {
   if (isUiKitRoute) {
     return (
       <TooltipProvider delayDuration={400}>
-        <UiGallery />
+        <Suspense fallback={null}>
+          <UiGallery />
+        </Suspense>
       </TooltipProvider>
     );
   }
@@ -238,7 +248,15 @@ function Shell() {
             <Conversation />
             {/* The welcome screen owns its own full-size composer, so the
                 docked one only appears once a conversation has started. */}
-            {state.nodes.length > 0 && <Composer />}
+            {state.nodes.length > 0 && (
+              <Composer
+                onOpenPanel={(id) => {
+                  setPanel(id);
+                  setDockOpen(true);
+                }}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            )}
           </ColumnBody>
           <StatusBar />
         </Column>

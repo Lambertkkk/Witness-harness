@@ -11,7 +11,8 @@ import {
   Plus,
   Terminal,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { MentionMenu } from "./composer/MentionMenu";
 import { useHarness } from "../state/store";
 import { usePromptHistory } from "../hooks/usePromptHistory";
 import { estimateTokens, formatTokens } from "../lib/format";
@@ -19,6 +20,7 @@ import { cn } from "../lib/cn";
 import { IconButton } from "../ui/primitives/IconButton";
 import { Logo } from "../ui/primitives/Logo";
 import { ModelMenuButton, PermissionMenuButton } from "./topbar/ModelPicker";
+import { MODELS } from "../lib/models";
 
 /**
  * First-run surface.
@@ -35,6 +37,34 @@ export function Welcome() {
   const [value, setValue] = useState("");
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [menuQuery, setMenuQuery] = useState("");
+
+  const searchFiles = useCallback(
+    (q: string) => adapter.searchFiles?.(q) ?? Promise.resolve([]),
+    [adapter],
+  );
+
+  const onWelcomeChange = (next: string) => {
+    setValue(next);
+    const caret = areaRef.current?.selectionStart ?? next.length;
+    const m = /(?:^|\s)@([\w./-]*)$/.exec(next.slice(0, caret));
+    if (m) {
+      setMenuQuery(m[1]);
+      setMentionOpen(true);
+    } else {
+      setMentionOpen(false);
+    }
+  };
+
+  const insertMentionFile = (file: string) => {
+    const caret = areaRef.current?.selectionStart ?? value.length;
+    const upto = value.slice(0, caret);
+    const rest = value.slice(caret);
+    setValue(upto.replace(/@([\w./-]*)$/, `@${file} `) + rest);
+    setMentionOpen(false);
+    requestAnimationFrame(() => areaRef.current?.focus());
+  };
 
   const tokens = estimateTokens(value);
   const canSend = value.trim().length > 0;
@@ -63,6 +93,7 @@ export function Welcome() {
     if (!text) return;
     adapter.sendPrompt(text, []);
     pushHistory(text);
+    setMentionOpen(false);
     setValue("");
   };
 
@@ -96,13 +127,21 @@ export function Welcome() {
         </h1>
 
         {/* composer: textarea + one toolbar row */}
-        <div className="rounded-[var(--radius-composer)] border border-[var(--color-line)] bg-[var(--color-composer)] shadow-[var(--shadow-card)]">
+        <div className="relative rounded-[var(--radius-composer)] border border-[var(--color-line)] bg-[var(--color-composer)] shadow-[var(--shadow-card)]">
+          {mentionOpen && (
+            <MentionMenu
+              query={menuQuery}
+              onSearch={searchFiles}
+              onPick={insertMentionFile}
+              onClose={() => setMentionOpen(false)}
+            />
+          )}
           <textarea
             ref={areaRef}
             value={value}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => onWelcomeChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !mentionOpen) {
                 const caret = e.currentTarget.selectionStart ?? 0;
                 const shouldRecall =
                   e.key === "ArrowDown" ? navIndex !== null : navIndex !== null || caret === 0;
@@ -150,9 +189,20 @@ export function Welcome() {
               )}
               <ModelMenuButton
                 currentId={state.modelId}
-                onSelect={(id) => dispatch({ type: "ui/set_model", modelId: id })}
+                reasoningId={state.reasoningId}
+                onReasoningChange={(id) =>
+                  dispatch({ type: "ui/set_reasoning", reasoningId: id })
+                }
+                onSelect={(id) => {
+                  dispatch({ type: "ui/set_model", modelId: id });
+                  const p = MODELS.find((m) => m.id === id)?.provider;
+                  if (p && p !== state.providerId) {
+                    dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+                  }
+                }}
                 showDefault
                 align="end"
+                side="top"
                 className="h-8 rounded-full px-2"
               />
               <button

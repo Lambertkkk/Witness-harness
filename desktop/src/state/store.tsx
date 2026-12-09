@@ -13,7 +13,12 @@ import { reducer, settleStreaming, type Action } from "./reducer";
 import type { HarnessAdapter } from "../adapters/types";
 import { MockAdapter } from "../adapters/mock/MockAdapter";
 import { RealAdapter } from "../adapters/real/RealAdapter";
-import { DEFAULT_MODEL_ID, DEFAULT_PERMISSION_ID } from "../lib/models";
+import {
+  DEFAULT_MODEL_ID,
+  DEFAULT_PERMISSION_ID,
+  DEFAULT_PROVIDER_ID,
+  DEFAULT_REASONING_ID,
+} from "../lib/models";
 
 interface HarnessContextValue {
   state: AppState;
@@ -36,6 +41,9 @@ interface Prefs {
   adapter: "mock" | "real";
   modelId: string;
   permissionId: string;
+  providerId: string;
+  reasoningId: string;
+  providerBaseURL: string;
 }
 
 function readPrefs(): Partial<Prefs> {
@@ -66,6 +74,9 @@ function initialPrefs(): Prefs {
     adapter: saved.adapter ?? envDefault,
     modelId: saved.modelId ?? DEFAULT_MODEL_ID,
     permissionId: saved.permissionId ?? DEFAULT_PERMISSION_ID,
+    providerId: saved.providerId ?? DEFAULT_PROVIDER_ID,
+    reasoningId: saved.reasoningId ?? DEFAULT_REASONING_ID,
+    providerBaseURL: saved.providerBaseURL ?? "",
   };
 }
 
@@ -80,6 +91,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     adapter: prefs.current.adapter,
     modelId: prefs.current.modelId,
     permissionId: prefs.current.permissionId,
+    providerId: prefs.current.providerId,
+    reasoningId: prefs.current.reasoningId,
+    providerBaseURL: prefs.current.providerBaseURL,
   });
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
@@ -137,6 +151,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       adapter: state.adapter,
       modelId: state.modelId,
       permissionId: state.permissionId,
+      providerId: state.providerId,
+      reasoningId: state.reasoningId,
+      providerBaseURL: state.providerBaseURL,
     });
   }, [
     state.theme,
@@ -146,6 +163,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.adapter,
     state.modelId,
     state.permissionId,
+    state.providerId,
+    state.reasoningId,
+    state.providerBaseURL,
   ]);
 
   const setAdapterKind = useCallback((kind: "mock" | "real") => {

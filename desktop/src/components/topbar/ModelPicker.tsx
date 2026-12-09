@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Shield } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { MODELS, PERMISSIONS } from "../../lib/models";
+import { MODELS, PERMISSIONS, PROVIDERS_FRONTEND, REASONING_LEVELS } from "../../lib/models";
+import { Segmented } from "../../ui/primitives/Segmented";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,7 +13,7 @@ import {
 
 /**
  * Shared model/permission menu buttons — the topbar group and the welcome
- * composer render the same list from the same store selection, differing
+ * composer render the same lists from the same store selection, differing
  * only in trigger chrome (passed via className).
  */
 
@@ -22,6 +23,9 @@ export function ModelMenuButton({
   className,
   showDefault,
   align = "start",
+  side = "bottom",
+  reasoningId,
+  onReasoningChange,
 }: {
   currentId: string;
   onSelect: (id: string) => void;
@@ -29,6 +33,9 @@ export function ModelMenuButton({
   /** Show the muted "default" suffix for the default model (composer style). */
   showDefault?: boolean;
   align?: "start" | "end";
+  side?: "top" | "bottom";
+  reasoningId?: string;
+  onReasoningChange?: (id: string) => void;
 }) {
   const current = MODELS.find((m) => m.id === currentId);
   return (
@@ -51,23 +58,53 @@ export function ModelMenuButton({
           <ChevronDown size={12} className="opacity-60" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
-        <DropdownMenuLabel>模型</DropdownMenuLabel>
-        {MODELS.map((m) => (
-          <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
-            <Check
-              size={12}
-              className={currentId === m.id ? "opacity-100" : "opacity-0"}
-            />
-            <span className="font-code">{m.label}</span>
-            <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-              {m.hint}
-            </span>
-          </DropdownMenuItem>
+      <DropdownMenuContent align={align} side={side} className="w-64 min-w-[var(--popover-min)]">
+        <div
+          className="overflow-y-auto"
+          style={{ maxHeight: "var(--radix-dropdown-menu-content-available-height)" }}
+        >
+        {PROVIDERS_FRONTEND.filter((p) => p.models.length > 0).map((p) => (
+          <div key={p.id}>
+            <DropdownMenuLabel>{p.label}</DropdownMenuLabel>
+            {p.models.map((m) => (
+              <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
+                <Check
+                  size={12}
+                  className={currentId === m.id ? "opacity-100" : "opacity-0"}
+                />
+                <span className="font-code">{m.label}</span>
+                <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                  {m.hint}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </div>
         ))}
-        <DropdownMenuSeparator />
-        <div className="px-2 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-          选择后对下一轮对话生效
+        {reasoningId && onReasoningChange ? (
+          <>
+            <DropdownMenuSeparator />
+            <div className="px-2 py-1.5">
+              <div className="mb-1.5 text-[length:var(--font-size-caption)] font-medium text-[var(--color-secondary)]">
+                推理强度
+              </div>
+              <Segmented
+                ariaLabel="推理强度"
+                size="sm"
+                fill
+                value={reasoningId}
+                onChange={onReasoningChange}
+                options={REASONING_LEVELS.map((l) => ({ value: l.id, label: l.label }))}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <DropdownMenuSeparator />
+            <div className="px-2 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+              选择后对下一轮对话生效
+            </div>
+          </>
+        )}
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -77,14 +114,20 @@ export function ModelMenuButton({
 export function ModelPicker({
   currentId,
   onSelect,
+  reasoningId,
+  onReasoningChange,
 }: {
   currentId: string;
   onSelect: (id: string) => void;
+  reasoningId?: string;
+  onReasoningChange?: (id: string) => void;
 }) {
   return (
     <ModelMenuButton
       currentId={currentId}
       onSelect={onSelect}
+      reasoningId={reasoningId}
+      onReasoningChange={onReasoningChange}
       className="h-6 rounded-[var(--radius-chip)] px-1.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
     />
   );

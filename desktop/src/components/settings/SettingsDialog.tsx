@@ -1,15 +1,31 @@
 import {
   AlignJustify,
+  Cpu,
   Database,
+  Globe,
+  Hash,
   Keyboard,
+  KeyRound,
+  Server,
   SunMoon,
   Terminal,
   Type,
   User,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { getProfileName, setProfileName } from "../../lib/profile";
+import {
+  getApiKey,
+  PROVIDERS_FRONTEND,
+  setApiKey,
+} from "../../lib/models";
+import { Button } from "../../ui/primitives/Button";
+
+const INPUT_CLASS =
+  "h-7 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none";
 import { useHarness } from "../../state/store";
 import { modLabel } from "../../hooks/useKeyboard";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
@@ -40,6 +56,40 @@ export function SettingsDialog({
   const { state, dispatch, setAdapterKind } = useHarness();
   const [nameDraft, setNameDraft] = useState(getProfileName);
 
+  // One-click model setup drafts (applied together by the 一键配置 button).
+  const [providerDraft, setProviderDraft] = useState(state.providerId);
+  const preset =
+    PROVIDERS_FRONTEND.find((p) => p.id === providerDraft) ?? PROVIDERS_FRONTEND[0];
+  const [modelDraft, setModelDraft] = useState(state.modelId);
+  const [customModel, setCustomModel] = useState("");
+  const [baseURLDraft, setBaseURLDraft] = useState(state.providerBaseURL);
+  const [apiKeyDraft, setApiKeyDraft] = useState(() => getApiKey(state.providerId));
+
+  const changeProvider = (id: string) => {
+    setProviderDraft(id);
+    const p = PROVIDERS_FRONTEND.find((x) => x.id === id);
+    setModelDraft(p?.models[0]?.id ?? "");
+    setCustomModel("");
+    setBaseURLDraft(state.providerId === id ? state.providerBaseURL : "");
+    setApiKeyDraft(getApiKey(id));
+  };
+
+  const applyModelConfig = () => {
+    const modelId = customModel.trim() || modelDraft;
+    if (!modelId) {
+      toast.error("请先选择或填写模型 ID");
+      return;
+    }
+    dispatch({
+      type: "ui/set_provider_config",
+      providerId: providerDraft,
+      baseURL: baseURLDraft.trim(),
+    });
+    dispatch({ type: "ui/set_model", modelId });
+    setApiKey(providerDraft, apiKeyDraft.trim());
+    toast.success("模型已配置，下一轮对话生效");
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[var(--settings-max)] p-0" aria-describedby={undefined}>
@@ -50,7 +100,7 @@ export function SettingsDialog({
 
         {/* No inner scroll trap: the whole dialog fits its content. The
             previous max-h-[menu] box cut the shortcut list off mid-row. */}
-        <div className="px-5 pb-5 pt-2">
+        <div className="max-h-[var(--dialog-max-height)] overflow-y-auto px-5 pb-5 pt-2">
           <Section title="本地用户">
             <Row icon={User} label="显示名称">
               <input
@@ -117,6 +167,73 @@ export function SettingsDialog({
             </Row>
           </Section>
 
+          <Section title="模型服务">
+            <Row icon={Server} label="服务商">
+              <UiSelect
+                className="h-7"
+                value={preset.label}
+                options={PROVIDERS_FRONTEND.map((p) => p.label)}
+                ariaLabel="服务商"
+                onChange={(label) => {
+                  const p = PROVIDERS_FRONTEND.find((x) => x.label === label);
+                  if (p) changeProvider(p.id);
+                }}
+              />
+            </Row>
+            {preset.id !== "custom" && (
+              <Row icon={Cpu} label="模型">
+                <UiSelect
+                  className="h-7"
+                  value={
+                    preset.models.find((m) => m.id === modelDraft)?.label ??
+                    preset.models[0]?.label
+                  }
+                  options={preset.models.map((m) => m.label)}
+                  ariaLabel="模型"
+                  onChange={(label) => {
+                    const m = preset.models.find((x) => x.label === label);
+                    if (m) setModelDraft(m.id);
+                  }}
+                />
+              </Row>
+            )}
+            <Row icon={Hash} label="模型 ID">
+              <input
+                value={customModel}
+                onChange={(e) => setCustomModel(e.target.value)}
+                placeholder={preset.models[0]?.id ?? "自定义模型 ID"}
+                aria-label="自定义模型 ID"
+                className={`${INPUT_CLASS} w-44`}
+              />
+            </Row>
+            <Row icon={Globe} label="Base URL">
+              <input
+                value={baseURLDraft}
+                onChange={(e) => setBaseURLDraft(e.target.value)}
+                placeholder={preset.baseURL}
+                aria-label="Base URL"
+                className={`${INPUT_CLASS} w-56`}
+              />
+            </Row>
+            <Row icon={KeyRound} label="API Key">
+              <input
+                type="password"
+                value={apiKeyDraft}
+                onChange={(e) => setApiKeyDraft(e.target.value)}
+                placeholder={preset.keyHint}
+                aria-label="API Key"
+                autoComplete="off"
+                className={`${INPUT_CLASS} w-56`}
+              />
+            </Row>
+            <Row icon={Zap} label="一键配置">
+              <Button variant="primary" size="sm" onClick={applyModelConfig}>
+                应用
+              </Button>
+            </Row>
+          </Section>
+
+          {!import.meta.env.PROD && (
           <Section title="数据">
             <Row icon={Database} label="数据源">
               <Segmented
@@ -130,6 +247,7 @@ export function SettingsDialog({
               />
             </Row>
           </Section>
+          )}
 
           <Section title="快捷键" icon={Keyboard}>
             <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 pt-1">

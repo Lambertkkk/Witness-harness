@@ -6,6 +6,12 @@ export interface AdapterCommands {
   cancel(): void;
   decide(approvalId: string, decision: ApprovalDecision): void;
   refreshDiff(): void;
+  /** Workspace file search for @-mentions; absent = no picker data. */
+  searchFiles?(query: string): Promise<FileAttachment[]>;
+  /** Workspace file list for the Files panel tree; absent = diff-only tree. */
+  listFiles?(): Promise<string[]>;
+  /** Current git branch of the workspace, or null outside a repo. */
+  getGitBranch?(): Promise<string | null>;
   /** Switch the live session (real adapter only); the server replays its history. */
   resumeSession?(sessionId: string): void;
   terminalInput(terminalId: string, data: string): void;

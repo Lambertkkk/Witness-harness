@@ -8,24 +8,28 @@ import { usePromptHistory } from "../../hooks/usePromptHistory";
 import type { FileAttachment } from "../../types/harness";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { MentionMenu } from "./MentionMenu";
+import type { PanelId } from "../workpanel/WorkPanel";
+
+/** Real filesystem path for a picked/dropped file (Electron webUtils first). */
+function resolveFilePath(file: File): string {
+  const legacy = (file as File & { path?: string }).path;
+  if (legacy) return legacy;
+  try {
+    return window.witness?.getPathForFile?.(file) || file.name;
+  } catch {
+    return file.name;
+  }
+}
 import { SlashMenu } from "./SlashMenu";
 
-const MOCK_FILES = [
-  "src/App.tsx",
-  "src/main.tsx",
-  "src/state/reducer.ts",
-  "src/state/store.tsx",
-  "src/components/Composer.tsx",
-  "src/components/conversation/Conversation.tsx",
-  "src/adapters/real/RealAdapter.ts",
-  "src/types/harness.ts",
-  "src/lib/diff.ts",
-  "package.json",
-  "vite.config.ts",
-];
-
-export function Composer() {
-  const { state, adapter } = useHarness();
+export function Composer({
+  onOpenPanel,
+  onOpenSettings,
+}: {
+  onOpenPanel?: (panel: PanelId) => void;
+  onOpenSettings?: () => void;
+}) {
+  const { state, adapter, dispatch } = useHarness();
   const [value, setValue] = useState("");
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const [menu, setMenu] = useState<null | "mention" | "slash">(null);
@@ -37,6 +41,11 @@ export function Composer() {
 
   const running = state.runStartedAt !== null;
   const connected = state.connection === "open";
+
+  const searchFiles = useCallback(
+    (q: string) => adapter.searchFiles?.(q) ?? Promise.resolve([]),
+    [adapter],
+  );
 
   const submit = useCallback(() => {
     const text = value.trim();
@@ -121,9 +130,30 @@ export function Composer() {
     requestAnimationFrame(() => areaRef.current?.focus());
   };
 
-  const insertSlash = (command: string) => {
-    setValue((v) => `/${command} ` + v.replace(/^\/[\w-]*\s?/, ""));
+  /** Slash commands execute locally where the shell owns the action. */
+  const runSlashCommand = (name: string) => {
     setMenu(null);
+    switch (name) {
+      case "clear":
+        dispatch({ type: "ui/clear_nodes" });
+        setValue("");
+        break;
+      case "diff":
+        adapter.refreshDiff();
+        onOpenPanel?.("changes");
+        setValue("");
+        break;
+      case "terminal":
+        onOpenPanel?.("terminal");
+        setValue("");
+        break;
+      case "settings":
+        onOpenSettings?.();
+        setValue("");
+        break;
+      default:
+        setValue((v) => `/${name} ` + v.replace(/^\/[\w-]*\s?/, ""));
+    }
     requestAnimationFrame(() => areaRef.current?.focus());
   };
 
@@ -141,11 +171,7 @@ export function Composer() {
   };
 
   const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
-    addPaths(
-      Array.from(e.target.files ?? []).map(
-        (f) => (f as File & { path?: string }).path ?? f.name,
-      ),
-    );
+    addPaths(Array.from(e.target.files ?? []).map(resolveFilePath));
     e.target.value = "";
   };
 
@@ -154,7 +180,7 @@ export function Composer() {
     setDragging(false);
     const paths: string[] = [];
     for (const file of Array.from(e.dataTransfer.files)) {
-      paths.push((file as File & { path?: string }).path ?? file.name);
+      paths.push(resolveFilePath(file));
     }
     const text = e.dataTransfer.getData("text/plain");
     if (text && !paths.length) paths.push(text.trim());
@@ -183,13 +209,13 @@ export function Composer() {
         {menu === "mention" && (
           <MentionMenu
             query={menuQuery}
-            files={MOCK_FILES}
+            onSearch={searchFiles}
             onPick={insertMention}
             onClose={() => setMenu(null)}
           />
         )}
         {menu === "slash" && (
-          <SlashMenu query={menuQuery} onPick={insertSlash} onClose={() => setMenu(null)} />
+          <SlashMenu query={menuQuery} onPick={runSlashCommand} onClose={() => setMenu(null)} />
         )}
 
         {attachments.length > 0 && (

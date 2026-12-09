@@ -352,7 +352,42 @@ Electron 下系统用户名待真机确认（清单 P0-6 回归项）。
 验证：浏览器实测下拉打开（三个模型含提示文案）→ 选 LongCat-2.5 → 按钮标签
 即时更新、权限 pill 同样为下拉，console 0 错误；服务端生效待本机 test + 真机确认。
 
-## 20. 下一步（步骤④续）
+## 20. @ 引用接真实文件搜索（P0-2 主体）
+
+- 服务端新增 `witness/files/search`：工作区内扫描（跳过
+  node_modules/.git/dist 等忽略目录、点文件与符号链接，上限 2 万条目），
+  按「文件名命中优先 + 路径长度」排序，返回相对路径 + file/folder，
+  新增 `server/file-search.ts` 与单测、e2e 一条断言。
+- 前端 MentionMenu 改为异步防抖搜索（120ms），结果带类型图标；
+  `searchFiles` 进 AdapterCommands 接口，Mock 与 Real 各自实现真实数据源
+  （Mock 用演示清单同接口过滤），Composer 删除硬编码 MOCK_FILES。
+- 仍待办：Electron 真实文件路径（preload `webUtils.getPathForFile`）、
+  Welcome 输入框的 @ 菜单。
+
+验证：浏览器实测 @reducer 出搜索结果行；服务端待本机 test 确认新用例。
+
+## 20. 模型列表下拉、推理强度与一键配置（用户反馈）
+
+- 模型名点击改为真下拉列表（此前是静默循环切换）：按服务商分组展示
+  全部预置模型，当前项打勾；菜单底部新增推理强度四档（低/中/高/极高）
+  分段开关（参照图样式），权限 pill 同步由循环改为下拉。
+- 选择状态统一进 store（modelId/providerId/permissionId/reasoningId/
+  providerBaseURL，持久化 prefs）：Welcome 与顶栏共用同一份，选模型自动
+  同步其服务商。RealAdapter 每轮 prompt 透传 model/provider/permission/
+  reasoningEffort/apiKey/baseURL。
+- 服务端：`switchProvider`/`applyProfile` 复用切换语义（跨服务商不带旧 key），
+  新增 OpenAI/OpenRouter/硅基流动/Ollama 四个 provider 注册与模型目录
+  （Ollama 免 key 已在 requireApiKey 放行）；非 DeepSeek 服务商的「极高」
+  钳制为 high；`summary()` 增加 permissionMode/reasoningEffort 供回显断言。
+- 设置新增「模型服务」一键配置：服务商/模型预置下拉、自定义模型 ID、
+  Base URL、API Key（密码框，仅存本机 localStorage、按服务商分键），
+  点「应用」一次落库并提示下一轮生效。自定义端点走 applyProfile 校验，
+  不继承当前服务商的 key。
+
+验证：浏览器实测菜单向上弹出、分组与推理强度区可见、选 LongCat 后标签更新；
+设置页模型服务区完整渲染。服务端生效以本机 e2e + 真机为准。
+
+## 21. 下一步（步骤④续）
 
 - 右栏各面板内容层继续下沉样式：Changes 文件行、Files 树、Terminal 头、
   Preview 内部组件统一到 L1/L2（本轮只动了空态）。

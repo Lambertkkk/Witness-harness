@@ -166,6 +166,7 @@ ${cssVars(themes.dark, focus.colorDark, focus)}
   --empty-max: ${layout.emptyMax};
   --menu-max-height: ${layout.menuMaxHeight};
   --dialog-max: ${layout.dialogMax};
+  --dialog-max-height: ${layout.dialogMaxHeight};
   --radius-tiny: ${layout.radiusTiny};
   --shadow-tooltip: ${overlayShadows.tooltip};
   --shadow-menu: ${overlayShadows.menu};

@@ -1,93 +1,85 @@
+import { useCallback, useEffect, useState } from "react";
 import { Globe, RefreshCw } from "lucide-react";
-import { cn } from "../../lib/cn";
+import { IconButton } from "../../ui/primitives/IconButton";
+import { EmptyState } from "../../ui/composites/EmptyState";
 
 /**
- * Preview surface.
- *
- * With no dev server wired yet, showing a labelled grey box would look broken.
- * Instead this renders a small CSS-only page skeleton that demonstrates the
- * frame (chrome / sidebar / card grid) at a glance, in product colors.
+ * Preview surface: probes common local dev-server ports and embeds the
+ * first reachable one in an iframe. Probing uses `no-cors` — an opaque
+ * response still proves something is listening, which is all we need;
+ * the iframe itself then loads with its own policies.
  */
-export function PreviewPanel({ url }: { url?: string }) {
-  if (url) {
-    return (
-      <iframe
-        src={url}
-        title="预览"
-        className="h-full w-full border-0 bg-white"
-        sandbox="allow-scripts allow-same-origin allow-forms"
-      />
-    );
-  }
 
-  const thumbs = [
-    "bg-[var(--color-line-strong)]",
-    "bg-[var(--color-line)]",
-    "bg-[var(--color-elevated)]",
-  ];
+const PROBE_PORTS = [5173, 5174, 3000, 4173, 8080];
+
+async function probePort(port: number): Promise<boolean> {
+  try {
+    await fetch(`http://127.0.0.1:${port}/`, {
+      mode: "no-cors",
+      signal: AbortSignal.timeout(700),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function PreviewPanel({ url: presetUrl }: { url?: string }) {
+  const [url, setUrl] = useState<string | undefined>(presetUrl);
+  const [probing, setProbing] = useState(!presetUrl);
+  const [nonce, setNonce] = useState(0);
+
+  const probe = useCallback(async () => {
+    if (presetUrl) return;
+    setProbing(true);
+    for (const port of PROBE_PORTS) {
+      if (await probePort(port)) {
+        setUrl(`http://127.0.0.1:${port}/`);
+        setProbing(false);
+        return;
+      }
+    }
+    setUrl(undefined);
+    setProbing(false);
+  }, [presetUrl]);
+
+  useEffect(() => {
+    void probe();
+  }, [probe, nonce]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[var(--color-line)] px-2.5">
         <Globe size={16} strokeWidth={1.5} className="text-[var(--color-muted)]" />
-        <span className="truncate text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
-          未连接
+        <span className="truncate font-code text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+          {url ? url.replace(/^http:\/\//, "") : probing ? "检测中…" : "未连接"}
         </span>
-        <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-          localhost 未启动
-        </span>
+        <IconButton
+          label="重新检测"
+          icon={RefreshCw}
+          iconSize="sm"
+          className="ml-auto"
+          onClick={() => setNonce((n) => n + 1)}
+        />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {/* A miniature page frame, drawn with borders only. */}
-        <div className="overflow-hidden rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)]">
-          {/* fake browser chrome */}
-          <div className="flex h-6 items-center gap-1 border-b border-[var(--color-line)] px-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-line-strong)]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-line-strong)]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-line-strong)]" />
-            <span className="ml-2 h-3 flex-1 rounded-[var(--radius-tiny)] bg-[var(--color-line)]" />
-          </div>
-
-          <div className="flex">
-            {/* fake sidebar */}
-            <div className="w-[var(--sidebar-width)] shrink-0 space-y-1.5 border-r border-[var(--color-line)] p-2">
-              <div className="h-2 w-10 rounded-[var(--radius-tiny)] bg-[var(--color-line-strong)]" />
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-1.5 rounded-[var(--radius-tiny)] bg-[var(--color-line)]"
-                  style={{ width: `${56 - i * 8}%` }}
-                />
-              ))}
-            </div>
-
-            {/* fake content: heading + card grid */}
-            <div className="min-w-0 flex-1 p-2.5">
-              <div className="mb-2 h-2.5 w-[var(--empty-max)] rounded-[var(--radius-tiny)] bg-[var(--color-line-strong)]" />
-              <div className="mb-2.5 h-1.5 w-[var(--transcript-max)] rounded-[var(--radius-tiny)] bg-[var(--color-line)]" />
-              <div className="grid grid-cols-3 gap-1.5">
-                {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <div
-                    key={i}
-                    className="overflow-hidden rounded-[var(--radius-tiny)] border border-[var(--color-line)]"
-                  >
-                    <div className={cn("aspect-video", thumbs[i % 3])} />
-                    <div className="space-y-1 p-1">
-                      <div className="h-1 w-full rounded-[var(--radius-tiny)] bg-[var(--color-line)]" />
-                      <div className="h-1 w-2/3 rounded-[var(--radius-tiny)] bg-[var(--color-line)]" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <p className="m-0 mt-2.5 flex items-center gap-1.5 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
-          <RefreshCw size={12} strokeWidth={1.5} />
-          启动工作区 dev server 后，这里会加载真实页面
-        </p>
+      <div className="min-h-0 flex-1">
+        {url ? (
+          <iframe
+            key={nonce}
+            src={url}
+            title="预览"
+            className="h-full w-full border-0 bg-white"
+            sandbox="allow-scripts allow-same-origin allow-forms"
+          />
+        ) : (
+          <EmptyState
+            icon={Globe}
+            text={probing ? "正在检测本地开发服务器…" : "未检测到本地开发服务器（5173/3000 等常见端口）"}
+            action={probing ? undefined : "重新检测"}
+            onAction={() => setNonce((n) => n + 1)}
+          />
+        )}
       </div>
     </div>
   );

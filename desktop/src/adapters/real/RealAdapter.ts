@@ -314,7 +314,11 @@ export class RealAdapter implements HarnessAdapter {
       sessionId: this.sessionId,
       text: text + extra,
       ...(prefs.modelId ? { model: prefs.modelId } : {}),
+      ...(prefs.providerId ? { provider: prefs.providerId } : {}),
       ...(prefs.permissionId ? { permission: prefs.permissionId } : {}),
+      ...(prefs.reasoningId ? { reasoningEffort: prefs.reasoningId } : {}),
+      ...(prefs.apiKey ? { apiKey: prefs.apiKey } : {}),
+      ...(prefs.baseURL ? { baseURL: prefs.baseURL } : {}),
     });
   }
 
@@ -362,6 +366,39 @@ export class RealAdapter implements HarnessAdapter {
         });
       }
     });
+  }
+
+  async searchFiles(query: string): Promise<FileAttachment[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/files/search", { query, limit: 20 });
+    const files = (m.result as { files?: unknown } | undefined)?.files;
+    if (!Array.isArray(files)) return [];
+    return files.flatMap((raw) => {
+      const o = raw as Record<string, unknown>;
+      const path = String(o.path ?? "");
+      if (!path) return [];
+      return [
+        {
+          path,
+          name: String(o.name ?? path.split("/").at(-1) ?? path),
+          kind: o.kind === "folder" ? ("folder" as const) : ("file" as const),
+        },
+      ];
+    });
+  }
+
+  async listFiles(): Promise<string[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/files/list", {});
+    const files = (m.result as { files?: unknown } | undefined)?.files;
+    return Array.isArray(files) ? files.filter((f): f is string => typeof f === "string") : [];
+  }
+
+  async getGitBranch(): Promise<string | null> {
+    if (!window.witness) return null;
+    const m = await this.request("witness/git/branch", {});
+    const branch = (m.result as { branch?: unknown } | undefined)?.branch;
+    return typeof branch === "string" && branch ? branch : null;
   }
 
   refreshDiff(): void {
@@ -624,16 +661,36 @@ function basename(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 
-/** Read the persisted model/permission selection (store mirrors it here). */
-function readStoredSelection(): { modelId?: string; permissionId?: string } {
+/** Read the persisted model/provider/permission selection (store mirrors it here). */
+function readStoredSelection(): {
+  modelId?: string;
+  providerId?: string;
+  permissionId?: string;
+  reasoningId?: string;
+  baseURL?: string;
+  apiKey?: string;
+} {
   try {
     const raw = JSON.parse(localStorage.getItem("witness:prefs") ?? "{}") as {
       modelId?: unknown;
+      providerId?: unknown;
       permissionId?: unknown;
+      reasoningId?: unknown;
+      providerBaseURL?: unknown;
     };
+    const providerId = typeof raw.providerId === "string" ? raw.providerId : undefined;
     return {
       modelId: typeof raw.modelId === "string" ? raw.modelId : undefined,
+      providerId,
       permissionId: typeof raw.permissionId === "string" ? raw.permissionId : undefined,
+      reasoningId: typeof raw.reasoningId === "string" ? raw.reasoningId : undefined,
+      baseURL:
+        typeof raw.providerBaseURL === "string" && raw.providerBaseURL
+          ? raw.providerBaseURL
+          : undefined,
+      apiKey: providerId
+        ? (localStorage.getItem(`witness:api-key:${providerId}`) ?? undefined)
+        : undefined,
     };
   } catch {
     return {};

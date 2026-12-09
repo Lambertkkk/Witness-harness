@@ -1,5 +1,5 @@
 import { ChevronRight, File, Folder, FolderOpen, FolderTree } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { useHarness } from "../../state/store";
 import { EmptyState } from "../ui/empty-state";
@@ -59,9 +59,31 @@ function initialExpanded(nodes: TreeNode[], depth: number): Set<string> {
 }
 
 export function FilesPanel({ onLeafClick }: { onLeafClick?: () => void }) {
-  const { state } = useHarness();
+  const { state, adapter } = useHarness();
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
-  const paths = (session?.diff ?? []).map((f) => f.path);
+  const diffPaths = useMemo(
+    () => (session?.diff ?? []).map((f) => f.path),
+    [session?.diff],
+  );
+
+  // Prefer the adapter's real workspace listing; fall back to changed
+  // paths when search is unavailable (older servers / offline).
+  const [allFiles, setAllFiles] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    adapter
+      .listFiles?.()
+      .then((f) => {
+        if (alive && f.length) setAllFiles(f);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [adapter, state.activeId]);
+
+  const paths = allFiles.length ? allFiles : diffPaths;
+  const diffSet = useMemo(() => new Set(diffPaths), [diffPaths]);
 
   const tree = useMemo(() => buildTree(paths), [paths]);
   // v2 §3: the tree opens two levels deep by default.
@@ -87,7 +109,10 @@ export function FilesPanel({ onLeafClick }: { onLeafClick?: () => void }) {
         <div key={n.path}>
           <button
             type="button"
-            onClick={() => (isDir ? toggle(n.path) : onLeafClick?.())}
+            onClick={() => {
+              if (isDir) toggle(n.path);
+              else if (diffSet.has(n.path)) onLeafClick?.();
+            }}
             className="flex w-full items-center gap-1.5 rounded-[var(--sidebar-item-radius)] py-1 pr-2 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
             style={{ minHeight: 26, paddingLeft: 6 + depth * 12 }}
           >

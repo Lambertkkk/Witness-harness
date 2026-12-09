@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("witness", {
   send: (line) => ipcRenderer.send("server:send", line),
@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("witness", {
     return () => ipcRenderer.removeListener("server:message", listener);
   },
   userInfo: () => ipcRenderer.invoke("app:user-info"),
+  /** Real filesystem path for a dropped/picked File (File.path is deprecated). */
+  getPathForFile: (file) => webUtils.getPathForFile(file),
   onExit: (cb) => {
     const listener = (_event, code) => cb(code);
     ipcRenderer.on("server:exit", listener);

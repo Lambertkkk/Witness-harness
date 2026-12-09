@@ -183,3 +183,39 @@ describe("reducer: errors", () => {
     expect(state.sessions[SESSION].status).toBe("failed");
   });
 });
+
+describe("reducer: selection & provider config", () => {
+  it("stores model, permission and reasoning selections", () => {
+    let state = reducer(EMPTY_STATE, { type: "ui/set_model", modelId: "gpt-5" });
+    expect(state.modelId).toBe("gpt-5");
+    state = reducer(state, { type: "ui/set_permission", permissionId: "full" });
+    expect(state.permissionId).toBe("full");
+    state = reducer(state, { type: "ui/set_reasoning", reasoningId: "max" });
+    expect(state.reasoningId).toBe("max");
+    state = reducer(state, {
+      type: "ui/set_provider_config",
+      providerId: "openai",
+      baseURL: "https://api.openai.com/v1",
+    });
+    expect(state.providerId).toBe("openai");
+    expect(state.providerBaseURL).toBe("https://api.openai.com/v1");
+  });
+
+  it("ui/clear_nodes empties the timeline but keeps sessions", () => {
+    const withNode = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-1",
+        role: "assistant",
+        channel: "text",
+        delta: "hi",
+        at: 0,
+      },
+    ]);
+    const cleared = reducer(withNode, { type: "ui/clear_nodes" });
+    expect(cleared.nodes).toEqual([]);
+    expect(cleared.sessions[SESSION]).toBeDefined();
+    expect(cleared.runStartedAt).toBeNull();
+  });
+});
