@@ -288,4 +288,33 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(mine?.model).toBe("deepseek-reasoner");
     expect(mine?.permissionMode).toBe("danger-full-access");
   });
+
+  it("searches workspace files for @-mentions", async () => {
+    const { adapter, outbound } = makeAdapter(cfg());
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({
+      id: 2,
+      method: "witness/files/search",
+      params: { query: "seed" },
+    });
+    const res = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { files: Array<{ path: string; kind: string }> } };
+    expect(res.result.files[0]).toMatchObject({ path: "seed.txt", kind: "file" });
+  });
+
+  it("lists workspace files and reports git branch (null outside a repo)", async () => {
+    const { adapter, outbound } = makeAdapter(cfg());
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({ id: 2, method: "witness/files/list", params: {} });
+    const listRes = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { files: string[] } };
+    expect(listRes.result.files).toContain("seed.txt");
+    await adapter.handle({ id: 3, method: "witness/git/branch", params: {} });
+    const branchRes = outbound.find(
+      (m) => "id" in m && m.id === 3,
+    ) as { result: { branch: string | null } };
+    expect(branchRes.result.branch).toBeNull();
+  });
 });

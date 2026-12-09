@@ -276,8 +276,10 @@ export class DeepSeekAdapter {
     // DeepSeek honors reasoning_effort; LongCat explicitly IGNORES it (official
     // FAQ +实测：传 none 仍思考). Sending it would only mislead the logs.
     if (this.cfg.supportsReasoningEffort) {
+      const effort = overrides?.reasoningEffort ?? this.cfg.reasoningEffort;
       body["reasoning_effort"] = activeThinking
-        ? (overrides?.reasoningEffort ?? this.cfg.reasoningEffort)
+        ? // Only DeepSeek accepts "max"; other providers clamp to "high".
+          this.cfg.provider === "deepseek" || effort !== "max" ? effort : "high"
         : "none";
     }
 

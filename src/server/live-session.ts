@@ -10,6 +10,8 @@ import type {
 import { asSessionId } from "../core/types.js";
 import { Session } from "../core/session.js";
 import { AgentLoop } from "../core/loop.js";
+import { applyProfile, PROVIDERS, switchProvider } from "../core/config.js";
+import type { Provider } from "../core/types.js";
 import { DeepSeekAdapter } from "../llm/deepseek.js";
 import { buildSymbolMap } from "../core/symbols.js";
 import type { JsonLineWriter } from "./protocol.js";
@@ -264,6 +266,68 @@ export class LiveSession {
     }
   }
 
+  /**
+   * Apply a client model selection: provider switch (re-deriving endpoint
+   * and key per-provider), optional endpoint/key overrides, and reasoning
+   * effort. A custom provider uses applyProfile with the client endpoint.
+   * All fields are optional and validated; unknown providers are ignored.
+   */
+  applyModelSelection(sel: {
+    model?: string;
+    provider?: string;
+    apiKey?: string;
+    baseURL?: string;
+    reasoningEffort?: string;
+  }): void {
+    let cfg = this.cfg;
+    const prov = sel.provider;
+    if (prov === "custom" && sel.baseURL && sel.model) {
+      cfg = applyProfile(cfg, {
+        name: "desktop-custom",
+        provider: cfg.provider,
+        baseURL: sel.baseURL,
+        model: sel.model,
+        apiKey: sel.apiKey,
+      });
+    } else if (prov && prov in PROVIDERS && prov !== cfg.provider) {
+      cfg = switchProvider(cfg, prov as Provider, sel.model);
+      if (sel.apiKey) cfg = { ...cfg, apiKey: sel.apiKey };
+      if (sel.baseURL) {
+        cfg = applyProfile(cfg, {
+          name: "desktop-custom",
+          provider: cfg.provider,
+          baseURL: sel.baseURL,
+          model: cfg.model,
+          apiKey: cfg.apiKey,
+        });
+      }
+    } else {
+      if (sel.model && sel.model !== cfg.model) cfg = { ...cfg, model: sel.model };
+      if (sel.apiKey) cfg = { ...cfg, apiKey: sel.apiKey };
+      if (sel.baseURL) {
+        cfg = applyProfile(cfg, {
+          name: "desktop-custom",
+          provider: cfg.provider,
+          baseURL: sel.baseURL,
+          model: cfg.model,
+          apiKey: cfg.apiKey,
+        });
+      }
+    }
+    if (
+      sel.reasoningEffort === "low" ||
+      sel.reasoningEffort === "medium" ||
+      sel.reasoningEffort === "high" ||
+      sel.reasoningEffort === "max"
+    ) {
+      cfg = { ...cfg, reasoningEffort: sel.reasoningEffort };
+    }
+    if (cfg !== this.cfg) {
+      this.cfg = cfg;
+      this.adapter = undefined;
+    }
+  }
+
   /** Minimal session metadata for witness/session/list. */
   summary() {
     return {
@@ -272,6 +336,7 @@ export class LiveSession {
       model: this.cfg.model,
       provider: this.cfg.provider,
       permissionMode: this.cfg.permissionMode,
+      reasoningEffort: this.cfg.reasoningEffort,
       running: this.running,
     };
   }

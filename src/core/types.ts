@@ -338,7 +338,7 @@ export type ToolDef = {
 
 // ---------- Config ----------
 
-export type Provider = "deepseek" | "longcat";
+export type Provider = "deepseek" | "longcat" | "openai" | "openrouter" | "siliconflow" | "ollama";
 
 export type Config = {
   /** Which provider to use. See ADR 0004. */
@@ -358,7 +358,7 @@ export type Config = {
   thinking: boolean;
   /** ADR 0036: Thinking mode policy: on (always), off (never), auto (adaptive per phase). */
   thinkingMode?: "on" | "off" | "auto";
-  reasoningEffort: "low" | "high" | "max";
+  reasoningEffort: "low" | "medium" | "high" | "max";
   /** Fraction of contextWindow that triggers pruning. */
   compactThreshold: number;
   /** Max chars of a tool result kept inline before spilling to disk. */

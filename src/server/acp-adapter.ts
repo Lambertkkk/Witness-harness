@@ -14,6 +14,8 @@ import { Session } from "../core/session.js";
 import { LiveSession } from "./live-session.js";
 import { workspaceDiff } from "./diff-service.js";
 import { TerminalService } from "./terminal-service.js";
+import { listWorkspaceFiles, searchWorkspaceFiles } from "./file-search.js";
+import { execFile } from "node:child_process";
 
 const PROTOCOL_VERSION = 1;
 
@@ -115,11 +117,20 @@ export class AcpAdapter {
         this.requireInit();
         const cfg = loadConfig(this.configOverrides);
         const session = new LiveSession({ cfg, writer: this.writer });
+        // Honor a client model/provider selection at creation time too.
+        session.applyModelSelection({
+          model: typeof p.model === "string" ? p.model : undefined,
+          provider: typeof p.provider === "string" ? p.provider : undefined,
+          apiKey: typeof p.apiKey === "string" && p.apiKey ? p.apiKey : undefined,
+          baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
+          reasoningEffort:
+            typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+        });
         this.sessions.set(session.id, session);
         return {
           sessionId: session.id,
           cwd: cfg.cwd,
-          model: cfg.model,
+          model: session.summary().model,
         };
       }
       case "session/resume": {
@@ -171,8 +182,15 @@ export class AcpAdapter {
         const attachments = Array.isArray(p.attachments)
           ? (p.attachments as never[])
           : undefined;
-        // Per-prompt model/permission selection from the client.
-        if (typeof p.model === "string" && p.model) session.setModel(p.model);
+        // Per-prompt model/provider/key/endpoint/reasoning selection.
+        session.applyModelSelection({
+          model: typeof p.model === "string" ? p.model : undefined,
+          provider: typeof p.provider === "string" ? p.provider : undefined,
+          apiKey: typeof p.apiKey === "string" && p.apiKey ? p.apiKey : undefined,
+          baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
+          reasoningEffort:
+            typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+        });
         if (typeof p.permission === "string") {
           const perm = PERMISSION_MAP[p.permission];
           if (perm) session.setPermission(perm);
@@ -203,6 +221,37 @@ export class AcpAdapter {
         this.requireInit();
         const cfg = loadConfig(this.configOverrides);
         return { files: workspaceDiff(cfg) };
+      }
+      case "witness/files/list": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        return { files: listWorkspaceFiles(root) };
+      }
+      case "witness/git/branch": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        const branch = await new Promise<string | null>((resolve) => {
+          execFile(
+            "git",
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            { cwd: root, timeout: 3000 },
+            (err, stdout) => {
+              const name = err ? "" : String(stdout).trim();
+              resolve(name && name !== "HEAD" ? name : null);
+            },
+          );
+        });
+        return { branch };
+      }
+      case "witness/files/search": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        const query = typeof p.query === "string" ? p.query : "";
+        const limit = typeof p.limit === "number" ? p.limit : 20;
+        return { files: searchWorkspaceFiles(root, query, limit) };
       }
       case "terminal/create": {
         this.requireInit();

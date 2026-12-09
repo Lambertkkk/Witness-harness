@@ -28,6 +28,28 @@ const CATALOG: Record<Provider, { id: string; label: string }[]> = {
     { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）" },
   ],
   longcat: [{ id: "LongCat-2.5", label: "LongCat 2.5 · 默认" }],
+  openai: [
+    { id: "gpt-5-mini", label: "GPT-5 Mini · 默认" },
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "gpt-4.1", label: "GPT-4.1" },
+    { id: "gpt-4.1-mini", label: "GPT-4.1 Mini" },
+  ],
+  openrouter: [
+    { id: "anthropic/claude-sonnet-4.5", label: "Claude Sonnet 4.5" },
+    { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "openai/gpt-5-mini", label: "GPT-5 Mini (OpenRouter)" },
+    { id: "deepseek/deepseek-chat-v3.1", label: "DeepSeek Chat V3.1 (OpenRouter)" },
+  ],
+  siliconflow: [
+    { id: "Qwen/Qwen2.5-Coder-32B-Instruct", label: "Qwen2.5 Coder 32B · 默认" },
+    { id: "Qwen/Qwen3-Coder-480B-A22B-Instruct", label: "Qwen3 Coder 480B" },
+    { id: "deepseek-ai/DeepSeek-V3", label: "DeepSeek V3" },
+  ],
+  ollama: [
+    { id: "qwen2.5-coder:14b", label: "Qwen2.5 Coder 14B (本地) · 默认" },
+    { id: "qwen3-coder:30b", label: "Qwen3 Coder 30B (本地)" },
+    { id: "deepseek-r1:14b", label: "DeepSeek R1 14B (本地)" },
+  ],
 };
 
 /** Provider alias -> canonical provider key. */
@@ -57,7 +79,14 @@ const MODEL_ALIASES: Record<string, string> = {
 /** All built-in models, DeepSeek first for a stable display order. */
 export function builtinModels(): ModelInfo[] {
   const out: ModelInfo[] = [];
-  for (const provider of ["deepseek", "longcat"] as Provider[]) {
+  for (const provider of [
+    "deepseek",
+    "longcat",
+    "openai",
+    "openrouter",
+    "siliconflow",
+    "ollama",
+  ] as Provider[]) {
     for (const m of CATALOG[provider])
       out.push({ ...m, provider, builtin: true });
   }
@@ -92,6 +121,13 @@ export function inferProvider(modelId: string, current: Provider): Provider {
   const k = modelId.trim().toLowerCase();
   if (PROVIDER_ALIASES[k]) return PROVIDER_ALIASES[k];
   if (k.startsWith("longcat")) return "longcat";
+  // Ollama tags carry a ":size" suffix (qwen2.5-coder:14b); nothing else does.
+  if (k.includes(":")) return "ollama";
+  // SiliconFlow ids are namespaced by vendor (Qwen/…, deepseek-ai/…).
+  if (k.startsWith("qwen/") || k.startsWith("deepseek-ai/")) return "siliconflow";
+  // OpenRouter slugs are vendor-prefixed; check after SiliconFlow.
+  if (k.startsWith("anthropic/") || k.startsWith("google/")) return "openrouter";
+  if (/^(gpt-|o[134]-|chatgpt-)/.test(k)) return "openai";
   if (
     k.startsWith("deepseek") ||
     k in MODEL_ALIASES ||

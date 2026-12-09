@@ -25,9 +25,14 @@ describe("Model catalog (ADR 0022)", () => {
     expect(ids).toContain("deepseek-v4-pro");
     expect(ids).toContain("deepseek-chat");
     expect(ids).toContain("deepseek-reasoner");
+    expect(ids).toContain("gpt-5-mini");
+    expect(ids).toContain("anthropic/claude-sonnet-4.5");
+    expect(ids).toContain("qwen2.5-coder:14b");
     expect(
-      builtinModels().every(
-        (m) => m.provider === "deepseek" || m.provider === "longcat",
+      builtinModels().every((m) =>
+        ["deepseek", "longcat", "openai", "openrouter", "siliconflow", "ollama"].includes(
+          m.provider,
+        ),
       ),
     ).toBe(true);
   });

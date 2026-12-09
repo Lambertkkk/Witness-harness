@@ -1,0 +1,62 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { listWorkspaceFiles, searchWorkspaceFiles } from "../src/server/file-search.js";
+
+let dir = "";
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "witness-file-search-"));
+  mkdirSync(join(dir, "src", "components"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", "x"), { recursive: true });
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  writeFileSync(join(dir, "src", "alpha.ts"), "");
+  writeFileSync(join(dir, "src", "beta.ts"), "");
+  writeFileSync(join(dir, "src", "components", "alpha-view.ts"), "");
+  writeFileSync(join(dir, "node_modules", "x", "alpha.js"), "");
+  writeFileSync(join(dir, ".git", "alpha.txt"), "");
+  writeFileSync(join(dir, "README.md"), "");
+});
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("searchWorkspaceFiles", () => {
+  it("matches by path and ranks basename hits first", () => {
+    const hits = searchWorkspaceFiles(dir, "alpha");
+    expect(hits[0].path).toBe("src/alpha.ts");
+    expect(hits.map((h) => h.path)).toContain("src/components/alpha-view.ts");
+  });
+
+  it("never descends into ignored or hidden directories", () => {
+    const hits = searchWorkspaceFiles(dir, "alpha");
+    expect(hits.some((h) => h.path.includes("node_modules"))).toBe(false);
+    expect(hits.some((h) => h.path.startsWith(".git"))).toBe(false);
+  });
+
+  it("reports folders with kind=folder", () => {
+    const hits = searchWorkspaceFiles(dir, "comp");
+    expect(hits[0]).toMatchObject({ path: "src/components", kind: "folder" });
+  });
+
+  it("empty query returns shallow entries first, capped by limit", () => {
+    const hits = searchWorkspaceFiles(dir, "", 2);
+    expect(hits).toHaveLength(2);
+    expect(hits.map((h) => h.path)).toContain("README.md");
+  });
+
+  it("missing root yields no hits", () => {
+    expect(searchWorkspaceFiles(join(dir, "nope"), "x")).toEqual([]);
+  });
+});
+
+describe("listWorkspaceFiles", () => {
+  it("lists files sorted, skipping ignored and hidden dirs", () => {
+    const files = listWorkspaceFiles(dir);
+    expect(files).toContain("src/alpha.ts");
+    expect(files).toContain("README.md");
+    expect(files.some((f) => f.includes("node_modules"))).toBe(false);
+    expect(files.some((f) => f.startsWith(".git"))).toBe(false);
+    expect([...files]).toEqual([...files].sort());
+  });
+});

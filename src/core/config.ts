@@ -37,6 +37,7 @@ export const PROVIDERS: Record<
     supportsWebTools: boolean;
     keyHint: string;
     keyUrl: string;
+    keyOptional?: boolean;
   }
 > = {
   deepseek: {
@@ -60,6 +61,51 @@ export const PROVIDERS: Record<
     supportsWebTools: false,
     keyHint: "ak_...",
     keyUrl: "https://longcat.chat/platform/api_keys",
+  },
+  openai: {
+    label: "OpenAI",
+    keyEnv: "OPENAI_API_KEY",
+    defaultBaseURL: "https://api.openai.com/v1",
+    defaultModel: "gpt-5-mini",
+    contextWindow: 400_000,
+    supportsReasoningEffort: true,
+    supportsWebTools: false,
+    keyHint: "sk-proj-...",
+    keyUrl: "https://platform.openai.com/api-keys",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    keyEnv: "OPENROUTER_API_KEY",
+    defaultBaseURL: "https://openrouter.ai/api/v1",
+    defaultModel: "anthropic/claude-sonnet-4.5",
+    contextWindow: 200_000,
+    supportsReasoningEffort: false,
+    supportsWebTools: false,
+    keyHint: "sk-or-...",
+    keyUrl: "https://openrouter.ai/keys",
+  },
+  siliconflow: {
+    label: "SiliconFlow (硅基流动)",
+    keyEnv: "SILICONFLOW_API_KEY",
+    defaultBaseURL: "https://api.siliconflow.cn/v1",
+    defaultModel: "Qwen/Qwen2.5-Coder-32B-Instruct",
+    contextWindow: 128_000,
+    supportsReasoningEffort: false,
+    supportsWebTools: false,
+    keyHint: "sk-...",
+    keyUrl: "https://cloud.siliconflow.cn/account/ak",
+  },
+  ollama: {
+    label: "Ollama (本地模型)",
+    keyEnv: "OLLAMA_API_KEY",
+    defaultBaseURL: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5-coder:14b",
+    contextWindow: 32_768,
+    supportsReasoningEffort: false,
+    supportsWebTools: false,
+    keyHint: "ollama (可直接回车)",
+    keyUrl: "http://127.0.0.1:11434",
+    keyOptional: true,
   },
 };
 
@@ -105,9 +151,9 @@ function parseMode(
 }
 
 function parseProvider(v: string | undefined): Provider {
-  // D27: LongCat is the default. `deepseek` is opt-in via HARNESS_PROVIDER /
-  // --provider / /model. This overrides ADR 0001's D1.
-  return v === "deepseek" ? "deepseek" : "longcat";
+  // D27: LongCat is the default. Other providers are opt-in via
+  // HARNESS_PROVIDER / --provider / /model.
+  return v && v in PROVIDERS ? (v as Provider) : "longcat";
 }
 
 /**
@@ -233,38 +279,27 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     overrides.apiKey ??
     envAny("HARNESS_API_KEY") ??
     profileKey ??
-    envAny(
-      preset.keyEnv,
-      provider === "deepseek" ? "DEEPSEEK_API_KEY" : "LONGCAT_API_KEY",
-    ) ??
+    envAny(preset.keyEnv) ??
     userCfg.keys?.[preset.keyEnv] ??
     userCfg.keys?.[provider] ??
     "";
   const baseURL = assertSafeBaseURL(
     overrides.baseURL ??
-      envAny(
-        "HARNESS_BASE_URL",
-        provider === "deepseek" ? "DEEPSEEK_BASE_URL" : "LONGCAT_BASE_URL",
-      ) ??
+      envAny("HARNESS_BASE_URL", `${provider.toUpperCase()}_BASE_URL`) ??
       activeProfile?.baseURL ??
       preset.defaultBaseURL,
   );
   const model =
     activeProfile?.model ??
     overrides.model ??
-    envAny(
-      "HARNESS_MODEL",
-      provider === "deepseek" ? "DEEPSEEK_MODEL" : "LONGCAT_MODEL",
-    ) ??
+    envAny("HARNESS_MODEL", `${provider.toUpperCase()}_MODEL`) ??
     (!overrides.provider && !process.env.HARNESS_PROVIDER ? userCfg.defaultModel : undefined) ??
     preset.defaultModel;
   const contextWindow = num(
     overrides.contextWindow?.toString() ??
       envAny(
         "HARNESS_CONTEXT_WINDOW",
-        provider === "deepseek"
-          ? "DEEPSEEK_CONTEXT_WINDOW"
-          : "LONGCAT_CONTEXT_WINDOW",
+        `${provider.toUpperCase()}_CONTEXT_WINDOW`,
       ) ??
       activeProfile?.contextWindow?.toString(),
     preset.contextWindow,
@@ -510,6 +545,7 @@ export function harnessRootEnvPath(): string {
 export function requireApiKey(cfg: Config): void {
   if (cfg.apiKey) return;
   const preset = PROVIDERS[cfg.provider];
+  if (preset.keyOptional) return;
   throw new Error(
     `缺少 ${preset.keyEnv}（当前 provider：${preset.label}）。请在项目根目录创建 .env（参见 .env.example）并填入：\n` +
       `  ${preset.keyEnv}=${preset.keyHint}\n` +
