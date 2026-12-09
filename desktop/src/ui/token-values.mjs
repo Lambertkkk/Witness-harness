@@ -226,6 +226,23 @@ export const densities = {
   },
 };
 
+/* ---- code syntax tones: five low-saturation colours, text only ---- */
+export const darkCode = {
+  keyword: "#d0a3a3",
+  string: "#a9c09a",
+  number: "#d9bc82",
+  comment: "#8a8a8a",
+  fn: "#b4c7d9",
+};
+
+export const lightCode = {
+  keyword: "#9e5f5f",
+  string: "#6b8552",
+  number: "#9a742f",
+  comment: "#8f8f8f",
+  fn: "#5f7488",
+};
+
 /* ---- bundled themes ---- */
 export const themes = {
   dark: {
@@ -233,6 +250,7 @@ export const themes = {
     text: darkText,
     semantics: darkSemantics,
     status: darkStatus,
+    code: darkCode,
     line: strokes.line,
     lineStrong: strokes.lineStrong,
     innerHighlight: strokes.innerHighlight,
@@ -244,6 +262,7 @@ export const themes = {
     text: lightText,
     semantics: lightSemantics,
     status: lightStatus,
+    code: lightCode,
     line: strokes.lineLight,
     lineStrong: strokes.lineStrongLight,
     innerHighlight: strokes.innerHighlightLight,

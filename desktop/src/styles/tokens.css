@@ -54,6 +54,11 @@
   --color-secondary: #bcbcbc;
   --color-muted: #8f8f8f;
 
+  --code-keyword: #d0a3a3;
+  --code-string: #a9c09a;
+  --code-number: #d9bc82;
+  --code-comment: #8a8a8a;
+  --code-fn: #b4c7d9;
   --color-accent: #e0e0e0;
   --color-accent-soft: rgb(224 224 224 / 0.14);
   --color-success: #6e9b7e;
@@ -152,6 +157,11 @@
   --color-secondary: #4d4d4d;
   --color-muted: #757575;
 
+  --code-keyword: #9e5f5f;
+  --code-string: #6b8552;
+  --code-number: #9a742f;
+  --code-comment: #8f8f8f;
+  --code-fn: #5f7488;
   --color-accent: #262626;
   --color-accent-soft: rgb(38 38 38 / 0.10);
   --color-success: #3f7355;

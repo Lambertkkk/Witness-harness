@@ -95,6 +95,14 @@ export interface DensityProfile {
   code: string;
 }
 
+export interface CodeColors {
+  keyword: string;
+  string: string;
+  number: string;
+  comment: string;
+  fn: string;
+}
+
 export type ThemeName = "dark" | "light";
 
 export interface Theme {
@@ -102,6 +110,7 @@ export interface Theme {
   text: TextScale;
   semantics: Semantics;
   status: StatusColors;
+  code: CodeColors;
   line: string;
   lineStrong: string;
   innerHighlight: string;

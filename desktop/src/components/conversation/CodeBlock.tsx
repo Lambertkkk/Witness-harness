@@ -1,6 +1,7 @@
 import { ExternalLink, WrapText } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
+import { highlightCode, type HighlightKind } from "../../lib/highlight";
 import { Chip } from "../../ui/primitives/Chip";
 import { Button } from "../../ui/primitives/Button";
 import { Tip } from "../ui/tooltip";
@@ -12,12 +13,23 @@ import { CopyAction } from "../../ui/composites/ActionCluster";
  * same shell as the tool row and the approval card — only the leading slot
  * becomes a language chip and the body becomes a line-numbered gutter.
  *
- * Syntax colouring is deliberately limited to four low-saturation tones so it
- * never reads like an IDE default theme dropped into a neutral shell.
+ * Syntax colouring is deliberately limited to five low-saturation tones
+ * (keyword/string/number/comment/fn, from --code-* tokens) via the small
+ * scanner in lib/highlight.ts, so it never reads like an IDE default theme
+ * dropped into a neutral shell.
  */
+
+const KIND_CLASS: Record<HighlightKind, string> = {
+  plain: "text-[var(--color-secondary)]",
+  keyword: "text-[var(--code-keyword)]",
+  string: "text-[var(--code-string)]",
+  number: "text-[var(--code-number)]",
+  comment: "italic text-[var(--code-comment)]",
+  fn: "text-[var(--code-fn)]",
+};
 export function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [wrap, setWrap] = useState(false);
-  const lines = useMemo(() => code.replace(/\n$/, "").split("\n"), [code]);
+  const lines = useMemo(() => highlightCode(code, lang), [code, lang]);
   const showGutter = lines.length > 1;
 
   return (
@@ -64,11 +76,17 @@ export function CodeBlock({ lang, code }: { lang: string; code: string }) {
                 )}
                 <span
                   className={cn(
-                    "min-w-0 flex-1 text-[var(--color-secondary)]",
+                    "min-w-0 flex-1",
                     wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
                   )}
                 >
-                  {line || " "}
+                  {line.length
+                    ? line.map((seg, j) => (
+                        <span key={j} className={KIND_CLASS[seg.kind]}>
+                          {seg.text}
+                        </span>
+                      ))
+                    : " "}
                 </span>
               </span>
             ))}

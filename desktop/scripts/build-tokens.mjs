@@ -46,6 +46,11 @@ function cssVars(theme, focusColor, focus) {
   lines.push(`  --color-muted: ${theme.text.muted};`);
   lines.push("");
   const m = theme.semantics;
+  lines.push(`  --code-keyword: ${theme.code.keyword};`);
+  lines.push(`  --code-string: ${theme.code.string};`);
+  lines.push(`  --code-number: ${theme.code.number};`);
+  lines.push(`  --code-comment: ${theme.code.comment};`);
+  lines.push(`  --code-fn: ${theme.code.fn};`);
   lines.push(`  --color-accent: ${m.accent};`);
   lines.push(`  --color-accent-soft: ${m.accentSoft};`);
   lines.push(`  --color-success: ${m.success};`);
