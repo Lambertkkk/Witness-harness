@@ -3,7 +3,7 @@ import { parseInline, parseMarkdown, type MdBlock } from "../../lib/markdown";
 import { InlineCode } from "../../ui/composites/FileChip";
 import { CodeBlock } from "./CodeBlock";
 
-/** Inline spans: `code`, **bold**, [links](https://…), and plain runs. */
+/** Inline spans: `code`, **bold**, *italic*, ~~strike~~, [links](https://…), plain runs. */
 function Inline({ text }: { text: string }) {
   return (
     <>
@@ -14,6 +14,12 @@ function Inline({ text }: { text: string }) {
           <strong key={k} className="font-semibold">
             {span.value}
           </strong>
+        ) : span.kind === "italic" ? (
+          <em key={k}>{span.value}</em>
+        ) : span.kind === "strike" ? (
+          <s key={k} className="text-[var(--color-muted)]">
+            {span.value}
+          </s>
         ) : span.kind === "link" ? (
           <a
             key={k}
@@ -55,16 +61,18 @@ function MdPiece({ block }: { block: MdBlock }) {
       );
     }
 
-    case "list":
-      return (
-        <ul className="m-0 mb-2 mr-0 ml-4 list-disc space-y-0.5 pl-1">
-          {block.items.map((item, i) => (
-            <li key={i} className="whitespace-pre-wrap break-words marker:text-[var(--color-muted)]">
-              <Inline text={item} />
-            </li>
-          ))}
-        </ul>
+    case "list": {
+      const items = block.items.map((item, i) => (
+        <li key={i} className="whitespace-pre-wrap break-words marker:text-[var(--color-muted)]">
+          <Inline text={item} />
+        </li>
+      ));
+      return block.ordered ? (
+        <ol className="m-0 mb-2 mr-0 ml-4 list-decimal space-y-0.5 pl-1">{items}</ol>
+      ) : (
+        <ul className="m-0 mb-2 mr-0 ml-4 list-disc space-y-0.5 pl-1">{items}</ul>
       );
+    }
 
     case "table":
       return (

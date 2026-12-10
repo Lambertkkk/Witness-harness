@@ -1,5 +1,19 @@
-import { Archive, Pin, PinOff, MoreHorizontal } from "lucide-react";
+import {
+  Archive,
+  ArrowUpRight,
+  Copy,
+  FolderOpen,
+  GitFork,
+  Mail,
+  MailOpen,
+  Monitor,
+  Pencil,
+  Pin,
+  PinOff,
+  MoreHorizontal,
+} from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { formatElapsed, formatRelative, formatTokens } from "../../lib/format";
 import { useHarness } from "../../state/store";
@@ -11,6 +25,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import {
@@ -18,8 +35,14 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "../ui/context-menu";
+
+/** Global shortcut (App) asks a specific row to start inline rename. */
+export const RENAME_SESSION_EVENT = "witness:rename-session";
 
 function highlightedSnippet(text: string, query?: string): React.ReactNode {
   if (!query) return text;
@@ -36,6 +59,19 @@ function highlightedSnippet(text: string, query?: string): React.ReactNode {
   );
 }
 
+type MenuItemProps = {
+  onSelect?: () => void;
+  disabled?: boolean;
+  children?: React.ReactNode;
+};
+
+/** Right-aligned shortcut hint, DSH-menu style. */
+function Hint({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="ml-auto pl-8 text-[var(--color-muted)]">{children}</span>
+  );
+}
+
 export function SessionRow({
   session,
   highlightQuery,
@@ -46,41 +82,165 @@ export function SessionRow({
   const { state, dispatch, adapter } = useHarness();
   const active = state.activeId === session.sessionId;
   const running = session.status === "running";
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState("");
+  const inputRef = React.useRef<HTMLInputElement>(null);
 
-  const select = () => {
-    dispatch({ type: "ui/select_session", sessionId: session.sessionId });
+  const selectSessionById = (sessionId: string) => {
+    dispatch({ type: "ui/select_session", sessionId });
     if (adapter.kind === "real") {
       // Clear the previous session's timeline, then resume server-side;
       // the server replays this session's derived history as updates.
       dispatch({ type: "ui/clear_nodes" });
-      adapter.resumeSession?.(session.sessionId);
+      adapter.resumeSession?.(sessionId);
     }
   };
+  const select = () => selectSessionById(session.sessionId);
+
   const togglePin = () =>
     dispatch({
       type: "ui/pin_session",
       sessionId: session.sessionId,
       pinned: !session.pinned,
     });
+
   const toggleArchive = () => {
     const next = !session.archived;
     dispatch({ type: "ui/archive_session", sessionId: session.sessionId, archived: next });
     adapter.archiveSession?.(session.sessionId, next);
   };
 
-  const menuItems = (
-    <>
-      <ContextMenuItem onSelect={togglePin}>
-        {session.pinned ? <PinOff size={13} /> : <Pin size={13} />}
-        {session.pinned ? "取消置顶" : "置顶"}
-      </ContextMenuItem>
-      <ContextMenuSeparator />
-      <ContextMenuItem onSelect={toggleArchive}>
-        <Archive size={13} />
-        {session.archived ? "取消归档" : "归档"}
-      </ContextMenuItem>
-    </>
-  );
+  const toggleUnread = () =>
+    dispatch({
+      type: "ui/unread_session",
+      sessionId: session.sessionId,
+      unread: !session.unread,
+    });
+
+  const startRename = () => {
+    setDraft(session.title || "");
+    setEditing(true);
+  };
+
+  React.useEffect(() => {
+    const onRename = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === session.sessionId) startRename();
+    };
+    window.addEventListener(RENAME_SESSION_EVENT, onRename);
+    return () => window.removeEventListener(RENAME_SESSION_EVENT, onRename);
+    // startRename reads the latest title via closure over session
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.sessionId, session.title]);
+
+  React.useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
+
+  const commitRename = (cancel = false) => {
+    setEditing(false);
+    if (cancel) return;
+    const title = draft.trim();
+    if (title && title !== session.title) {
+      dispatch({ type: "ui/rename_session", sessionId: session.sessionId, title });
+      adapter.renameSession?.(session.sessionId, title);
+    }
+  };
+
+  const copySessionId = async () => {
+    try {
+      await navigator.clipboard.writeText(session.sessionId);
+      toast.success("已复制 Session ID");
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
+  const forkSession = async () => {
+    const newId = await adapter.forkSession?.(session.sessionId);
+    if (!newId) {
+      toast.error("分叉失败");
+      return;
+    }
+    toast.success("已分叉为新会话");
+    selectSessionById(newId);
+  };
+
+  const revealFile = () => {
+    if (!session.file) {
+      toast.error("该会话没有可用的文件路径");
+      return;
+    }
+    void window.witness?.revealPath?.(session.file);
+  };
+
+  // One menu definition serving both the right-click context menu and
+  // the hover "…" dropdown (same actions, DSH-style including hints).
+  const renderMenuItems = (kind: "dropdown" | "ctx") => {
+    const Item = (
+      kind === "ctx" ? ContextMenuItem : DropdownMenuItem
+    ) as React.ComponentType<MenuItemProps>;
+    const Sub = kind === "ctx" ? ContextMenuSub : DropdownMenuSub;
+    const SubTrigger = (
+      kind === "ctx" ? ContextMenuSubTrigger : DropdownMenuSubTrigger
+    ) as React.ComponentType<MenuItemProps>;
+    const SubContent = (
+      kind === "ctx" ? ContextMenuSubContent : DropdownMenuSubContent
+    ) as React.ComponentType<{ children?: React.ReactNode }>;
+    const Sep = kind === "ctx" ? ContextMenuSeparator : DropdownMenuSeparator;
+    return (
+      <>
+        <Item onSelect={togglePin}>
+          {session.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+          {session.pinned ? "取消置顶" : "置顶"}
+        </Item>
+        <Item onSelect={startRename}>
+          <Pencil size={13} />
+          重命名
+          <Hint>Ctrl + Alt + G</Hint>
+        </Item>
+        <Item onSelect={toggleUnread}>
+          {session.unread ? <MailOpen size={13} /> : <Mail size={13} />}
+          {session.unread ? "标为已读" : "标为未读"}
+          <Hint>Ctrl + Shift + U</Hint>
+        </Item>
+        <Item onSelect={() => void forkSession()}>
+          <GitFork size={13} />
+          分叉会话
+          <Hint>Ctrl + Alt + F</Hint>
+        </Item>
+        <Sep />
+        <Item onSelect={() => void copySessionId()}>
+          <Copy size={13} />
+          复制 Session ID
+        </Item>
+        <Sub>
+          <SubTrigger>
+            <ArrowUpRight size={13} />
+            在应用中打开
+          </SubTrigger>
+          <SubContent>
+            <Item onSelect={select}>
+              <Monitor size={13} />
+              当前窗口打开
+            </Item>
+            <Item onSelect={revealFile} disabled={!session.file}>
+              <FolderOpen size={13} />
+              在文件管理器中定位
+            </Item>
+          </SubContent>
+        </Sub>
+        <Sep />
+        <Item onSelect={toggleArchive}>
+          <Archive size={13} />
+          {session.archived ? "取消归档会话" : "归档会话"}
+          <Hint>Ctrl + Shift + A</Hint>
+        </Item>
+      </>
+    );
+  };
 
   return (
     <ContextMenu>
@@ -90,6 +250,7 @@ export function SessionRow({
           tabIndex={0}
           onClick={select}
           onKeyDown={(e) => {
+            if (editing) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               select();
@@ -120,17 +281,47 @@ export function SessionRow({
           <StatusDot status={session.status} />
 
           <span className="flex min-w-0 flex-1 flex-col justify-center">
-            <span className="truncate text-[length:var(--font-size-body)]">
-              {session.pinned && (
-                <Pin
-                  size={11}
-                  className="mr-1 inline-block -translate-y-px text-[var(--color-muted)]"
-                  aria-label="已置顶"
-                />
-              )}
-              {session.title || session.sessionId}
-            </span>
-            {session.snippet && (
+            {editing ? (
+              <input
+                ref={inputRef}
+                value={draft}
+                aria-label="会话名称"
+                onChange={(e) => setDraft(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") commitRename(false);
+                  else if (e.key === "Escape") commitRename(true);
+                }}
+                onBlur={() => commitRename(false)}
+                className="h-6 w-full min-w-0 rounded-[var(--radius-chip)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] px-1.5 text-[length:var(--font-size-body)] text-[var(--color-primary)] outline-none focus:border-[var(--color-accent)]"
+              />
+            ) : (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={cn(
+                    "truncate text-[length:var(--font-size-body)]",
+                    session.unread && !active && "font-semibold",
+                  )}
+                >
+                  {session.pinned && (
+                    <Pin
+                      size={11}
+                      className="mr-1 inline-block -translate-y-px text-[var(--color-muted)]"
+                      aria-label="已置顶"
+                    />
+                  )}
+                  {session.title || session.sessionId}
+                </span>
+                {session.unread && !active && (
+                  <span
+                    aria-hidden
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent)]"
+                  />
+                )}
+              </span>
+            )}
+            {session.snippet && !editing && (
               <span className="truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                 {highlightedSnippet(session.snippet, highlightQuery)}
               </span>
@@ -141,7 +332,7 @@ export function SessionRow({
               shown when the session actually consumed tokens. */}
           {session.tokensOut > 0 && (
             <span
-              className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]"
+              className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
               title={`本会话共 ${formatTokens(session.tokensIn + session.tokensOut)} tokens`}
             >
               {formatTokens(session.tokensIn + session.tokensOut)}
@@ -150,40 +341,34 @@ export function SessionRow({
 
           {/* Model name is only shown on hover so the title keeps its width. */}
           {running && state.runStartedAt && state.activeId === session.sessionId ? (
-            <span className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-accent)]">
+            <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-accent)]">
               {formatElapsed(state.runStartedAt, Date.now())}
             </span>
           ) : (
-            <span className="shrink-0 text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
+            <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
               {formatRelative(session.updatedAt, Date.now())}
             </span>
           )}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                label="会话操作"
-                icon={MoreHorizontal}
-                iconSize="sm"
-                onClick={(e) => e.stopPropagation()}
-                className="opacity-0 group-hover/row:opacity-100 data-[state=open]:opacity-100"
-              />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-              <DropdownMenuItem onSelect={togglePin}>
-                {session.pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                {session.pinned ? "取消置顶" : "置顶"}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={toggleArchive}>
-                <Archive size={13} />
-                {session.archived ? "取消归档" : "归档"}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {!editing && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  label="会话操作"
+                  icon={MoreHorizontal}
+                  iconSize="sm"
+                  onClick={(e) => e.stopPropagation()}
+                  className="opacity-0 group-hover/row:opacity-100 data-[state=open]:opacity-100"
+                />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                {renderMenuItems("dropdown")}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent>{menuItems}</ContextMenuContent>
+      <ContextMenuContent>{renderMenuItems("ctx")}</ContextMenuContent>
     </ContextMenu>
   );
 }

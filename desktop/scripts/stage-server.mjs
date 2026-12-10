@@ -17,7 +17,8 @@
 // Fallback (esbuild unavailable): copy the harness's built dist/ plus its
 // production node_modules (realpath-resolved, .pnpm store included minus
 // dev packages). The fallback needs `pnpm run build` in llm-harness first.
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,6 +223,76 @@ if (existsSync(pluginsSrc)) {
   cpSync(pluginsSrc, join(dest, "plugins"), { recursive: true, dereference: true });
   console.log("[stage-server] bundled plugins copied");
 }
+
+/**
+ * whisper.cpp runtime (voice dictation): download the pinned Windows
+ * x64 CPU build once into build/whisper-cache, stage whisper-cli.exe
+ * + DLLs into build/whisper/ (shipped as extraResources). Failure is
+ * a warning, not a pack failure — voice input then asks for a custom
+ * binary path in Settings.
+ */
+async function ensureWhisperRuntime() {
+  const whisperDest = join(desktopRoot, "build", "whisper");
+  const cli = join(whisperDest, "whisper-cli.exe");
+  if (existsSync(cli)) {
+    console.log("[stage-server] whisper runtime cached");
+    return;
+  }
+  try {
+    mkdirSync(whisperDest, { recursive: true });
+    const cacheDir = join(desktopRoot, "build", "whisper-cache");
+    mkdirSync(cacheDir, { recursive: true });
+    const zipPath = join(cacheDir, "whisper-bin-x64.zip");
+    const zipUrl =
+      "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
+    if (!existsSync(zipPath)) {
+      console.log("[stage-server] downloading whisper.cpp runtime (win x64)…");
+      const res = await fetch(zipUrl, { redirect: "follow" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
+    }
+    const extracted = join(cacheDir, "extracted");
+    rmSync(extracted, { recursive: true, force: true });
+    mkdirSync(extracted, { recursive: true });
+    // Prefer bsdtar (ships with Windows 10+): Expand-Archive under the
+    // PowerShell 7.7 that PATH resolves first fails intermittently
+    // (ExtractToDirectory overload), while tar.exe is deterministic.
+    let ps = spawnSync("tar.exe", ["-xf", zipPath, "-C", extracted], { encoding: "utf8" });
+    if (ps.status !== 0 || !existsSync(join(extracted, "Release"))) {
+      ps = spawnSync(
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `Expand-Archive -Force -LiteralPath '${zipPath}' -DestinationPath '${extracted}'`,
+        ],
+        { encoding: "utf8" },
+      );
+      if (ps.status !== 0) {
+        throw new Error(`zip extract failed: ${String(ps.stderr || ps.stdout || "").trim().slice(0, 200)}`);
+      }
+    }
+    const releaseDir = join(extracted, "Release");
+    for (const f of readdirSync(releaseDir)) {
+      if (f === "whisper-cli.exe" || f.endsWith(".dll")) {
+        cpSync(join(releaseDir, f), join(whisperDest, f));
+      }
+    }
+    if (!existsSync(cli)) throw new Error("whisper-cli.exe missing after extract");
+    console.log("[stage-server] whisper runtime staged");
+  } catch (e) {
+    console.warn(
+      `[stage-server] WARNING whisper runtime unavailable: ${e instanceof Error ? e.message : String(e)} — voice input will prompt for a custom path`,
+    );
+    mkdirSync(whisperDest, { recursive: true });
+    writeFileSync(
+      join(whisperDest, "README.txt"),
+      "whisper.cpp runtime unavailable at pack time; voice input needs a custom whisper-cli path in Settings.\n",
+    );
+  }
+}
+
+await ensureWhisperRuntime();
 
 // Fail packaging (not the packaged app) when the staged server is incomplete.
 const required = [

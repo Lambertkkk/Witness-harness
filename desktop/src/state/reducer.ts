@@ -20,6 +20,8 @@ export type UiAction =
   | { type: "ui/set_permission"; permissionId: string }
   | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
   | { type: "ui/set_reasoning"; reasoningId: string }
+  | { type: "ui/set_mode"; modeId: string }
+  | { type: "ui/set_default_model"; providerId: string; modelId: string }
   | { type: "ui/add_annotation"; path: string; text: string; line?: number }
   | { type: "ui/remove_annotation"; path: string; index: number }
   | { type: "ui/clear_annotations" }
@@ -28,6 +30,8 @@ export type UiAction =
   | { type: "ui/set_project_filter"; project: string | null }
   | { type: "ui/pin_session"; sessionId: string; pinned: boolean }
   | { type: "ui/archive_session"; sessionId: string; archived: boolean }
+  | { type: "ui/rename_session"; sessionId: string; title: string }
+  | { type: "ui/unread_session"; sessionId: string; unread: boolean }
   | { type: "ui/optimistic_user"; text: string; attachments: UserNode["attachments"] }
   | { type: "ui/resolve_approval"; approvalId: string; decision: ApprovalDecision }
   | { type: "ui/set_error_banner"; message: string | null }
@@ -65,6 +69,25 @@ function patchSession(
   };
 }
 
+/**
+ * A thinking/text block ends when the next phase begins. Without this,
+ * replayed history leaves every reasoning node `streaming: true`
+ * forever (spinners on finished thinking, groups stuck expanded);
+ * the run-end settle only ever ran for the active live turn.
+ */
+function settleEndedBlocks(
+  nodes: ConversationNode[],
+  opts: { assistant: boolean },
+): ConversationNode[] {
+  return nodes.map((n) => {
+    if (n.kind === "reasoning" && n.streaming) return { ...n, streaming: false };
+    if (opts.assistant && n.kind === "assistant" && n.streaming) {
+      return { ...n, streaming: false };
+    }
+    return n;
+  });
+}
+
 function isHarnessEvent(action: Action): action is HarnessEvent {
   return !action.type.startsWith("ui/");
 }
@@ -95,7 +118,9 @@ export function reducer(state: AppState, action: Action): AppState {
           (action.tokensOut !== undefined && action.tokensOut !== existing.tokensOut) ||
           (action.tokensCached !== undefined &&
             action.tokensCached !== existing.tokensCached);
-        if (!snippetChanged && !archivedChanged && !tokensChanged) return state;
+        const fileChanged = !!action.file && action.file !== existing.file;
+        if (!snippetChanged && !archivedChanged && !tokensChanged && !fileChanged)
+          return state;
         return {
           ...state,
           sessions: {
@@ -104,6 +129,7 @@ export function reducer(state: AppState, action: Action): AppState {
               ...existing,
               ...(snippetChanged ? { snippet: action.snippet } : {}),
               ...(archivedChanged ? { archived: action.archived } : {}),
+              ...(fileChanged ? { file: action.file } : {}),
               ...(action.tokensIn !== undefined ? { tokensIn: action.tokensIn } : {}),
               ...(action.tokensOut !== undefined ? { tokensOut: action.tokensOut } : {}),
               ...(action.tokensCached !== undefined
@@ -126,6 +152,7 @@ export function reducer(state: AppState, action: Action): AppState {
             snippet: action.snippet,
             archived: action.archived ?? false,
             empty: action.empty ?? false,
+            file: action.file,
             status: "idle",
             pinned: false,
             createdAt: action.at,
@@ -188,7 +215,7 @@ export function reducer(state: AppState, action: Action): AppState {
         }
         return {
           ...state,
-          nodes: pushNode(nodes, {
+          nodes: pushNode(settleEndedBlocks(nodes, { assistant: false }), {
             kind: "reasoning",
             key: nextKey("reasoning"),
             messageId: action.messageId,
@@ -211,7 +238,7 @@ export function reducer(state: AppState, action: Action): AppState {
         }
         return {
           ...state,
-          nodes: pushNode(nodes, {
+          nodes: pushNode(settleEndedBlocks(nodes, { assistant: true }), {
             kind: "user",
             key: nextKey("user"),
             text: action.delta,
@@ -229,7 +256,7 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       return {
         ...state,
-        nodes: pushNode(nodes, {
+        nodes: pushNode(settleEndedBlocks(nodes, { assistant: true }), {
           kind: "assistant",
           key: nextKey("assistant"),
           messageId: action.messageId,
@@ -244,7 +271,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!isActive(action.sessionId)) return state;
       return {
         ...state,
-        nodes: pushNode(state.nodes, {
+        nodes: pushNode(settleEndedBlocks(state.nodes, { assistant: true }), {
           kind: "tool",
           key: nextKey("tool"),
           callId: action.callId,
@@ -358,6 +385,10 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "browser_open_requested": {
+      return { ...state, browserOpenSeq: state.browserOpenSeq + 1 };
+    }
+
     case "terminal_activated": {
       if (!state.terminalIds.includes(action.terminalId)) return state;
       return { ...state, activeTerminalId: action.terminalId };
@@ -463,8 +494,14 @@ export function reducer(state: AppState, action: Action): AppState {
 
 function uiReducer(state: AppState, action: UiAction): AppState {
   switch (action.type) {
-    case "ui/select_session":
-      return { ...state, activeId: action.sessionId, nodes: [], lastUsage: null };
+    case "ui/select_session": {
+      // Opening a session marks it read (unread dot clears).
+      const cleared =
+        state.sessions[action.sessionId]?.unread === true
+          ? patchSession(state, action.sessionId, { unread: false })
+          : state;
+      return { ...cleared, activeId: action.sessionId, nodes: [], lastUsage: null };
+    }
 
     case "ui/set_connection":
       return { ...state, connection: action.connection };
@@ -498,6 +535,18 @@ function uiReducer(state: AppState, action: UiAction): AppState {
     case "ui/set_reasoning":
       return { ...state, reasoningId: action.reasoningId };
 
+    case "ui/set_mode":
+      return {
+        ...state,
+        modeId: action.modeId === "expert" ? "expert" : "minimal",
+      };
+
+    case "ui/set_default_model": {
+      const modelId = action.modelId.trim();
+      if (!action.providerId || !modelId) return state;
+      return { ...state, defaultProviderId: action.providerId, defaultModelId: modelId };
+    }
+
     case "ui/toggle_sidebar":
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };
 
@@ -509,6 +558,15 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/pin_session":
       return patchSession(state, action.sessionId, { pinned: action.pinned });
+
+    case "ui/rename_session": {
+      const title = action.title.trim();
+      if (!title) return state;
+      return patchSession(state, action.sessionId, { title, snippet: undefined });
+    }
+
+    case "ui/unread_session":
+      return patchSession(state, action.sessionId, { unread: action.unread });
 
     case "ui/archive_session": {
       const current = state.sessions[action.sessionId];

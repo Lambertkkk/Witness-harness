@@ -84,4 +84,55 @@ describe("parseInline", () => {
       { kind: "text", value: "这段" },
     ]);
   });
+
+  it("bolds the rest of the block for an unclosed ** at a boundary (streaming/sloppy models)", () => {
+    const spans = parseInline("说明：\n**AI→严重的问题是数据量小");
+    expect(spans.at(-1)).toEqual({ kind: "bold", value: "AI→严重的问题是数据量小" });
+    expect(spans.some((s) => s.value.includes("**"))).toBe(false);
+  });
+
+  it("bolds across a single newline inside a paragraph", () => {
+    const spans = parseInline("这是 **跨行\n加粗** 的段落");
+    expect(spans.find((s) => s.kind === "bold")?.value).toBe("跨行\n加粗");
+  });
+
+  it("drops empty **** markers and keeps mid-word ** literal", () => {
+    expect(parseInline("构建 ****——这个突出")).toEqual([
+      { kind: "text", value: "构建 ——这个突出" },
+    ]);
+    const literal = parseInline("公式 a**b");
+    expect(literal.some((s) => s.kind === "bold")).toBe(false);
+  });
+
+  it("parses italic and strikethrough spans", () => {
+    const spans = parseInline("这是 *斜体* 和 ~~删除~~ 文本");
+    expect(spans.find((s) => s.kind === "italic")?.value).toBe("斜体");
+    expect(spans.find((s) => s.kind === "strike")?.value).toBe("删除");
+  });
+});
+
+describe("parseMarkdown tolerance", () => {
+  it("parses headings written without a space after the hashes", () => {
+    const blocks = parseMarkdown("###合成的批量预测性质\n\n正文");
+    expect(blocks[0]).toEqual({ kind: "heading", level: 3, text: "合成的批量预测性质" });
+  });
+
+  it("parses separator-less tables (header + two pipe-led rows)", () => {
+    const blocks = parseMarkdown("| 写法 | 判定 |\n| 甲 | 乙 |\n| 丙 | 丁 |");
+    expect(blocks).toHaveLength(1);
+    const table = blocks[0];
+    expect(table?.kind).toBe("table");
+    if (table?.kind === "table") {
+      expect(table.headers).toEqual(["写法", "判定"]);
+      expect(table.rows).toEqual([
+        ["甲", "乙"],
+        ["丙", "丁"],
+      ]);
+    }
+  });
+
+  it("does not turn a single pipe-bearing prose line into a table", () => {
+    const blocks = parseMarkdown("选项 A | B 二选一，然后继续正文。");
+    expect(blocks[0]?.kind).toBe("text");
+  });
 });

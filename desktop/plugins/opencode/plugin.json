@@ -1,0 +1,9 @@
+{
+  "name": "opencode",
+  "version": "0.1.0",
+  "description": "把编码任务委托给本机 OpenCode CLI（opencode run）：在 Witness 会话里启动 OpenCode 写代码/修 bug/跑测试，任务在后台异步执行，用 opencode_job 轮询结果。需要本机已安装 OpenCode。",
+  "mcp": {
+    "serverName": "opencode",
+    "script": "opencode-mcp.mjs"
+  }
+}

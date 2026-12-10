@@ -4,6 +4,33 @@ import type { ProviderPreset } from "./models";
 import { cachePluginProviders, readCachedPluginProviders } from "./customModels";
 import type { PluginProviderInfo } from "../types/harness";
 
+const DISABLED_KEY = "witness:disabled-plugins";
+
+/** Local mirror of the server-side disabled-plugin set (instant filter
+ *  for cached presets before the server list refreshes). */
+export function readDisabledPluginNames(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISABLED_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(raw)) return new Set();
+    return new Set(
+      raw
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeDisabledPluginNames(names: Iterable<string>): void {
+  try {
+    localStorage.setItem(DISABLED_KEY, JSON.stringify([...names]));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 /** Convert a server-validated plugin provider into a frontend preset. */
 export function pluginProviderToPreset(p: PluginProviderInfo): ProviderPreset {
   return {
@@ -32,16 +59,22 @@ export function pluginProviderToPreset(p: PluginProviderInfo): ProviderPreset {
  */
 export function usePluginProviders(): ProviderPreset[] {
   const { adapter } = useHarness();
-  const [presets, setPresets] = useState<ProviderPreset[]>(() =>
-    readCachedPluginProviders(),
-  );
+  const [presets, setPresets] = useState<ProviderPreset[]>(() => {
+    const disabled = readDisabledPluginNames();
+    return readCachedPluginProviders().filter((p) => !disabled.has(p.id.toLowerCase()));
+  });
   useEffect(() => {
     let alive = true;
     adapter
       .listPlugins?.()
       .then((plugins) => {
         if (!alive) return;
-        const next = plugins.flatMap((pl) => (pl.provider ? [pluginProviderToPreset(pl.provider)] : []));
+        const disabled = readDisabledPluginNames();
+        const next = plugins.flatMap((pl) =>
+          pl.provider && pl.enabled !== false && !disabled.has(pl.name.toLowerCase())
+            ? [pluginProviderToPreset(pl.provider)]
+            : [],
+        );
         cachePluginProviders(next);
         setPresets(next);
       })

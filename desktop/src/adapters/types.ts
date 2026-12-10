@@ -47,6 +47,8 @@ export interface AdapterCommands {
   newSession?(cwd?: string): void;
   /** Discovered plugins (manifest scan); absent = panel shows empty state. */
   listPlugins?(): Promise<PluginSummary[]>;
+  /** Enable/disable a plugin by name (persisted server-side). */
+  setPluginEnabled?(name: string, enabled: boolean): Promise<boolean>;
   /** Installed MCP servers across config sources; probe spawns to test. */
   listMcpServers?(probe: boolean, onlyName?: string): Promise<McpListResult>;
   /** Add/replace a server in the workspace .harness/mcp.json. */
@@ -62,6 +64,10 @@ export interface AdapterCommands {
   resumeSession?(sessionId: string): void;
   /** Persist an archive toggle server-side (thread/archive event). */
   archiveSession?(sessionId: string, archived: boolean): void;
+  /** Persist a user rename server-side (thread/title event). */
+  renameSession?(sessionId: string, title: string): void;
+  /** Fork a session server-side; resolves the new session id (null on failure). */
+  forkSession?(sessionId: string): Promise<string | null>;
   /** Confined workspace file read for the preview panel. */
   readFile?(path: string, cwd?: string): Promise<FileReadResult | undefined>;
   /** Confined workspace file write (preview editing). */

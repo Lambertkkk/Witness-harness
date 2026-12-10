@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { Command, GitBranch, PanelLeftOpen, PanelRight } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { IS_ELECTRON } from "../../lib/electron";
-import { providerOfModel } from "../../lib/customModels";
+import { usePluginProviders } from "../../lib/pluginProviders";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { useHarness } from "../../state/store";
 import { basename, formatTokens } from "../../lib/format";
@@ -26,6 +25,7 @@ export function TopBar({
   onToggleDock?: () => void;
 }) {
   const { state, dispatch, adapter } = useHarness();
+  const pluginPresets = usePluginProviders();
 
   const [branch, setBranch] = useState<string | null>(null);
   const cwdKey = state.activeId ? (state.sessions[state.activeId]?.cwd ?? "") : "";
@@ -43,8 +43,15 @@ export function TopBar({
     };
   }, [adapter, cwdKey]);
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
-  const project = session?.project || "当前工作区";
   const cwd = session?.cwd ?? "";
+  const cwdName = cwd ? basename(cwd) : "";
+  // One name, once: the session's project label wins; the directory name
+  // is only shown (after a separator) when it adds information beyond
+  // that label — previously "workspace workspace" duplicated whenever
+  // the project was literally its folder name.
+  const projectLabel = session?.project?.trim() ? session.project : cwdName || "当前工作区";
+  const showCwdName =
+    Boolean(cwdName) && cwdName.toLowerCase() !== projectLabel.trim().toLowerCase();
   // On the empty (welcome) state the composer owns model/permission
   // selection; showing a second, disagreeing pair of pickers up here
   // ("未选择" vs the composer's model) is exactly the incoherence to avoid.
@@ -61,33 +68,39 @@ export function TopBar({
             onClick={() => dispatch({ type: "ui/toggle_sidebar" })}
           />
         )}
-        <span className="min-w-0 truncate whitespace-nowrap text-[length:var(--font-size-body)] font-semibold text-[var(--color-primary)]">
-          {project}
+        <span className="min-w-0 truncate whitespace-nowrap text-[length:var(--font-size-body)] font-semibold leading-none text-[var(--color-primary)]">
+          {projectLabel}
         </span>
-        {cwd &&
-          (window.witness?.pickDirectory ? (
-            <button
-              type="button"
-              title={`${cwd}（点击切换工作区）`}
-              aria-label="选择工作区目录"
-              onClick={async () => {
-                const picked = await window.witness?.pickDirectory?.();
-                if (!picked) return;
-                dispatch({ type: "ui/reset" });
-                adapter.newSession?.(picked);
-              }}
-              className="hidden min-w-0 truncate whitespace-nowrap text-left font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)] xl:block"
-            >
-              {basename(cwd)}
-            </button>
-          ) : (
-            <span
-              className="hidden min-w-0 truncate whitespace-nowrap font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] xl:block"
-              title={cwd}
-            >
-              {basename(cwd)}
+        {showCwdName && (
+          <>
+            <span aria-hidden className="hidden shrink-0 text-[var(--color-muted)] xl:block">
+              ·
             </span>
-          ))}
+            {window.witness?.pickDirectory ? (
+              <button
+                type="button"
+                title={`${cwd}（点击切换工作区）`}
+                aria-label="选择工作区目录"
+                onClick={async () => {
+                  const picked = await window.witness?.pickDirectory?.();
+                  if (!picked) return;
+                  dispatch({ type: "ui/reset" });
+                  adapter.newSession?.(picked);
+                }}
+                className="hidden min-w-0 truncate whitespace-nowrap text-left font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)] xl:block"
+              >
+                {cwdName}
+              </button>
+            ) : (
+              <span
+                className="hidden min-w-0 truncate whitespace-nowrap font-code text-[length:var(--font-size-meta)] text-[var(--color-muted)] xl:block"
+                title={cwd}
+              >
+                {cwdName}
+              </span>
+            )}
+          </>
+        )}
         {branch && (
           <span
             className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1.5 py-0.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)] md:flex"
@@ -107,13 +120,18 @@ export function TopBar({
         <div className="no-drag hidden shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[var(--radius-control)] border border-[var(--color-line)] p-0.5 lg:flex">
           <ModelPicker
             currentId={state.modelId}
+            providerId={state.providerId}
             reasoningId={state.reasoningId}
             onReasoningChange={(id) => dispatch({ type: "ui/set_reasoning", reasoningId: id })}
-            onSelect={(id) => {
+            onSelect={(id, provId) => {
               dispatch({ type: "ui/set_model", modelId: id });
-              const p = providerOfModel(id);
-              if (p && p !== state.providerId) {
-                dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+              if (provId && provId !== state.providerId) {
+                const plugin = pluginPresets.find((p) => p.id === provId);
+                dispatch({
+                  type: "ui/set_provider_config",
+                  providerId: provId,
+                  baseURL: plugin?.baseURL ?? "",
+                });
               }
             }}
           />
@@ -125,20 +143,17 @@ export function TopBar({
         </div>
       )}
 
-      <div
-        className={cn(
-          "no-drag ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap",
-          // Reserve the Windows caption buttons (min/max/close overlay).
-          IS_ELECTRON && "pr-36",
-        )}
-      >
+      {/* Right-cluster controls sit LEFT-aligned right after the
+          model group (no ml-auto): they read as one continuous
+          control row starting at the workspace title. */}
+      <div className="no-drag flex shrink-0 items-center gap-2 whitespace-nowrap">
         {!empty && <GroupDivider />}
 
         {(session?.tokensIn ?? 0) + (session?.tokensOut ?? 0) > 0 && (
           <>
             <UsageRing tokensIn={session?.tokensIn ?? 0} tokensOut={session?.tokensOut ?? 0} />
             <span
-              className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]"
+              className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
               title="本会话累计 tokens（最新上下文 + 累计输出）"
             >
               {formatTokens((session?.tokensIn ?? 0) + (session?.tokensOut ?? 0))} tok

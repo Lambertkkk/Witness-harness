@@ -39,16 +39,19 @@ function luma(hex: string): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
-describe("column surfaces: monotonic left→right", () => {
+describe("column surfaces: dark ladder", () => {
   it("dark: every adjacent surface is >= 6 apart on the 0-255 scale", () => {
-    // The whole ladder, bottom to top. Each step must be perceptible, which is
-    // what "no two elements sit on the same black" actually means.
+    // Bottom to top: sidebar < dock < canvas < composer < elevated. The
+    // dock is near-black (one step above the sidebar, below the canvas
+    // it frames) per user request; the composer sits just above the
+    // canvas (near-flush). Each step must still be perceptible, which
+    // is what "no two elements sit on the same black" means.
     const ladder = [
       ["sidebar", luma(token("color-sidebar"))],
-      ["canvas", luma(token("color-canvas"))],
       ["dock", luma(token("color-dock"))],
-      ["elevated", luma(token("color-elevated"))],
+      ["canvas", luma(token("color-canvas"))],
       ["composer", luma(token("color-composer"))],
+      ["elevated", luma(token("color-elevated"))],
     ] as const;
 
     for (let i = 1; i < ladder.length; i++) {
@@ -72,10 +75,12 @@ describe("column surfaces: monotonic left→right", () => {
     expect(canvas - dock).toBeGreaterThanOrEqual(4);
   });
 
-  it("composer floats clearly above the content block colour", () => {
+  it("composer sits between canvas and elevated (near-flush, not floating)", () => {
+    const canvas = luma(token("color-canvas"));
     const elevated = luma(token("color-elevated"));
     const composer = luma(token("color-composer"));
-    expect(composer - elevated).toBeGreaterThanOrEqual(6);
+    expect(composer - canvas).toBeGreaterThanOrEqual(6);
+    expect(elevated - composer).toBeGreaterThanOrEqual(6);
   });
 
   it("the three columns are three DISTINCT hex values", () => {
@@ -116,7 +121,7 @@ describe("column surfaces: monotonic left→right", () => {
 describe("grid constitution", () => {
   it("heads and feet share one height across all columns", () => {
     expect(TOKENS).toMatch(/--col-head-height:\s*44px/);
-    expect(TOKENS).toMatch(/--col-foot-height:\s*38px/);
+    expect(TOKENS).toMatch(/--col-foot-height:\s*46px/);
   });
 
   it("structural segments are transparent by contract", () => {

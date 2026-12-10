@@ -15,14 +15,28 @@ export function useAutoScroll<T extends HTMLElement>(deps: unknown[]) {
     setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
   }, []);
 
+  const pendingRef = useRef<number | null>(null);
   useEffect(() => {
     if (!atBottom) return;
     const el = ref.current;
     if (!el) return;
-    // Direct assignment avoids a smooth-scroll animation on every delta,
-    // which would stutter while text is streaming.
-    el.scrollTop = el.scrollHeight;
+    // Coalesce bursts of streamed deltas into one scroll per frame:
+    // reading scrollHeight on every token forces a layout each time,
+    // which is what makes long reasoning/tool output stutter. The
+    // pending frame reads the latest scrollHeight when it fires.
+    if (pendingRef.current !== null) return;
+    pendingRef.current = requestAnimationFrame(() => {
+      pendingRef.current = null;
+      el.scrollTop = el.scrollHeight;
+    });
   }, [atBottom, ...deps]);
+
+  useEffect(
+    () => () => {
+      if (pendingRef.current !== null) cancelAnimationFrame(pendingRef.current);
+    },
+    [],
+  );
 
   const scrollToBottom = useCallback(() => {
     const el = ref.current;

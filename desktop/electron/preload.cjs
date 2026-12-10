@@ -10,6 +10,27 @@ contextBridge.exposeInMainWorld("witness", {
   userInfo: () => ipcRenderer.invoke("app:user-info"),
   pickDirectory: () => ipcRenderer.invoke("app:pick-directory"),
   openPath: (target) => ipcRenderer.invoke("app:open-path", target),
+  openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
+  revealPath: (target) => ipcRenderer.invoke("app:reveal", target),
+  pickFile: (kind) => ipcRenderer.invoke("app:pick-file", kind),
+  /** Local dictation (whisper.cpp in main). */
+  voiceTranscribe: (args) => ipcRenderer.invoke("voice:transcribe", args),
+  voiceDownloadModel: () => ipcRenderer.invoke("voice:download-model"),
+  voiceStatus: (args) => ipcRenderer.invoke("voice:status", args ?? {}),
+  onVoiceModelProgress: (cb) => {
+    const listener = (_event, p) => cb(p);
+    ipcRenderer.on("voice:model-progress", listener);
+    return () => ipcRenderer.removeListener("voice:model-progress", listener);
+  },
+  /** Embedded browser: control ops shared by the panel toolbar and model tools. */
+  browserControl: (op, args) => ipcRenderer.invoke("browser:control", op, args ?? {}),
+  browserSetBounds: (bounds, visible) => ipcRenderer.send("browser:set-bounds", bounds, visible),
+  browserState: () => ipcRenderer.invoke("browser:state"),
+  onBrowserState: (cb) => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on("browser:state", listener);
+    return () => ipcRenderer.removeListener("browser:state", listener);
+  },
   /** Real filesystem path for a dropped/picked File (File.path is deprecated). */
   getPathForFile: (file) => webUtils.getPathForFile(file),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),

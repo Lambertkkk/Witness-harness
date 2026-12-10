@@ -23,6 +23,8 @@ import {
 import { modelSupportsImages } from "../lib/models";
 import { usePluginProviders } from "../lib/pluginProviders";
 import { AttachmentChips } from "./composer/AttachmentChips";
+import { VoiceButton } from "./composer/VoiceButton";
+import { useVoiceInput } from "../hooks/useVoiceInput";
 import type { FileAttachment } from "../types/harness";
 import { useHarness } from "../state/store";
 import { usePromptHistory } from "../hooks/usePromptHistory";
@@ -30,8 +32,7 @@ import { estimateTokens, formatTokens } from "../lib/format";
 import { cn } from "../lib/cn";
 import { IconButton } from "../ui/primitives/IconButton";
 import { Logo } from "../ui/primitives/Logo";
-import { ModelMenuButton, PermissionMenuButton } from "./topbar/ModelPicker";
-import { providerOfModel } from "../lib/customModels";
+import { ModeMenuButton, ModelMenuButton, PermissionMenuButton } from "./topbar/ModelPicker";
 
 /**
  * First-run surface.
@@ -43,11 +44,55 @@ import { providerOfModel } from "../lib/customModels";
  * shows. The dock is hidden while this screen is up (see App), so the
  * composer gets the whole canvas width.
  */
+const WELCOME_LINES = [
+  "描述你要改的东西，我来动手",
+  "把目标说清楚，剩下的交给我",
+  "想改什么，直说就行",
+  "一句话描述任务，我来拆解执行",
+  "代码、文档、脚本——说个目标我来完成",
+  "有活儿尽管交代，我来动手",
+  "从第一步开始，把事情做完",
+  "描述一下你想要的效果，我来把它变成真的",
+] as const;
+
+const WELCOME_LINE_KEY = "witness:welcome-line:v1";
+
+/**
+ * Next welcome headline: a persisted counter advances on every mount,
+ * so consecutive launches cycle through the pool instead of repeating
+ * (first launch starts at a random offset). Purely cosmetic rotation;
+ * falls back to random when storage is unavailable.
+ */
+function pickWelcomeLine(): string {
+  try {
+    const raw = localStorage.getItem(WELCOME_LINE_KEY);
+    const prev = raw === null ? NaN : Number(raw);
+    const idx = Number.isInteger(prev)
+      ? (prev + 1) % WELCOME_LINES.length
+      : Math.floor(Math.random() * WELCOME_LINES.length);
+    localStorage.setItem(WELCOME_LINE_KEY, String(idx));
+    return WELCOME_LINES[idx]!;
+  } catch {
+    return WELCOME_LINES[Math.floor(Math.random() * WELCOME_LINES.length)]!;
+  }
+}
+
 export function Welcome() {
   const { state, adapter, dispatch } = useHarness();
   const [value, setValue] = useState("");
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
+  const voiceBaseRef = useRef("");
+  const {
+    phase: voicePhase,
+    toggle: toggleVoice,
+    stop: stopVoice,
+  } = useVoiceInput((spoken) => setValue(voiceBaseRef.current + spoken));
+  const onToggleVoice = () => {
+    if (voicePhase === "idle") voiceBaseRef.current = value;
+    toggleVoice();
+    areaRef.current?.focus();
+  };
   const [mentionOpen, setMentionOpen] = useState(false);
   const [menuQuery, setMenuQuery] = useState("");
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
@@ -57,6 +102,7 @@ export function Welcome() {
     state.providerId,
     pluginPresets,
   );
+  const [welcomeLine] = useState(pickWelcomeLine);
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -150,6 +196,7 @@ export function Welcome() {
     }
     // A prompt with only attachments still needs text for the server;
     // the attachment paths ride along in the adapter payload either way.
+    stopVoice();
     adapter.sendPrompt(text || "请查看附加文件", attachments);
     pushHistory(text || "请查看附加文件");
     setMentionOpen(false);
@@ -183,7 +230,7 @@ export function Welcome() {
         </div>
 
         <h1 className="m-0 mb-6 text-center text-[length:var(--font-size-hero)] font-semibold leading-tight tracking-tight text-[var(--color-primary)]">
-          描述你要改的东西，我来动手
+          {welcomeLine}
         </h1>
 
         {/* composer: textarea + one toolbar row */}
@@ -267,53 +314,64 @@ export function Welcome() {
             autoFocus
             aria-label="输入任务"
             placeholder="描述任务，@ 引用文件、文件夹"
-            className="block min-h-16 w-full resize-none bg-transparent px-4 pt-4 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:outline-none"
+            className="block min-h-16 w-full resize-none bg-transparent px-3 pt-4 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:outline-none"
           />
 
-          <div className="flex items-center gap-1 px-3 pb-3">
+          <div className="flex items-center gap-1.5 px-3 pb-2.5">
             <IconButton
               label="引用文件"
               icon={Plus}
               className="rounded-full"
+              style={{ width: 30, height: 30 }}
               onClick={insertMention}
             />
             <IconButton
               label="附加文件"
               icon={Paperclip}
               className="rounded-full"
+              style={{ width: 30, height: 30 }}
               onClick={() => fileInputRef.current?.click()}
             />
             <PermissionMenuButton
-              withIcon
               currentId={state.permissionId}
               onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
-              className="h-8 shrink-0 rounded-full border border-[var(--color-line)] px-2.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
+              className="h-7.5 shrink-0 rounded-full border border-[var(--color-line-strong)] px-3 text-[var(--color-primary)] transition-colors hover:bg-[var(--color-hover)]"
+            />
+            <ModeMenuButton
+              currentId={state.modeId}
+              onSelect={(id) => dispatch({ type: "ui/set_mode", modeId: id })}
+              className="h-7.5 shrink-0 rounded-full border border-[var(--color-line-strong)] px-3 text-[var(--color-primary)] transition-colors hover:bg-[var(--color-hover)]"
             />
 
             <span className="ml-auto flex shrink-0 items-center gap-1">
               {tokens > 0 && (
-                <span className="mr-1 whitespace-nowrap font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                <span className="mr-1 whitespace-nowrap tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                   {formatTokens(tokens)} tok
                 </span>
               )}
               <ModelMenuButton
                 currentId={state.modelId}
+                providerId={state.providerId}
                 reasoningId={state.reasoningId}
                 onReasoningChange={(id) =>
                   dispatch({ type: "ui/set_reasoning", reasoningId: id })
                 }
-                onSelect={(id) => {
+                onSelect={(id, provId) => {
                   dispatch({ type: "ui/set_model", modelId: id });
-                  const p = providerOfModel(id);
-                  if (p && p !== state.providerId) {
-                    dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+                  if (provId && provId !== state.providerId) {
+                    const plugin = pluginPresets.find((p) => p.id === provId);
+                    dispatch({
+                      type: "ui/set_provider_config",
+                      providerId: provId,
+                      baseURL: plugin?.baseURL ?? "",
+                    });
                   }
                 }}
-                showDefault
                 align="end"
                 side="top"
-                className="h-8 rounded-full px-2"
+                className="h-7.5 rounded-full px-2.5"
               />
+              <VoiceButton phase={voicePhase} onToggle={onToggleVoice} />
               <button
                 type="button"
                 onClick={submit}
@@ -321,7 +379,7 @@ export function Welcome() {
                 aria-label="发送"
                 title="发送"
                 className={cn(
-                  "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors duration-[var(--dur-fast)]",
+                  "grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-colors duration-[var(--dur-fast)]",
                   canSend
                     ? "bg-[var(--color-accent)] text-[var(--color-base)] hover:opacity-90"
                     : "bg-[var(--color-active)] text-[var(--color-secondary)]",
@@ -342,9 +400,6 @@ export function Welcome() {
           <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             <Monitor size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-secondary)]" />
             本地
-          </span>
-          <span className="ml-auto hidden shrink-0 whitespace-nowrap text-[length:var(--font-size-caption)] text-[var(--color-muted)] sm:block">
-            Enter 发送 · Shift+Enter 换行
           </span>
         </div>
 

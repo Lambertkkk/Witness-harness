@@ -13,6 +13,7 @@ import { reducer, settleStreaming, type Action } from "./reducer";
 import type { HarnessAdapter } from "../adapters/types";
 import { RealAdapter } from "../adapters/real/RealAdapter";
 import {
+  DEFAULT_MODE_ID,
   DEFAULT_MODEL_ID,
   DEFAULT_PERMISSION_ID,
   DEFAULT_PROVIDER_ID,
@@ -38,6 +39,9 @@ interface Prefs {
   permissionId: string;
   providerId: string;
   reasoningId: string;
+  modeId: string;
+  defaultModelId: string;
+  defaultProviderId: string;
   providerBaseURL: string;
 }
 
@@ -73,6 +77,19 @@ function initialPrefs(): Prefs {
     permissionId: saved.permissionId ?? DEFAULT_PERMISSION_ID,
     providerId: saved.providerId ?? DEFAULT_PROVIDER_ID,
     reasoningId: saved.reasoningId ?? DEFAULT_REASONING_ID,
+    modeId: saved.modeId === "expert" ? "expert" : DEFAULT_MODE_ID,
+    defaultModelId:
+      typeof saved.defaultModelId === "string" && saved.defaultModelId
+        ? saved.defaultModelId
+        : typeof saved.modelId === "string" && saved.modelId
+          ? saved.modelId
+          : DEFAULT_MODEL_ID,
+    defaultProviderId:
+      typeof saved.defaultProviderId === "string" && saved.defaultProviderId
+        ? saved.defaultProviderId
+        : typeof saved.providerId === "string" && saved.providerId
+          ? saved.providerId
+          : DEFAULT_PROVIDER_ID,
     providerBaseURL: saved.providerBaseURL ?? "",
   };
 }
@@ -89,6 +106,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     permissionId: prefs.current.permissionId,
     providerId: prefs.current.providerId,
     reasoningId: prefs.current.reasoningId,
+    modeId: prefs.current.modeId,
+    defaultModelId: prefs.current.defaultModelId,
+    defaultProviderId: prefs.current.defaultProviderId,
     providerBaseURL: prefs.current.providerBaseURL,
   });
 
@@ -159,6 +179,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       permissionId: state.permissionId,
       providerId: state.providerId,
       reasoningId: state.reasoningId,
+      modeId: state.modeId,
+      defaultModelId: state.defaultModelId,
+      defaultProviderId: state.defaultProviderId,
       providerBaseURL: state.providerBaseURL,
     });
   }, [
@@ -170,6 +193,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.permissionId,
     state.providerId,
     state.reasoningId,
+    state.modeId,
+    state.defaultModelId,
+    state.defaultProviderId,
     state.providerBaseURL,
   ]);
 

@@ -6,14 +6,19 @@
  * is editing the design system; `tokens.ts` only adds types on top.
  */
 
-/* ---- surfaces: five-step ladder, each step perceptibly apart ---- */
+/* ---- surfaces: five-step ladder, each step perceptibly apart ----
+ * Dark order (brightest last): base < sidebar < dock < canvas <
+ * composer < elevated. The dock sits one step above the sidebar —
+ * near-black, per user request — below the canvas it frames. The
+ * composer sits just above the canvas (near-flush, defined by its
+ * border) instead of floating as the lightest surface. */
 export const darkSurfaces = {
   base: "#050505",
   sidebar: "#0d0d0d",
   canvas: "#202020",
-  dock: "#272727",
+  dock: "#131313",
   elevated: "#303030",
-  composer: "#383838",
+  composer: "#282828",
   hover: "#3f3f3f",
   active: "#4d4d4d",
 };
@@ -32,8 +37,10 @@ export const lightSurfaces = {
 /* ---- text: exactly three tiers ---- */
 export const darkText = {
   primary: "#ffffff",
-  secondary: "#bcbcbc",
-  muted: "#8f8f8f",
+  // Scheme 2 (user-picked): raise the two lower tiers one step so
+  // secondary/muted copy stays legible on the dark surfaces.
+  secondary: "#d9d9d9",
+  muted: "#ababab",
 };
 
 export const lightText = {
@@ -86,9 +93,9 @@ export const lightStatus = {
 
 /* ---- strokes / shadows ---- */
 export const strokes = {
-  line: "rgb(255 255 255 / 0.07)",
+  line: "rgb(255 255 255 / 0.12)",
   lineLight: "rgb(0 0 0 / 0.08)",
-  lineStrong: "rgb(255 255 255 / 0.14)",
+  lineStrong: "rgb(255 255 255 / 0.22)",
   lineStrongLight: "rgb(0 0 0 / 0.16)",
   innerHighlight: "rgb(255 255 255 / 0.045)",
   innerHighlightLight: "rgb(255 255 255 / 0.9)",
@@ -144,7 +151,7 @@ export const motion = {
 /* ---- control sizes ---- */
 export const size = {
   colHead: "44px",
-  colFoot: "38px",
+  colFoot: "46px",
   sidebarWidth: "260px",
   dockWidth: "380px",
   dockMin: "280px",
@@ -209,7 +216,7 @@ export const focus = {
 export const densities = {
   comfortable: {
     colHead: "44px",
-    colFoot: "38px",
+    colFoot: "46px",
     sidebarItem: "32px",
     composerMin: "72px",
     body: "14px",
@@ -218,7 +225,7 @@ export const densities = {
   },
   compact: {
     colHead: "38px",
-    colFoot: "32px",
+    colFoot: "38px",
     sidebarItem: "28px",
     composerMin: "60px",
     body: "13px",

@@ -734,7 +734,23 @@ P1-1 审批策略、P1-3 批注回注、P1-7 全文搜索、P2 打包等）。
   对话间距优化（用户截图反馈正文—活动汇总—正文空带过大）：活动行
   （ActivityGroup/LiveActivity）负外边距 -my-1.5 抵消统一 12px
   transcript 间距的一半，MessageActions 行 -mb-2 收掉静默动作行
-  的死空间，用户轮次边界呼吸感不变。图片附件链路打通（方案 A 对齐
+  的死空间，用户轮次边界呼吸感不变。顶栏工作区名去重（截图
+  「workspace workspace」）：会话无项目名时主标题直接用目录名，
+  目录名与项目名相同（大小写不敏感）时不再渲染第二段灰字，
+  不同时以「·」分隔显示在主名之后。欢迎页标题轮换：8 句文案池
+  按 localStorage 计数每次出现递增取下一句（首启随机起点），
+  避免每次启动都是同一句。模型设置页按 DSH 式样重排（用户截图
+  反馈服务商卡片截断、chips 散乱）：三列卡片+chips+独立连接组
+  合并为单组「模型」手风琴列表——每行一个服务商（全名、状态点+
+  已配置/未配置、模型数、自定义徽标、展开箭头），展开当前行
+  直接看到该商全部模型单选行列表（选中勾点、倍率 hint、自定义
+  可删、限高滚动）与连接配置面板、底部应用配置栏；与通用/审批
+  等页的分组标题+行式语言一致。仅版式与展开交互，draft 状态与
+  应用逻辑不变。右栏底色改为深黑（用户预览三档后选定 #131313）：
+  darkSurfaces.dock #272727→#131313，介于 sidebar #0d0d0d 与 canvas
+  #202020 之间（色阶测试顺序同步改为 sidebar<dock<canvas<elevated<
+  composer，相邻步差仍 ≥6），Electron 标题栏 overlay 深色 dock
+  色同步改 #131313；浅色不变，卡片 elevated 层级保留。图片附件链路打通（方案 A 对齐
   DSH）：根因是桌面端从不发送图片内容块、只在文本里拼本地路径，
   模型看不到图就对着路径猜（dir/type jpg、计划 OCR 后收尾，
   turn/end=completed 并非被打断）。现桌面端图片走 attachments
@@ -747,6 +763,225 @@ P1-1 审批策略、P1-3 批注回注、P1-7 全文搜索、P2 打包等）。
   占位（WorkBuddy adapter 此前根本不转图片块，一并补齐）；
   入口层 Composer/Welcome 对已知纯文本模型拦截图片并提示
   「当前模型不支持图片，请切换支持图片的模型」。新增占位转换单测。
+  内置浏览器（学 OpenCode）：Electron WebContentsView 嵌入右栏
+  「浏览器」页（侧栏入口+页签），工具栏含后退/前进/刷新/地址栏/
+  截图保存/系统浏览器打开，视口边界由渲染层 ResizeObserver+
+  轮询同步、卸载隐藏，页面 webContents 不挂 preload 桥；
+  模型侧新增 browser_navigate/snapshot/eval/screenshot/history
+  工具组，经 LiveSession 的 witness/browser/control 请求通道
+  （30s 超时、取消即拒）转发到主进程视图执行，快照返回正文+可交互
+  元素清单、截图落盘 userData/workspace/screenshots 并回路径，
+  工具调用自动打开浏览器面板。仅桌面端会话挂载（无桥时工具组
+  不注册）。浏览器布局修复与工具栏改版（用户截图：视图压住
+  工具栏、页面右侧截断）：根因是 browser:set-bounds 在渲染层用
+  ipcRenderer.send、主进程却注册了 ipcMain.handle，边界更新从未
+  生效，视图一直停在创建时的默认矩形——改主进程为 ipcMain.on
+  监听；工具栏按 Chrome 式样重做：圆形后退/前进/刷新按钮、
+  药丸地址栏（锁图标内置、加载转圈）、截图/外开圆形按钮，
+  去掉挤占空间的「加载中/已加载」状态文字。快照无限挂起修复
+  （实测：模型连续 3 次 browser_snapshot 各等满 30s 超时，看似
+  无故中断）：新建 WebContentsView 从未完成加载时
+  executeJavaScript 永不 resolve（最小 Electron 探针在
+  hidden/shown/view-hidden 三态均超时、显式 loadURL 后秒回）；
+  execInPage 先显式完成一次加载（about:blank 兜底）并等在途
+  加载结束，再以 10s Race 限时执行，仍在加载则快速报错让
+  模型转导航，不再 30s 空等重试。Computer Use（桌面端专属工具，
+  Windows）：computer_screenshot/click/move/type/key/hotkey/scroll/
+  wait 八件套，Python(ctypes+Pillow)Helper 落盘
+  .harness/computer-actions.py 执行——PowerShell 路线实测被
+  Defender AMSI 以 ScriptContainedMaliciousContent 拦截
+  （含 CopyFromScreen 的最小脚本也拦），故弃 PS 走 Python；
+  截图 JPEG 存 .harness/screenshots 并以图片块回传模型
+  （ToolResult.images → item/toolResult.images 持久化 →
+  deriveMessages 内容块 → 三家适配器转 image_url/占位），
+  点击坐标按截图尺寸映射回屏幕像素（2.00x 实测）；动作类
+  工具在非完全访问模式走既有审批、只读模式直接拒绝；
+  CLI 工具集默认不注册（LiveSession 显式开启）。全量测试：
+  服务端 483 全过、桌面端 verify 57 全过，真实截图与鼠标
+  移动已在本机实测（2560x1600 屏幕，1280x800 JPEG）。回复 Markdown 容错增强
+  （用户截图反馈 `**`/`###` 等标记原样露出）：行内解析改扫描式——
+  未闭合的边界 `**` 把剩余块作粗体渲染（流式未到达闭合符与模型
+  忘关粗体两种情形都不露星号）、粗体可跨单换行、空 `****` 直接
+  吞掉、词中间的 `**` 保持字面；新增 *斜体*/~~删除线~~ 渲染；
+  标题接受 `###标题` 无空格写法；模型省略分隔行的表格（表头+
+  ≥2 行或管道起头行）也识为表格，单行带 | 的散文不误判；有序
+  列表改为真实 <ol>（此前恒为圆点）。新增 7 条 markdown 单测。
+  思考过程收不起来修复：ReasoningBlock 的 showBody=open||streaming
+  使流式期间点击标题只翻箭头、正文不收；改为三态 override
+  （null 自动预览 / true 展开全文 / false 收起，用户点击优先），
+  aria-expanded 与箭头随 effectiveOpen 同步。运行中转圈指示：
+  工具行运行态换 LoaderCircle 旋转图标并实时显示已运行秒数
+  （按 node.at 每秒 tick）；思考块流式时标题右侧旋转图标；
+  执行汇总行（ActivityGroup）有运行中工具时图标换旋转；
+  底部 LiveActivity 执行分支同样旋转并显示本工具已运行
+  时间、思考分支显示本轮已思考时间。防卡：useAutoScroll
+  改为 rAF 合并滚动赋值（一帧内多个流式 delta 只在帧末
+  读一次 scrollHeight 写一次 scrollTop），避免逐 token
+  强制布局重算导致长思考/长执行输出卡顿。左下角用户信息行
+  增高：列脚高度 token 38px→46px（compact 32→38，含
+  token 单测断言与 tokens.css 再生），头像 24→32px、行
+  内边距与用户名号同步放大。内置浏览器盖住设置弹窗修复：
+  WebContentsView 原生层级高于一切 DOM，设置/命令面板打开
+  时经 App→WorkPanel→BrowserPanel 的 covered 状态把视图
+  visible 置 false（bounds 保留、关弹窗即恢复，250ms 轮询
+  与 RO 同样遵循该状态并立即推送），主进程 applyBrowserBounds
+  原生支持该 visible 标志无需改动。思考过程图标由脑形换为
+  线条灯泡（Lightbulb，同尺寸同描边），避免脑形图标的生硬
+  感；流式旋转指示不变。主界面改版本 A（静默编辑）：连续工具+
+  思考步骤合并为活动卡片（≥2 步成卡，头部显示步数/失败数/
+  思考次数/总耗时，运行中自动展开、结束自动收起、点击可强制
+  开合），卡内思考行收成单行摘录+时长（展开看全文）；工具行
+  状态改图标（✓/✕/转圈）+耗时，浏览器与电脑工具补齐友好动词
+  与图标（打开网页/页面快照/屏幕截图等）。会话菜单照 DSH
+  补齐：置顶/取消置顶、行内重命名（Ctrl+Alt+G）、标为未读/
+  已读（Ctrl+Shift+U，未读标题加粗+圆点，打开自动清除）、
+  分叉会话（Ctrl+Alt+F，服务端复制事件日志生成独立新会话并
+  自动切换）、复制 Session ID、在应用中打开子菜单（当前窗口
+  打开/在文件管理器中定位会话日志，需桥接 app:reveal）、
+  归档会话（Ctrl+Shift+A）；快捷键经既有 useShortcuts 作用于
+  当前会话。服务端新增 witness/sessions/rename 与 /fork
+  RPC， 会话摘要标题扫描改「最后一个 thread/title 为准」，
+  session/list 补 file 路径。桌面 58 测试、服务端 e2e 9
+  测试全过（含 rename+fork 新用例）、check:ui 0。活动卡片随即
+  按用户反馈改回图1式无边框汇总行（图标+「读取 1 个技能，
+  思考 2 次…」分类计数+失败标记，运行中自动展开、结束自动
+  收回一行；卡内明细行不变）。字体组合经预览对比由用户定版
+  为组合一（图2字体+图1排版）：保持现有 token 体系（正文
+  section 16px、meta 12.5px），不换 MiniMax 字体。提示词模式
+  （极简/专家，区别仅提示词）：服务端 prompt.ts 新增
+  EXPERT_SECTION（判断原则/任务方法论/工具与上下文/输出规范，
+  order 350 仅专家渲染，极简字节不变），loop opts.expert 透传，
+  LiveSession.expertMode 由 applyModelSelection 的 mode 字段应用
+  （session/new 与 session/prompt 两处），桌面 modeId 偏好 +
+  ui/set_mode + 输入框/欢迎页 ModeMenuButton（极简/专家），每轮
+  prompt 显式带 mode（minimal 也发送，避免切回极简不生效）；
+  e2e 从 mock LLM 实际请求验证系统提示词含/不含专家段。
+  终端横竖两式：TerminalPanel 经 createPortal 在右侧 dock 槽与
+  底部栏槽间切换（会话经 store buffer 重放不断线），面板头
+  PanelBottom/PanelRight 切换按钮（active 态）+底部关闭按钮；
+  底部栏高度可拖拽（140–480，默认 220，双击/Home 复位，持久化），
+  放置偏好持久化；侧栏/命令面板/slash 的打开终端统一走
+  openTerminal/handleOpenPanel 按放置分发。思考转圈不止修复：
+  历史回放时 reasoning 节点此后无结算点、新思考块/工具/正文
+  出现时前块仍 streaming=true（转圈+活动组误展开），reducer
+  新增 settleEndedBlocks 在新思考块/新正文/新用户消息/
+  tool_call_start 时结算先前 reasoning（及 assistant）块，
+  附回归测试。结尾文件卡按参考图升级：按扩展名类型图标、
+  副标题改读文件首行（文本类经 readFile 取第一行，缓存后不再
+  请求）、整卡点击预览、右键菜单（预览/默认程序打开/显示文件
+  位置/复制路径，相对路径按会话 cwd 解析为绝对）。设置全部
+  重写为全屏页面式（SettingsDialog 删除，SettingsPage 取代）：
+  左侧分组导航（偏好/模型/归档）+搜索过滤+计数徽标，内容区
+  分节卡片行（标签+说明+右侧控件）；通用页含提示词模式单选卡
+  与终端位置单选卡（接 App 的 placeTerminal），外观页独立；
+  模型服务保留手风琴全部逻辑（模型单选/自定义清单/连接字段/
+  应用配置），API Key 加显示切换，新增「添加供应商」弹窗
+  （供应商下拉+Key 眼睛切换+可选 Base URL，保存即存密钥并
+  展开该供应商）；新增已归档会话页（打开/取消归档）；快捷键
+  页补齐会话快捷键。对照度方案二落地（用户预览后选定）：
+  暗色次级文字 #bcbcbc→#d9d9d9、弱文字 #8f8f8f→#ababab、
+  描边 7%/14%→12%/22%（仅暗色）；Full Access 与专家按钮去图标、
+  纯白文字+亮描边；侧栏搜索改常驻输入框（原藏在放大镜切换后），
+  并修正文命中被标题过滤吞掉（snippet 参与匹配）。元信息数字
+  统一图2字体（Inter + tabular-nums）：会话行 token 数/运行
+  计时、输入框估算、页脚运行中、统计弹窗值、顶栏 token、
+  设置导航徽标由 JetBrains Mono 改等宽数字；代码/路径/密钥
+  输入仍为等宽字体。输入框视觉微调方案一（对齐规整）：
+  Composer 与 Welcome 两处输入框全部控件统一 30px 高
+  （h-7.5，图标钮 style 30px）、文本区与工具栏同 12px 左
+  内边距、间距统一 6px、底部工具栏内边距 px-3 pb-2.5；
+  页脚左右字号统一 caption、统计图标 12px、间距 mt-2。
+  默认模型（defaultModelId/defaultProviderId 独立偏好）：
+  设置页模型服务顶部显示当前默认，任意模型行可「设为默认」
+  （未配置密钥的供应商会拦截提示），应用配置同步设默认；
+  session/new 优先用默认（跨供应商时不误带当前供应商的
+  Key/BaseURL）；欢迎页的 default 后缀改为跟随真实默认模型。
+  OpenCode 插件（plugins/opencode，桌面源码为正本、llm-harness
+  镜像供 dev 发现）：零依赖 MCP 服务器 opencode-mcp.mjs，
+  工具 opencode_status/opencode_run（后台异步任务、立即返回
+  job id）/opencode_job（轮询结果），二进制解析优先真实
+  opencode.exe（.cmd 桥接），支持 model/agent/dir/files/
+  session/continue/fork/auto。服务端 listMcpServers 新增
+  bundled 来源扫描内置插件清单，MCP 面板「内置插件」行可
+  一键安装到工作区 .harness/mcp.json（下一轮会话生效）。
+  协议+假二进制任务全流程、真实 status 探针（1.19.6）均验证。
+  模型选择器去掉误导性 default 后缀（指默认模型、与推理强度
+  无关，常被误读为推理档位没生效；实测选择/持久化/服务端
+  请求体均正常）。
+  Trae 推理强度不生效修复：Trae 网关只认自有档位名
+  （low→light/high→high/max 尚未发布），此前直发
+  low/max 被静默忽略走默认；现按 DSH WIRE_EFFORT_MAP 映射
+  （low→light、medium→medium、high→high、max→extra_high
+  最强已发布档），附请求体断言测试。前端选择与持久化、
+  DeepSeek 直连请求体（max 正确发出）经实测无恙。
+  语音输入改本地 whisper.cpp（Web Speech API 在 Electron 恒
+  报错 network，electron#46143 维护者确认不可用，OpenCode
+  桌面 PR 与 Zed 均走 whisper.cpp 路线）：录音经
+  getUserMedia→16kHz 单声道 WAV（lib/wav.ts）→主进程
+  whisper-cli 转写（-l zh，180s 超时，临时文件删）；运行时
+  打包脚本下载固定版 whisper-bin-x64 入 build/whisper 并作
+  extraResource（tar 解压，PS7.7 Expand-Archive 不可靠已绕开），
+  模型 ggml-base.bin 在设置→通用→语音输入按需下载（hf-mirror
+  优先、SHA-256 校验、进度事件），路径可自备。实测本机
+  whisper-cli+base 转写 jfk.wav 正确。
+  交付物卡回放修复+图2式打开组：files_created 此前仅每轮
+  实时发射、从不入日志，重进会话即丢卡；服务端 replayHistory
+  现从 write_file（结果文本解析相对路径）与 computer_screenshot
+  （保存路径）工具结果重建并发出，e2e 覆盖「写文件→重进仍在」；
+  卡片右侧改图2式分裂按钮（默认程序打开+下拉菜单：预览/默认
+  程序/显示位置/复制路径），空白路径过滤防空框。
+  顶栏三列光学对齐：侧栏标题由 meta 12.5px 改为与中间标题
+  相同的 body 14px 并双边 leading-none（几何中心一致、字形
+  光学中心随字号漂移的现象消除；开发预览深色截图复测三列
+  中心均为 22px）。
+  右栏对齐左栏规格：DockHead 高 28→32px（与侧栏行高一致），
+  MCP/插件面板行标题 16px→body 14px、计数徽标改 caption，
+  MCP 服务器行加 sidebar-item-height 最小高与 py-1.5。
+  左上角标签条浮动框去掉：TabStrip iconOnly 的边框+底色容器
+  贴窗口上沿显裁切残影，改为透明直排（选中态仍靠按钮底纹）。
+  顶栏右侧组改靠左对齐：用量环/面板开关/CtrlK 不再 ml-auto
+  浮在右侧，紧跟模型组从标题左侧排成一条；dock 标签条左
+  内边距与面板内容对齐（10px）。插件页开关：每行银白 switch 可随时启用/停用，状态落盘
+  ~/.witness/plugins-state.json（witness/plugins/set-enabled
+  RPC）并本地镜像即时过滤；停用后其 provider 模型从选择器/
+  设置消失、bundled MCP 不再列出，插件行保留可再启用，头部
+  显示已启用计数。服务端 extensions/opencode/e2e 与桌面
+  verify 全过（e2e 系统提示词捕获改为分阶段断言去竞态）。
+  模型选择器双勾修复：同 id 模型存在于多家供应商目录时选中
+  标记按供应商+模型双比对（此前只比 id，Trae/WorkBuddy 两行
+  同勾），选择回调带上供应商并在三处入口同步切换（插件带其
+  声明端点）。
+  删除输入框「发送 · Shift 换行」提示
+  （Composer 与 Welcome 两处）；新增语音输入：Mic 按钮
+  （录音中红色呼吸脉冲）走 Web Speech API（zh-CN，连续模式、
+  interim 实时上屏、锚定开始前已输入文本），错误按类型给
+  可读提示（权限/无麦克风/网络）；提交时自动停录。模型服务
+  两处修正：供应商手风琴默认不展开任何一行（此前默认展开当前
+  供应商，Trae 每次打开都展开）；模型区底色去浅灰——供应商
+  卡透明、模型井与连接面板改 base 近黑、选中行不再铺浅灰底
+  （靠单选圆点与文字粗细区分）。设置首次打开卡顿修复：主界面
+  在设置打开时改为保持挂载仅 display:none（此前整树卸载/重建，
+  对话 DOM、xterm、BrowserPanel 全拆装），设置页懒加载块在启动
+  1.5s 后空闲预热；复测仍有首次卡顿，改为静态导入（设置页
+  不再单独成块）+ 首次打开后保持挂载隐藏，草稿在每次 open
+  时同步，彻底去掉首次点击的加载/解析成本。输入框底色改近画布色：暗色
+  composer #383838→#282828（图2 式近同色、靠边框区分），梯度
+  阶梯改为 canvas<composer<elevated 并同步 token 测试。服务端全量 485、
+  桌面 verify 58 全过。实测复盘修复（用户截图：顶部选 DeepSeek 却仍走 Trae
+  网关、browser_navigate 后 2001 Messages 字段报错）：①服务商
+  切回内置时端点未重置——插件 apply 保留 cfg.provider 导致
+  「同服务商」分支只换 model，现以 endpointCustom 标记强制
+  switchProvider 全量重置预设端点/密钥；②Trae/WorkBuddy 的
+  多轮线缆改白名单重建：内部扁平 tool_calls 转 function_call/
+  function 嵌套、剥除 reasoning_content（DeepSeek 专属回传字段，
+  网关 proto 不认）、tool 消息带 tool_call_id。Trae 侧另查明
+  DSH 登录文件 credentials[0] 已过期（11-04）致目录发现失败回退
+  到不存在的清单模型名（4001）：凭据改为按到期时间优选并支持
+  ExchangeToken 续期写回，discover 过滤不可调行且多模态读
+  display_config.multimodal，SSE 改为事件感知解析
+  （output/error/done/token_usage，流开始前出错回退下一
+  function）。实测（构建后适配器直连真实网关）：WorkBuddy
+  mimo-v2.6-pro 与 Trae glm-5.2（含工具结果多轮）均返回正常。
 
 - **交付物页 + 文件预览（学 Bunny 右栏）**：新增「交付物」页签列本会话工作区变更文件
   （即产出物），点击在「预览」页打开：Markdown 渲染且可编辑保存回工作区（confined

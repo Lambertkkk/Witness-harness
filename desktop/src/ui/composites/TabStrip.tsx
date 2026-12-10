@@ -55,8 +55,8 @@ export function TabStrip<T extends string>({
       aria-label={ariaLabel}
       className={cn(
         "flex max-w-full items-center gap-0.5 overflow-x-auto",
-        iconOnly &&
-          "rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)] p-0.5",
+        // No bordered pill container: in the dock head it read as a
+        // floating box hugging the window's top edge.
         className,
       )}
     >

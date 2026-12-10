@@ -93,6 +93,42 @@ export const DropdownMenuLabel = React.forwardRef<
 ));
 DropdownMenuLabel.displayName = "DropdownMenuLabel";
 
+export const DropdownMenuSubTrigger = React.forwardRef<
+  React.ElementRef<typeof DropdownPrimitive.SubTrigger>,
+  React.ComponentPropsWithoutRef<typeof DropdownPrimitive.SubTrigger> & {
+    inset?: boolean;
+  }
+>(({ className, inset, children, ...props }, ref) => (
+  <DropdownPrimitive.SubTrigger
+    ref={ref}
+    className={cn(
+      "flex cursor-default select-none items-center gap-2 rounded-[var(--radius-chip)] px-2 py-1.5 text-[length:var(--font-size-meta)] outline-none data-[highlighted]:bg-[var(--color-hover)] data-[state=open]:bg-[var(--color-hover)]",
+      inset && "pl-8",
+      className,
+    )}
+    {...props}
+  >
+    {children}
+    <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden className="ml-auto">
+      <path d="M4.5 2.5 8 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  </DropdownPrimitive.SubTrigger>
+));
+DropdownMenuSubTrigger.displayName = "DropdownMenuSubTrigger";
+
+export const DropdownMenuSubContent = React.forwardRef<
+  React.ElementRef<typeof DropdownPrimitive.SubContent>,
+  React.ComponentPropsWithoutRef<typeof DropdownPrimitive.SubContent>
+>(({ className, sideOffset = 2, ...props }, ref) => (
+  <DropdownPrimitive.SubContent
+    ref={ref}
+    sideOffset={sideOffset}
+    className={cn(panelClass, "min-w-[var(--popover-min)]", className)}
+    {...props}
+  />
+));
+DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
+
 export const DropdownMenuSeparator = React.forwardRef<
   React.ElementRef<typeof DropdownPrimitive.Separator>,
   React.ComponentPropsWithoutRef<typeof DropdownPrimitive.Separator>

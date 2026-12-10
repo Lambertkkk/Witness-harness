@@ -27,6 +27,12 @@ extraResources:
     to: server
     filter:
       - "**/*"
+  # whisper.cpp runtime for local voice dictation (staged by
+  # scripts/stage-server.mjs; model downloads on first use).
+  - from: build/whisper
+    to: whisper
+    filter:
+      - "**/*"
 
 win:
   target:

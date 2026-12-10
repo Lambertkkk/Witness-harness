@@ -1,6 +1,7 @@
 import {
   Eye,
   FileDiff,
+  Globe,
   Folder,
   LayoutGrid,
   ListTodo,
@@ -16,6 +17,8 @@ import { cn } from "../../lib/cn";
 import { IS_ELECTRON } from "../../lib/electron";
 import { ColumnBody, ColumnHead } from "../layout/Column";
 import { TabStrip } from "../../ui/composites/TabStrip";
+import { BrowserPanel } from "./BrowserPanel";
+// TerminalPanel is portaled in by the shell (dock slot or bottom bar).
 import { ChangesPanel } from "./ChangesPanel";
 import { FilesPanel } from "./FilesPanel";
 import { DeliverablesPanel } from "./DeliverablesPanel";
@@ -24,13 +27,13 @@ import { OverviewPanel } from "./OverviewPanel";
 import { PluginsPanel } from "./PluginsPanel";
 import { PreviewPanel } from "./PreviewPanel";
 import { ProgressPanel } from "./ProgressPanel";
-import { TerminalPanel } from "./TerminalPanel";
 
 export type PanelId =
   | "overview"
   | "changes"
   | "files"
   | "terminal"
+  | "browser"
   | "deliverables"
   | "preview"
   | "progress"
@@ -42,6 +45,7 @@ const TABS: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
   { id: "changes", label: "变更", icon: FileDiff },
   { id: "files", label: "文件", icon: Folder },
   { id: "terminal", label: "终端", icon: Terminal },
+  { id: "browser", label: "浏览器", icon: Globe },
   { id: "deliverables", label: "交付物", icon: PackageOpen },
   { id: "preview", label: "预览", icon: Eye },
   { id: "progress", label: "进度", icon: ListTodo },
@@ -54,12 +58,21 @@ export function WorkPanel({
   onChange,
   previewPath: controlledPath,
   onPreviewPathChange,
+  overlayOpen = false,
+  terminalSlotRef,
 }: {
   active: PanelId;
   onChange: (id: PanelId) => void;
   /** Controlled preview file (lifted so conversation cards can open it). */
   previewPath?: string | null;
   onPreviewPathChange?: (path: string | null) => void;
+  /** A modal overlay (settings/palette) is open: the native browser
+   *  view must hide itself so it doesn't paint over the overlay. */
+  overlayOpen?: boolean;
+  /** Host element for the terminal panel when it lives in the dock;
+   *  the shell portals TerminalPanel here (or into the bottom bar)
+   *  so switching placement never unmounts the terminal session. */
+  terminalSlotRef?: (el: HTMLDivElement | null) => void;
 }) {
   const { state } = useHarness();
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
@@ -98,7 +111,7 @@ export function WorkPanel({
           it the icon rail slides underneath the caption buttons and the
           last tabs are visually truncated. The rail is 28px tabs, so at
           the 440px default dock width all nine still fit before it. */}
-      <ColumnHead className={cn("drag px-1.5", IS_ELECTRON && "pr-36")}>
+      <ColumnHead className={cn("drag px-2.5", IS_ELECTRON && "pr-36")}>
         <TabStrip
           tabs={tabs}
           value={active}
@@ -119,7 +132,10 @@ export function WorkPanel({
         )}
         {active === "changes" && <ChangesPanel />}
         {active === "files" && <FilesPanel onLeafClick={openPreview} />}
-        {active === "terminal" && <TerminalPanel />}
+        {active === "terminal" && (
+          <div ref={terminalSlotRef} className="h-full w-full" />
+        )}
+        {active === "browser" && <BrowserPanel covered={overlayOpen} />}
         {active === "deliverables" && (
           <DeliverablesPanel
             onOpenPreview={openPreview}

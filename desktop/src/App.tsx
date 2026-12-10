@@ -1,13 +1,16 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { HarnessProvider, useHarness } from "./state/store";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { Sidebar } from "./components/sidebar/Sidebar";
+import { RENAME_SESSION_EVENT } from "./components/sidebar/SessionRow";
 import { TopBar } from "./components/topbar/TopBar";
 import { Conversation } from "./components/conversation/Conversation";
 import { Composer } from "./components/composer/Composer";
 import { WorkPanel, type PanelId } from "./components/workpanel/WorkPanel";
+import { TerminalPanel, type TerminalPlacement } from "./components/workpanel/TerminalPanel";
 import { Column, ColumnBody, Gutter } from "./components/layout/Column";
 import { Toaster } from "sonner";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
@@ -17,15 +20,14 @@ import { OPEN_SETTINGS_EVENT } from "./lib/modelConfig";
 import { OPEN_PREVIEW_EVENT } from "./lib/previewBridge";
 import { LogoOptions } from "./components/LogoOptions";
 
-/** Dev baseline + settings load on demand, keeping them out of the main chunk. */
+/** Dev baseline loads on demand, keeping it out of the main chunk.
+ *  SettingsPage is imported statically: lazy-loading it made the
+ *  FIRST open pay chunk fetch+parse (visible hitch) — it's small and
+ *  now stays mounted after first open besides. */
 const UiGallery = lazy(() =>
   import("./ui/gallery/UiGallery").then((m) => ({ default: m.UiGallery })),
 );
-const SettingsDialog = lazy(() =>
-  import("./components/settings/SettingsDialog").then((m) => ({
-    default: m.SettingsDialog,
-  })),
-);
+import { SettingsPage } from "./components/settings/SettingsPage";
 import "./styles/globals.css";
 
 /**
@@ -99,6 +101,76 @@ function Shell() {
       localStorage.setItem("witness:dock-width:v2", String(dockWidth));
     } catch {}
   }, [dockWidth]);
+  // Terminal placement: right dock (vertical, default) or bottom bar
+  // (horizontal). Persisted; the panel itself is portaled between the
+  // two slots so its PTY sessions survive the switch.
+  const [terminalPlacement, setTerminalPlacement] = useState<TerminalPlacement>(() => {
+    try {
+      return localStorage.getItem("witness:terminal-placement") === "bottom"
+        ? "bottom"
+        : "dock";
+    } catch {
+      return "dock";
+    }
+  });
+  const [bottomTerminalOpen, setBottomTerminalOpen] = useState(false);
+  const [bottomTerminalHeight, setBottomTerminalHeight] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("witness:terminal-height"));
+      return v >= 140 && v <= 480 ? v : 220;
+    } catch {
+      return 220;
+    }
+  });
+  const [dockTerminalSlot, setDockTerminalSlot] = useState<HTMLDivElement | null>(null);
+  const [bottomTerminalSlot, setBottomTerminalSlot] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem("witness:terminal-placement", terminalPlacement);
+      localStorage.setItem("witness:terminal-height", String(bottomTerminalHeight));
+    } catch {}
+  }, [terminalPlacement, bottomTerminalHeight]);
+
+  // Settings page mounts on first open, then stays mounted (hidden)
+  // like the main shell: remounting it on every open re-paid the
+  // mount cost each time.
+  const [settingsEverOpened, setSettingsEverOpened] = useState(false);
+  useEffect(() => {
+    if (settingsOpen) setSettingsEverOpened(true);
+  }, [settingsOpen]);
+
+  const placeTerminal = (where: TerminalPlacement) => {
+    setTerminalPlacement(where);
+    if (where === "bottom") {
+      setBottomTerminalOpen(true);
+      if (panel === "terminal") setPanel("overview");
+    } else {
+      setBottomTerminalOpen(false);
+      setPanel("terminal");
+      setDockOpen(true);
+    }
+  };
+  const openTerminal = () => {
+    if (terminalPlacement === "bottom") setBottomTerminalOpen(true);
+    else {
+      setPanel("terminal");
+      setDockOpen(true);
+    }
+  };
+  const handleOpenPanel = (id: PanelId) => {
+    if (id === "terminal") openTerminal();
+    else {
+      setPanel(id);
+      setDockOpen(true);
+    }
+  };
+  const handlePanelChange = (id: PanelId) => {
+    if (id === "terminal" && terminalPlacement === "bottom") {
+      setBottomTerminalOpen(true);
+      return;
+    }
+    setPanel(id);
+  };
   // The right dock is on-demand (like MiniMax/Codex): the conversation
   // owns the full canvas width until the user opens Changes/Files/
   // Terminal/Preview. A permanently docked 400px column crushes the
@@ -143,6 +215,15 @@ function Shell() {
     window.addEventListener(OPEN_PREVIEW_EVENT, open);
     return () => window.removeEventListener(OPEN_PREVIEW_EVENT, open);
   }, []);
+
+  // Model browser control opens the dock on the browser panel.
+  const seenBrowserSeq = useRef(state.browserOpenSeq);
+  useEffect(() => {
+    if (state.browserOpenSeq === seenBrowserSeq.current) return;
+    seenBrowserSeq.current = state.browserOpenSeq;
+    setPanel("browser");
+    setDockOpen(true);
+  }, [state.browserOpenSeq]);
 
   // Surface transport-level problems as toasts instead of silent state changes.
   const lastError = useRef<string | null>(null);
@@ -194,10 +275,19 @@ function Shell() {
         id: "open-terminal",
         label: "打开终端",
         group: "面板",
-        run: () => {
-          setPanel("terminal");
-          setDockOpen(true);
-        },
+        run: () => openTerminal(),
+      },
+      {
+        id: "terminal-to-bottom",
+        label: "终端：移到底部面板",
+        group: "面板",
+        run: () => placeTerminal("bottom"),
+      },
+      {
+        id: "terminal-to-dock",
+        label: "终端：移到右侧面板",
+        group: "面板",
+        run: () => placeTerminal("dock"),
       },
       {
         id: "toggle-dock",
@@ -253,6 +343,66 @@ function Shell() {
           mod: true,
           handler: () => setSettingsOpen(true),
         },
+        // Session operations on the ACTIVE session (same set as the
+        // sidebar row menu, DSH-style keys). Rename asks the mounted
+        // row to open its inline editor.
+        {
+          key: "g",
+          mod: true,
+          alt: true,
+          handler: () => {
+            if (state.activeId) {
+              window.dispatchEvent(
+                new CustomEvent(RENAME_SESSION_EVENT, { detail: state.activeId }),
+              );
+            }
+          },
+        },
+        {
+          key: "u",
+          mod: true,
+          shift: true,
+          handler: () => {
+            const id = state.activeId;
+            if (!id) return;
+            dispatch({
+              type: "ui/unread_session",
+              sessionId: id,
+              unread: !state.sessions[id]?.unread,
+            });
+          },
+        },
+        {
+          key: "f",
+          mod: true,
+          alt: true,
+          handler: () => {
+            const id = state.activeId;
+            if (!id) return;
+            void adapter.forkSession?.(id).then((newId) => {
+              if (!newId) {
+                toast.error("分叉失败");
+                return;
+              }
+              toast.success("已分叉为新会话");
+              dispatch({ type: "ui/select_session", sessionId: newId });
+              dispatch({ type: "ui/clear_nodes" });
+              adapter.resumeSession?.(newId);
+            });
+          },
+        },
+        {
+          key: "a",
+          mod: true,
+          shift: true,
+          handler: () => {
+            const id = state.activeId;
+            if (!id) return;
+            const next = !state.sessions[id]?.archived;
+            dispatch({ type: "ui/archive_session", sessionId: id, archived: next });
+            adapter.archiveSession?.(id, next);
+          },
+        },
         // Esc anywhere dismisses the palette first, then closes overlays.
         {
           key: "Escape",
@@ -263,7 +413,8 @@ function Shell() {
           },
         },
       ],
-      [paletteOpen, settingsOpen, dispatch],
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [paletteOpen, settingsOpen, dispatch, state.activeId, state.sessions, adapter],
     ),
   );
 
@@ -272,6 +423,27 @@ function Shell() {
     // Each column owns its surface; heads/feet align across all three so the
     // horizontal dividers read as continuous grid lines.
     <div className="flex h-full flex-col overflow-hidden bg-[var(--color-base)] text-[var(--color-primary)]">
+      {settingsEverOpened && (
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            !settingsOpen && "hidden",
+          )}
+        >
+          <SettingsPage
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            terminalPlacement={terminalPlacement}
+            onTerminalPlacementChange={placeTerminal}
+          />
+        </div>
+      )}
+      {/* Main shell stays MOUNTED (display:none) while settings are open:
+          unmounting it tore down the conversation DOM, xterm instances
+          and the browser panel, which made the first open (and the
+          return) hitch. Hidden panels report zero-size rects, which
+          the terminal fit guard and browser bounds already handle. */}
+      <div className={cn("flex min-h-0 flex-1 flex-col", settingsOpen && "hidden")}>
       <div className="flex min-h-0 flex-1 items-stretch">
         {!collapsed && (
           <>
@@ -280,11 +452,14 @@ function Shell() {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onNewSession={newSession}
                 onOpenPalette={() => setPaletteOpen(true)}
-                onOpenPanel={(id) => {
-                  setPanel(id);
-                  setDockOpen(true);
-                }}
-                activePanel={dockOpen ? panel : undefined}
+                onOpenPanel={handleOpenPanel}
+                activePanel={
+                  terminalPlacement === "bottom" && bottomTerminalOpen
+                    ? "terminal"
+                    : dockOpen
+                      ? panel
+                      : undefined
+                }
               />
             </Column>
             <Gutter
@@ -340,14 +515,64 @@ function Shell() {
                 docked one only appears once a conversation has started. */}
             {state.nodes.length > 0 && (
               <Composer
-                onOpenPanel={(id) => {
-                  setPanel(id);
-                  setDockOpen(true);
-                }}
+                onOpenPanel={handleOpenPanel}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
             )}
           </ColumnBody>
+
+          {/* Bottom terminal bar (horizontal placement): height is
+              user-draggable via the top handle, persisted. */}
+          {terminalPlacement === "bottom" && bottomTerminalOpen && (
+            <div
+              className="flex shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-dock)]"
+              style={{ height: bottomTerminalHeight }}
+            >
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="调整底部终端高度"
+                tabIndex={0}
+                title="拖拽调整高度，双击复位"
+                className="h-1.5 w-full shrink-0 cursor-row-resize transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-line-strong)] focus-visible:bg-[var(--color-line-strong)] focus:outline-none"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  const startY = e.clientY;
+                  const startH = bottomTerminalHeight;
+                  const move = (ev: PointerEvent) => {
+                    setBottomTerminalHeight(
+                      Math.min(480, Math.max(140, startH + (startY - ev.clientY))),
+                    );
+                  };
+                  const up = () => {
+                    window.removeEventListener("pointermove", move);
+                    window.removeEventListener("pointerup", up);
+                  };
+                  window.addEventListener("pointermove", move);
+                  window.addEventListener("pointerup", up);
+                }}
+                onDoubleClick={() => setBottomTerminalHeight(220)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setBottomTerminalHeight((h) => Math.min(480, h + 8));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setBottomTerminalHeight((h) => Math.max(140, h - 8));
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setBottomTerminalHeight(220);
+                  }
+                }}
+              />
+              <div
+                ref={(el) => {
+                  setBottomTerminalSlot(el);
+                }}
+                className="min-h-0 flex-1"
+              />
+            </div>
+          )}
         </Column>
 
         {/* The dock is a work surface, not a fixture: it stays closed on
@@ -364,23 +589,50 @@ function Shell() {
             <Column surface="dock" width={`${dockWidth}px`}>
               <WorkPanel
                 active={panel}
-                onChange={setPanel}
+                onChange={handlePanelChange}
                 previewPath={previewPath}
                 onPreviewPathChange={setPreviewPath}
+                overlayOpen={settingsOpen || paletteOpen}
+                terminalSlotRef={(el) => {
+                  setDockTerminalSlot(el);
+                }}
               />
             </Column>
           </>
         )}
       </div>
 
+      {/* Terminal lives in exactly one slot at a time (dock or bottom
+          bar); portaling between them keeps the panel mounted across
+          placement switches. */}
+      {(() => {
+        const slot =
+          terminalPlacement === "bottom"
+            ? bottomTerminalOpen
+              ? bottomTerminalSlot
+              : null
+            : dockOpen && panel === "terminal"
+              ? dockTerminalSlot
+              : null;
+        if (!slot) return null;
+        return createPortal(
+          <TerminalPanel
+            placement={terminalPlacement}
+            onPlacementChange={placeTerminal}
+            onCloseBottom={
+              terminalPlacement === "bottom" ? () => setBottomTerminalOpen(false) : undefined
+            }
+          />,
+          slot,
+        );
+      })()}
+
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         actions={actions}
       />
-      <Suspense fallback={null}>
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-      </Suspense>
+      </div>
 
       <Toaster
         theme={state.theme}

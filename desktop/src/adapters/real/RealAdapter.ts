@@ -428,6 +428,9 @@ export class RealAdapter implements HarnessAdapter {
       ...(prefs.providerId ? { provider: prefs.providerId } : {}),
       ...(prefs.permissionId ? { permission: prefs.permissionId } : {}),
       ...(prefs.reasoningId ? { reasoningEffort: prefs.reasoningId } : {}),
+      // Always send the mode explicitly: omitting it would leave a
+      // previously-selected expert session stuck in expert.
+      mode: prefs.modeId ?? "minimal",
       ...(prefs.apiKey ? { apiKey: prefs.apiKey } : {}),
       ...(prefs.baseURL ? { baseURL: prefs.baseURL } : {}),
     });
@@ -530,6 +533,57 @@ export class RealAdapter implements HarnessAdapter {
     void this.request("witness/sessions/archive", { sessionId, archived });
   }
 
+  renameSession(sessionId: string, title: string): void {
+    void this.request("witness/sessions/rename", { sessionId, title });
+  }
+
+  async forkSession(sessionId: string): Promise<string | null> {
+    const m = await this.request("witness/sessions/fork", { sessionId });
+    const result = m.result as { ok?: unknown; sessionId?: unknown; title?: unknown } | undefined;
+    if (result?.ok !== true || typeof result.sessionId !== "string" || !result.sessionId) {
+      return null;
+    }
+    // Pull the fork (and any title changes) into the sidebar list.
+    await this.emitListedSessions();
+    return result.sessionId;
+  }
+
+  /** Re-emit session_created for every listed session (post-fork refresh). */
+  async emitListedSessions(): Promise<void> {
+    const emit = this.emit;
+    if (!emit) return;
+    const listed = await this.request("session/list", {}, 8000);
+    const listedSessions = (
+      listed.result as { sessions?: unknown[] } | undefined
+    )?.sessions;
+    if (!Array.isArray(listedSessions)) return;
+    for (const raw of listedSessions) {
+      const s = raw as Record<string, unknown>;
+      const id = String(s.id ?? s.sessionId ?? "");
+      if (!id) continue;
+      const updated =
+        typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) : NaN;
+      const cwd = String(s.cwd ?? "");
+      emit({
+        type: "session_created",
+        sessionId: id,
+        title:
+          String(s.title || s.firstPrompt || "未命名会话").trim().slice(0, 60) ||
+          "未命名会话",
+        project: basename(cwd) || "workspace",
+        cwd,
+        model: String(s.model ?? "unknown"),
+        archived: s.archived === true,
+        tokensIn: typeof s.tokensIn === "number" ? s.tokensIn : undefined,
+        tokensOut: typeof s.tokensOut === "number" ? s.tokensOut : undefined,
+        tokensCached:
+          typeof s.tokensCached === "number" ? s.tokensCached : undefined,
+        file: typeof s.file === "string" && s.file ? s.file : undefined,
+        at: Number.isFinite(updated) ? updated : Date.now(),
+      });
+    }
+  }
+
   async listPlugins(): Promise<PluginSummary[]> {
     if (!window.witness) return [];
     const m = await this.request("witness/plugins/list", {});
@@ -595,9 +649,16 @@ export class RealAdapter implements HarnessAdapter {
                 ? ("bundled" as const)
                 : ("workspace" as const),
           ...(provider ? { provider } : {}),
+          enabled: o.enabled !== false,
         },
       ];
     });
+  }
+
+  async setPluginEnabled(name: string, enabled: boolean): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/plugins/set-enabled", { name, enabled });
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
   }
 
   async listMcpServers(probe: boolean, onlyName?: string): Promise<McpListResult> {
@@ -696,18 +757,32 @@ export class RealAdapter implements HarnessAdapter {
     });
   }
 
-  /** Start a fresh session (optionally in another workspace directory). */
+  /** Start a fresh session (optionally in another workspace directory).
+   *  New sessions open on the DEFAULT model when one is set; the
+   *  composer selection (sel.modelId) is only the fallback. */
   newSession(cwd?: string): void {
     const sel = readStoredSelection();
     void this.request(
       "session/new",
       {
         ...(cwd ? { cwd } : {}),
-        ...(sel.modelId ? { model: sel.modelId } : {}),
-        ...(sel.providerId ? { provider: sel.providerId } : {}),
-        ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
-        ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
+        ...(sel.defaultModelId ?? sel.modelId
+          ? { model: sel.defaultModelId ?? sel.modelId }
+          : {}),
+        ...(sel.defaultProviderId ?? sel.providerId
+          ? { provider: sel.defaultProviderId ?? sel.providerId }
+          : {}),
+        // Key/endpoint in the stored selection belong to the CURRENT
+        // provider; only send them when the default targets that same
+        // provider (otherwise the server's preset/env config applies).
+        ...(!sel.defaultProviderId || sel.defaultProviderId === sel.providerId
+          ? {
+              ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
+              ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
+            }
+          : {}),
         ...(sel.reasoningId ? { reasoningEffort: sel.reasoningId } : {}),
+        mode: sel.modeId ?? "minimal",
       },
       8000,
     ).then((m) => {
@@ -925,36 +1000,7 @@ export class RealAdapter implements HarnessAdapter {
 
     // List existing sessions first (live + persisted on the server) so
     // recent tasks are visible after a restart, not just this run's.
-    const listed = await this.request("session/list", {}, 8000);
-    const listedSessions = (
-      listed.result as { sessions?: unknown[] } | undefined
-    )?.sessions;
-    if (Array.isArray(listedSessions)) {
-      for (const raw of listedSessions) {
-        const s = raw as Record<string, unknown>;
-        const id = String(s.id ?? s.sessionId ?? "");
-        if (!id) continue;
-        const updated =
-          typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) : NaN;
-        const cwd = String(s.cwd ?? "");
-        emit({
-          type: "session_created",
-          sessionId: id,
-          title:
-            String(s.title || s.firstPrompt || "未命名会话").trim().slice(0, 60) ||
-            "未命名会话",
-          project: basename(cwd) || "workspace",
-          cwd,
-          model: String(s.model ?? "unknown"),
-          archived: s.archived === true,
-          tokensIn: typeof s.tokensIn === "number" ? s.tokensIn : undefined,
-          tokensOut: typeof s.tokensOut === "number" ? s.tokensOut : undefined,
-          tokensCached:
-            typeof s.tokensCached === "number" ? s.tokensCached : undefined,
-          at: Number.isFinite(updated) ? updated : Date.now(),
-        });
-      }
-    }
+    await this.emitListedSessions();
 
     const created = await this.request("session/new", {}, 8000);
     const result = created.result as
@@ -1101,6 +1147,41 @@ export class RealAdapter implements HarnessAdapter {
       return;
     }
 
+    if (msg.method === "witness/browser/control") {
+      // Model-driven browser control: open the panel (App watches the
+      // seq counter), forward the op to the embedded view in main, and
+      // answer the server request with the result.
+      const params = msg.params ?? {};
+      const op = String(params.op ?? "state");
+      const args =
+        params.args && typeof params.args === "object"
+          ? (params.args as Record<string, unknown>)
+          : {};
+      emit({ type: "browser_open_requested" });
+      void (async () => {
+        try {
+          const result = await window.witness?.browserControl?.(op, args);
+          window.witness?.send(
+            JSON.stringify({
+              id: msg.id,
+              result: result ?? { error: "内置浏览器不可用（非桌面端）" },
+            }),
+          );
+        } catch (err) {
+          window.witness?.send(
+            JSON.stringify({
+              id: msg.id,
+              error: {
+                code: -32000,
+                message: err instanceof Error ? err.message : String(err),
+              },
+            }),
+          );
+        }
+      })();
+      return;
+    }
+
     if (msg.method === "terminal/output") {
       const params = msg.params ?? {};
       emit({
@@ -1135,6 +1216,9 @@ function readStoredSelection(): {
   providerId?: string;
   permissionId?: string;
   reasoningId?: string;
+  modeId?: string;
+  defaultModelId?: string;
+  defaultProviderId?: string;
   baseURL?: string;
   apiKey?: string;
 } {
@@ -1144,6 +1228,9 @@ function readStoredSelection(): {
       providerId?: unknown;
       permissionId?: unknown;
       reasoningId?: unknown;
+      modeId?: unknown;
+      defaultModelId?: unknown;
+      defaultProviderId?: unknown;
       providerBaseURL?: unknown;
     };
     const providerId = typeof raw.providerId === "string" ? raw.providerId : undefined;
@@ -1152,6 +1239,15 @@ function readStoredSelection(): {
       providerId,
       permissionId: typeof raw.permissionId === "string" ? raw.permissionId : undefined,
       reasoningId: typeof raw.reasoningId === "string" ? raw.reasoningId : undefined,
+      modeId: raw.modeId === "expert" ? "expert" : undefined,
+      defaultModelId:
+        typeof raw.defaultModelId === "string" && raw.defaultModelId
+          ? raw.defaultModelId
+          : undefined,
+      defaultProviderId:
+        typeof raw.defaultProviderId === "string" && raw.defaultProviderId
+          ? raw.defaultProviderId
+          : undefined,
       baseURL:
         typeof raw.providerBaseURL === "string" && raw.providerBaseURL
           ? raw.providerBaseURL

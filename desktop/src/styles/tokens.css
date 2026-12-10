@@ -43,16 +43,16 @@
   --color-base: #050505;
   --color-sidebar: #0d0d0d;
   --color-canvas: #202020;
-  --color-dock: #272727;
+  --color-dock: #131313;
   --color-elevated: #303030;
-  --color-composer: #383838;
+  --color-composer: #282828;
   --color-hover: #3f3f3f;
   --color-active: #4d4d4d;
   --color-surface: #202020;
 
   --color-primary: #ffffff;
-  --color-secondary: #bcbcbc;
-  --color-muted: #8f8f8f;
+  --color-secondary: #d9d9d9;
+  --color-muted: #ababab;
 
   --code-keyword: #f08a9b;
   --code-string: #9fdc8f;
@@ -75,8 +75,8 @@
   --dot-completed: #9a9a9a;
   --dot-archived: #606060;
 
-  --color-line: rgb(255 255 255 / 0.07);
-  --color-line-strong: rgb(255 255 255 / 0.14);
+  --color-line: rgb(255 255 255 / 0.12);
+  --color-line-strong: rgb(255 255 255 / 0.22);
   --color-inner-highlight: rgb(255 255 255 / 0.045);
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.30), inset 0 1px 0 rgb(255 255 255 / 0.045);
   --shadow-overlay: 0 12px 40px rgb(0 0 0 / 0.45);
@@ -87,7 +87,7 @@
 
   /* control sizes */
   --col-head-height: 44px;
-  --col-foot-height: 38px;
+  --col-foot-height: 46px;
   --sidebar-width: 260px;
   --dock-width: 380px;
   --dock-min-width: 280px;
@@ -193,7 +193,7 @@
 /* ---- compact density ---- */
 [data-density="compact"] {
   --col-head-height: 38px;
-  --col-foot-height: 32px;
+  --col-foot-height: 38px;
   --sidebar-item-height: 28px;
   --composer-min-height: 60px;
   --gap-block: 10px;

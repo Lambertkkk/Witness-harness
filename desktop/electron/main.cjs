@@ -1,7 +1,19 @@
 /* Electron main process (CommonJS entry). Mirrors electron/main.ts. */
-const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require("electron");
+const { app, BrowserWindow, WebContentsView, dialog, ipcMain, shell, Menu } =
+  require("electron");
 const { spawn } = require("node:child_process");
-const { existsSync, mkdirSync } = require("node:fs");
+const crypto = require("node:crypto");
+const https = require("node:https");
+const {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -266,8 +278,18 @@ function createWindow() {
     },
   });
   win.setMenuBarVisibility(false);
+  // Dictation needs the microphone: allow media capture for our own
+  // content, deny everything else by omission.
+  try {
+    win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === "media");
+    });
+  } catch {
+    /* session API unavailable in this build */
+  }
   const createdWindow = win;
   createdWindow.on("closed", () => {
+    destroyBrowserView();
     if (win === createdWindow) win = null;
   });
   const isDev = process.env.NODE_ENV !== "production" && !app.isPackaged;
@@ -293,6 +315,484 @@ function createWindow() {
     safeWrite(process.stderr, `[renderer:${level}] ${source}:${line} ${message}\n`);
   });
 }
+
+/* ---------------- Built-in browser (embedded WebContentsView) ----------------
+ * One embedded view lives inside the main window over the right dock's
+ * browser panel. The renderer owns layout: it reports the panel
+ * viewport's rect and the main process keeps the view glued to it.
+ * The same control surface backs the UI toolbar and the model's
+ * browser_* tools (routed renderer -> here via browser:control).
+ * Page webContents get NO preload bridge — web content must never see
+ * witness APIs. */
+
+let browserView = null;
+let browserHasLoaded = false;
+
+function normalizeBrowserUrl(raw) {
+  const input = String(raw ?? "").trim();
+  if (!input) return "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) return input;
+  if (!/\s/.test(input) && input.includes(".")) return `https://${input}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(input)}`;
+}
+
+function browserState() {
+  if (!browserView) {
+    return { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
+  }
+  const wc = browserView.webContents;
+  const nav = wc.navigationHistory;
+  return {
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    loading: wc.isLoading(),
+    canGoBack: nav.canGoBack(),
+    canGoForward: nav.canGoForward(),
+  };
+}
+
+function emitBrowserState() {
+  sendToRenderer("browser:state", browserState());
+}
+
+function ensureBrowserView() {
+  if (browserView) return browserView;
+  const view = new WebContentsView({
+    webPreferences: { contextIsolation: true, sandbox: true },
+  });
+  browserView = view;
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    void wc.loadURL(url).catch(() => {});
+    return { action: "deny" };
+  });
+  wc.on("did-finish-load", () => {
+    browserHasLoaded = true;
+  });
+  wc.on("did-navigate", emitBrowserState);
+  wc.on("did-navigate-in-page", emitBrowserState);
+  wc.on("page-title-updated", emitBrowserState);
+  wc.on("did-start-loading", emitBrowserState);
+  wc.on("did-stop-loading", emitBrowserState);
+  wc.on("did-fail-load", (_e, code, desc) => {
+    safeWrite(process.stderr, `[browser load failed] ${code} ${desc}\n`);
+    emitBrowserState();
+  });
+  if (win && !win.isDestroyed()) {
+    win.contentView.addChildView(view);
+    // Sensible default bounds (the dock): the renderer's panel takes
+    // over with its exact rect as soon as it mounts.
+    try {
+      const { width, height } = win.getContentBounds();
+      view.setBounds({
+        x: Math.max(0, width - 440),
+        y: 44,
+        width: Math.min(440, width),
+        height: Math.max(0, height - 44),
+      });
+    } catch {
+      /* panel will set bounds */
+    }
+  }
+  return view;
+}
+
+function destroyBrowserView() {
+  if (!browserView) return;
+  try {
+    browserView.webContents.close();
+  } catch {
+    /* already gone */
+  }
+  browserView = null;
+  browserHasLoaded = false;
+}
+
+/**
+ * executeJavaScript on a fresh WebContentsView that has never finished
+ * a load never resolves (verified live in a minimal Electron probe:
+ * times out on the initial about:blank, works immediately after an
+ * explicit loadURL completes). Force one completed load before any
+ * script execution, wait out an in-flight load, and bound the whole
+ * thing so a stuck page can never hang the control channel.
+ */
+async function execInPage(code) {
+  const view = ensureBrowserView();
+  const wc = view.webContents;
+  if (wc.isLoading()) await waitForBrowserIdle();
+  if (!browserHasLoaded) {
+    await wc.loadURL("about:blank").catch(() => {});
+    browserHasLoaded = true;
+  }
+  if (wc.isLoading()) throw new Error("页面仍在加载中，请稍后再试");
+  let timer;
+  try {
+    return await Promise.race([
+      wc.executeJavaScript(code, true),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("页面脚本执行超时（页面可能仍在加载或无响应）")),
+          10000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function applyBrowserBounds(bounds, visible) {
+  const view = ensureBrowserView();
+  if (!win || win.isDestroyed()) return;
+  if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+  const num = (v, fallback) => (Number.isFinite(v) ? Number(v) : fallback);
+  const width = Math.max(0, Math.round(num(bounds?.width, 0)));
+  const height = Math.max(0, Math.round(num(bounds?.height, 0)));
+  view.setBounds({
+    x: Math.max(0, Math.round(num(bounds?.x, 0))),
+    y: Math.max(0, Math.round(num(bounds?.y, 0))),
+    width,
+    height,
+  });
+  view.setVisible(visible !== false && width > 0 && height > 0);
+}
+
+function waitForBrowserIdle(timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const wc = browserView?.webContents;
+    if (!wc || !wc.isLoading()) return resolve();
+    const cleanup = () => {
+      clearTimeout(timer);
+      wc.off("did-stop-loading", onDone);
+    };
+    const onDone = () => {
+      cleanup();
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, timeoutMs);
+    wc.on("did-stop-loading", onDone);
+  });
+}
+
+async function browserScreenshot() {
+  const view = ensureBrowserView();
+  const image = await view.webContents.capturePage();
+  const dir = path.join(app.getPath("userData"), "workspace", "screenshots");
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const file = path.join(dir, `browser-${stamp}.png`);
+  writeFileSync(file, image.toPNG());
+  return { path: file, url: view.webContents.getURL(), title: view.webContents.getTitle() };
+}
+
+const BROWSER_SNAPSHOT_SCRIPT = `(() => {
+  const text = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 8000);
+  const els = [...document.querySelectorAll("a,button,input,textarea,select,[role='button']")]
+    .slice(0, 80)
+    .map((el, i) => ({
+      i,
+      tag: el.tagName.toLowerCase(),
+      text: (el.innerText || el.value || el.getAttribute("aria-label") || el.placeholder || "").trim().slice(0, 80),
+      href: el.href || undefined,
+      id: el.id || undefined,
+      name: el.getAttribute("name") || undefined,
+    }));
+  return { title: document.title, url: location.href, text, elements: els };
+})()`;
+
+async function browserControl(op, args = {}) {
+  const view = ensureBrowserView();
+  const wc = view.webContents;
+  const nav = wc.navigationHistory;
+  switch (op) {
+    case "navigate": {
+      const url = normalizeBrowserUrl(args.url ?? args.href);
+      if (url) {
+        void wc.loadURL(url).catch(() => {});
+        await waitForBrowserIdle();
+      }
+      return browserState();
+    }
+    case "back":
+      if (nav.canGoBack()) nav.back();
+      await waitForBrowserIdle();
+      return browserState();
+    case "forward":
+      if (nav.canGoForward()) nav.forward();
+      await waitForBrowserIdle();
+      return browserState();
+    case "reload":
+      wc.reload();
+      await waitForBrowserIdle();
+      return browserState();
+    case "stop":
+      wc.stop();
+      return browserState();
+    case "state":
+      return browserState();
+    case "screenshot":
+      return browserScreenshot();
+    case "snapshot":
+      return execInPage(BROWSER_SNAPSHOT_SCRIPT);
+    case "eval": {
+      const code = String(args.code ?? args.script ?? "");
+      if (!code.trim()) throw new Error("browser eval requires code");
+      try {
+        const result = await execInPage(code);
+        const text = typeof result === "string" ? result : JSON.stringify(result ?? null);
+        return { result: String(text ?? "").slice(0, 8000) };
+      } catch (err) {
+        return { error: String(err?.message ?? err) };
+      }
+    }
+    default:
+      throw new Error(`unknown browser op: ${op}`);
+  }
+}
+
+// NOTE: set-bounds is fire-and-forget (ipcRenderer.send), so it must be
+// an `on` listener — registering it with `handle` silently drops every
+// bounds update and leaves the view at its creation rect (covering the
+// panel toolbar), which is exactly the bug this fixes.
+ipcMain.on("browser:set-bounds", (_event, bounds, visible) => {
+  applyingBrowserBoundsSafe(bounds, visible);
+});
+
+function applyingBrowserBoundsSafe(bounds, visible) {
+  try {
+    applyBrowserBounds(bounds, visible);
+  } catch {
+    /* view/window mid-teardown */
+  }
+}
+
+ipcMain.handle("browser:control", (_event, op, args) => browserControl(op, args ?? {}));
+ipcMain.handle("browser:state", () => browserState());
+ipcMain.handle("browser:screenshot", () => browserScreenshot());
+ipcMain.handle("app:open-external", (_event, url) => shell.openExternal(String(url ?? "")));
+ipcMain.handle("app:reveal", (_event, target) => {
+  const path = String(target ?? "");
+  if (path) shell.showItemInFolder(path);
+});
+ipcMain.handle("app:pick-file", async (_event, kind) => {
+  const res = await dialog.showOpenDialog({
+    properties: ["openFile"],
+    filters:
+      kind === "bin"
+        ? [{ name: "whisper-cli", extensions: ["exe"] }]
+        : [{ name: "Whisper 模型", extensions: ["bin"] }],
+  });
+  return res.canceled ? null : (res.filePaths[0] ?? null);
+});
+
+/* ---- Voice dictation: local whisper.cpp (bundled binary, on-demand
+ * model download). The Web Speech API cannot be used here: Electron's
+ * Chromium has no Google speech service key, so recognition always
+ * fails with a network error (electron#46143). ---- */
+const VOICE_MODEL_URLS = [
+  "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+];
+const VOICE_MODEL_SIZE = 147951465;
+const VOICE_MODEL_SHA256 =
+  "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
+
+function voiceDefaultModelPath() {
+  return path.join(app.getPath("userData"), "models", "ggml-base.bin");
+}
+
+function resolveVoiceBin(custom) {
+  const bundled = app.isPackaged
+    ? path.join(process.resourcesPath, "whisper", "whisper-cli.exe")
+    : path.join(__dirname, "..", "build", "whisper", "whisper-cli.exe");
+  const candidates = [
+    typeof custom === "string" && custom.trim() ? custom.trim() : undefined,
+    process.env.WHISPER_CLI,
+    bundled,
+    path.join(app.getPath("userData"), "whisper", "whisper-cli.exe"),
+  ].filter(Boolean);
+  return candidates.find((c) => existsSync(c)) ?? candidates[0] ?? "whisper-cli.exe";
+}
+
+function resolveVoiceModel(custom) {
+  if (typeof custom === "string" && custom.trim()) return custom.trim();
+  if (process.env.WHISPER_MODEL) return process.env.WHISPER_MODEL;
+  return voiceDefaultModelPath();
+}
+
+function runWhisper(bin, model, wavPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["-m", model, "-f", wavPath, "-l", "zh", "-nt", "-p", "1"], {
+      windowsHide: true,
+    });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* already gone */
+      }
+      reject(new Error("转写超时（180s），请重试"));
+    }, 180_000);
+    child.stdout?.on("data", (d) => {
+      out += d.toString();
+    });
+    child.stderr?.on("data", (d) => {
+      err += d.toString();
+    });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(
+          new Error(`转写失败（退出码 ${code}）：${err.trim().slice(-300) || "未知错误"}`),
+        );
+        return;
+      }
+      const text = out
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^\[[^\]]*\]\s*/, "").trim())
+        .filter(Boolean)
+        .join(" ");
+      resolve(text);
+    });
+  });
+}
+
+ipcMain.handle("voice:status", (_event, args) => {
+  const binPath = resolveVoiceBin(args?.binPath);
+  const modelPath = resolveVoiceModel(args?.modelPath);
+  return {
+    binPath,
+    binFound: existsSync(binPath),
+    modelPath,
+    modelFound: existsSync(modelPath),
+    defaultModelPath: voiceDefaultModelPath(),
+  };
+});
+
+ipcMain.handle("voice:transcribe", async (_event, args) => {
+  const bin = resolveVoiceBin(args?.binPath);
+  if (!existsSync(bin)) {
+    throw new Error(
+      "未找到 whisper-cli，请在「设置 → 通用 → 语音输入」里选择其路径",
+    );
+  }
+  const model = resolveVoiceModel(args?.modelPath);
+  if (!existsSync(model)) {
+    throw new Error(
+      "未找到语音模型，请在「设置 → 通用 → 语音输入」里下载模型",
+    );
+  }
+  const data = Buffer.from(args?.data ?? new ArrayBuffer(0));
+  if (!data.length) throw new Error("录音为空");
+  const dir = path.join(app.getPath("userData"), "voice");
+  mkdirSync(dir, { recursive: true });
+  const wavPath = path.join(dir, `rec-${Date.now()}.wav`);
+  writeFileSync(wavPath, data);
+  try {
+    return { text: await runWhisper(bin, model, wavPath) };
+  } finally {
+    try {
+      unlinkSync(wavPath);
+    } catch {
+      /* already gone */
+    }
+  }
+});
+
+function downloadToFile(url, dest, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirects > 5) {
+          reject(new Error("下载重定向过多"));
+          return;
+        }
+        resolve(downloadToFile(res.headers.location, dest, redirects + 1));
+        return;
+      }
+      if (res.statusCode !== 200) {
+        reject(new Error(`下载失败 HTTP ${res.statusCode}`));
+        return;
+      }
+      const total = Number(res.headers["content-length"] ?? 0);
+      let received = 0;
+      let lastSent = 0;
+      const file = createWriteStream(dest);
+      res.on("data", (chunk) => {
+        received += chunk.length;
+        if (received - lastSent > 2 * 1024 * 1024) {
+          lastSent = received;
+          sendToRenderer("voice:model-progress", { received, total });
+        }
+      });
+      res.pipe(file);
+      file.on("finish", () => {
+        sendToRenderer("voice:model-progress", { received, total });
+        resolve();
+      });
+      file.on("error", reject);
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+  });
+}
+
+ipcMain.handle("voice:download-model", async () => {
+  const dest = voiceDefaultModelPath();
+  if (existsSync(dest) && statSync(dest).size === VOICE_MODEL_SIZE) {
+    return { path: dest, size: VOICE_MODEL_SIZE, exists: true };
+  }
+  mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.tmp`;
+  let lastErr = null;
+  for (const url of VOICE_MODEL_URLS) {
+    try {
+      await downloadToFile(url, tmp);
+      lastErr = null;
+      break;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    throw lastErr;
+  }
+  const size = statSync(tmp).size;
+  if (size !== VOICE_MODEL_SIZE) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`模型下载不完整（${size} bytes），请重试`);
+  }
+  const hash = crypto.createHash("sha256").update(readFileSync(tmp)).digest("hex");
+  if (hash !== VOICE_MODEL_SHA256) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    throw new Error("模型文件校验失败，请重试");
+  }
+  renameSync(tmp, dest);
+  return { path: dest, size };
+});
 
 app.whenReady().then(() => {
   // Remove the default application menu entirely so only our titlebar shows.
@@ -322,7 +822,7 @@ ipcMain.on("app:titlebar-theme", (_event, light, dockOpen) => {
   if (!win || win.isDestroyed() || process.platform !== "win32") return;
   // The overlay sits over the top-right column head: dock surface when the
   // dock is open, canvas surface when it is not — no visible seam block.
-  const color = light ? (dockOpen ? "#e8e8e8" : "#efefef") : dockOpen ? "#272727" : "#202020";
+  const color = light ? (dockOpen ? "#e8e8e8" : "#efefef") : dockOpen ? "#131313" : "#202020";
   win.setTitleBarOverlay({
     color,
     symbolColor: light ? "#171717" : "#ffffff",

@@ -1,7 +1,8 @@
-import { ArrowDown, ChevronRight, ListChecks, LoaderCircle, Terminal } from "lucide-react";
+import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
+import { formatElapsed } from "../../lib/format";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
 import { useHarness } from "../../state/store";
 import type { ConversationNode } from "../../types/harness";
@@ -10,7 +11,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { AssistantMessage } from "./AssistantMessage";
 import { ErrorCard } from "./ErrorCard";
 import { ReasoningBlock } from "./ReasoningBlock";
-import { ToolCallRow, summarizeArgs } from "./ToolCallRow";
+import { ToolCallRow, iconFor, summarizeArgs } from "./ToolCallRow";
 import { FilesCard } from "./FilesCard";
 import { UserMessage } from "./UserMessage";
 import { Welcome } from "../Welcome";
@@ -73,40 +74,62 @@ export function Conversation() {
   );
 }
 
-type ActivityCategory = { label: string; unit: string };
+type ActivityCat = { verb: string; noun: string; measure: string };
 
-const TOOL_CATEGORIES: Record<string, ActivityCategory> = {
-  bash: { label: "执行命令", unit: "次" },
-  read_file: { label: "查看文件", unit: "个" },
-  write_file: { label: "写入文件", unit: "个" },
-  edit_file: { label: "编辑文件", unit: "个" },
-  grep: { label: "搜索", unit: "次" },
-  list_dir: { label: "列出目录", unit: "个" },
+const TOOL_CATS: Record<string, ActivityCat> = {
+  bash: { verb: "执行", noun: "命令", measure: "条" },
+  read_file: { verb: "查看", noun: "文件", measure: "个" },
+  write_file: { verb: "写入", noun: "文件", measure: "个" },
+  edit_file: { verb: "编辑", noun: "文件", measure: "个" },
+  list_dir: { verb: "查看", noun: "目录", measure: "个" },
+  grep: { verb: "搜索", noun: "代码", measure: "次" },
+  todo_write: { verb: "更新", noun: "任务", measure: "次" },
+  browser_navigate: { verb: "打开", noun: "网页", measure: "次" },
+  browser_snapshot: { verb: "抓取", noun: "网页", measure: "次" },
+  browser_eval: { verb: "执行", noun: "脚本", measure: "次" },
+  browser_screenshot: { verb: "截图", noun: "", measure: "次" },
+  browser_history: { verb: "查阅", noun: "历史", measure: "次" },
+  computer_screenshot: { verb: "截取", noun: "屏幕", measure: "次" },
+  computer_click: { verb: "点击", noun: "屏幕", measure: "次" },
+  computer_move: { verb: "移动", noun: "鼠标", measure: "次" },
+  computer_type: { verb: "输入", noun: "文字", measure: "次" },
+  computer_key: { verb: "按键", noun: "", measure: "次" },
+  computer_hotkey: { verb: "快捷键", noun: "", measure: "次" },
+  computer_scroll: { verb: "滚动", noun: "屏幕", measure: "次" },
+  computer_wait: { verb: "等待", noun: "", measure: "次" },
 };
 
-function categoryOf(node: ConversationNode): ActivityCategory {
-  if (node.kind === "reasoning") return { label: "思考", unit: "次" };
-  if (node.kind !== "tool") return { label: "活动", unit: "次" };
-  if (node.name.includes("skill")) return { label: "读取技能", unit: "个" };
-  return TOOL_CATEGORIES[node.name] ?? { label: node.name, unit: "次" };
+function categoryOf(node: ConversationNode): ActivityCat {
+  if (node.kind === "reasoning") return { verb: "思考", noun: "", measure: "次" };
+  if (node.kind !== "tool") return { verb: "活动", noun: "", measure: "次" };
+  if (node.name.includes("skill")) return { verb: "读取", noun: "技能", measure: "个" };
+  return TOOL_CATS[node.name] ?? { verb: node.name, noun: "", measure: "次" };
 }
 
+/** "读取 1 个技能，思考 2 次，查看 1 个文件" — first-appearance order. */
 function groupSummary(run: ConversationNode[]): string {
   const counts = new Map<string, number>();
   for (const node of run) {
-    const { label, unit } = categoryOf(node);
-    const key = `${label}|${unit}`;
+    const { verb, noun, measure } = categoryOf(node);
+    const key = `${verb}|${noun}|${measure}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts.entries()]
     .map(([key, n]) => {
-      const [label, unit] = key.split("|");
-      return `${label} ${n} ${unit}`;
+      const [verb, noun, measure] = key.split("|");
+      return `${verb}${noun} ${n} ${measure}`;
     })
     .join("，");
 }
 
-/** Collapsed run of activity (tools + thinking) with a counting header. */
+/**
+ * Activity run in reference shape (prose-first): one quiet muted
+ * summary line between prose paragraphs — icon of the first step,
+ * category counts, failures flagged. Expanded it reveals the rows
+ * (reasoning as one-line excerpts). Tri-state: auto-expanded while
+ * any step runs (so progress is watchable live), auto-collapsed once
+ * settled; a click wins either way.
+ */
 function ActivityGroup({
   run,
   onRetry,
@@ -114,7 +137,18 @@ function ActivityGroup({
   run: ConversationNode[];
   onRetry: (node: ConversationNode) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [override, setOverride] = useState<boolean | null>(null);
+  const failed = run.filter((n) => n.kind === "tool" && n.status === "failed").length;
+  const anyRunning = run.some(
+    (n) =>
+      (n.kind === "tool" && n.status === "running") ||
+      (n.kind === "reasoning" && n.streaming),
+  );
+  const open = override ?? anyRunning;
+  const first = run[0];
+  const FirstIcon =
+    first?.kind === "tool" ? iconFor(first.name) : Lightbulb;
+
   return (
     // Negative margins tighten this row against the transcript's uniform
     // 12px gap: activity sits *inside* the turn's prose flow, so the
@@ -123,13 +157,20 @@ function ActivityGroup({
     <div className="-my-1.5">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOverride(!open)}
         aria-expanded={open}
         className="flex w-full items-center gap-1.5 rounded-[var(--radius-chip)] px-1.5 py-1 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
       >
-        <ListChecks size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" aria-hidden />
+        {anyRunning ? (
+          <LoaderCircle size={14} strokeWidth={1.5} className="shrink-0 animate-spin text-[var(--color-accent)]" aria-hidden />
+        ) : (
+          <FirstIcon size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" aria-hidden />
+        )}
         <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
           {groupSummary(run)}
+          {failed > 0 && (
+            <span className="text-[var(--color-del)]">，失败 {failed} 次</span>
+          )}
         </span>
         <ChevronRight
           size={12}
@@ -142,9 +183,22 @@ function ActivityGroup({
       </button>
       {open && (
         <div className="mb-0.5 ml-2 flex flex-col gap-0.5 border-l border-[var(--color-line)] pl-2">
-          {run.map((node) => (
-            <NodeView key={node.key} node={node} onRetry={() => onRetry(node)} />
-          ))}
+          {run.map((node, i) => {
+            const next = run[i + 1];
+            const reasoningDurationMs =
+              node.kind === "reasoning" && !node.streaming && next
+                ? Math.max(0, next.at - node.at)
+                : undefined;
+            return (
+              <NodeView
+                key={node.key}
+                node={node}
+                onRetry={() => onRetry(node)}
+                inGroup
+                reasoningDurationMs={reasoningDurationMs}
+              />
+            );
+          })}
         </div>
       )}
     </div>
@@ -157,6 +211,14 @@ function ActivityGroup({
  * (A streaming reasoning block renders its own live preview instead.)
  */
 function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
+  // One-second tick so the elapsed counter visibly advances — the
+  // spinner alone can't prove liveness if a tool call runs long.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
   const last = nodes.at(-1);
   if (last?.kind === "reasoning" && last.streaming) return null;
 
@@ -164,28 +226,35 @@ function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
     0,
     nodes.map((n, i) => (n.kind === "user" ? i : -1)).reduce((a, b) => Math.max(a, b), -1) + 1,
   );
-  const turnTools = nodes.slice(turnStart).filter((n) => n.kind === "tool");
+  const turnNodes = nodes.slice(turnStart);
+  const turnTools = turnNodes.filter((n) => n.kind === "tool");
   const runningTool = [...turnTools]
     .reverse()
     .find((n) => n.kind === "tool" && n.status === "running");
+  const turnStartAt = turnNodes[0]?.at;
 
   return (
     <div className="-my-1.5 flex items-center gap-1.5 px-1.5 py-1 text-[length:var(--font-size-meta)]">
       {runningTool && runningTool.kind === "tool" ? (
         <>
-          <Terminal size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-accent)]" aria-hidden />
+          <LoaderCircle size={14} strokeWidth={1.5} className="shrink-0 animate-spin text-[var(--color-accent)]" aria-hidden />
           <span className="shrink-0 text-[var(--color-secondary)]">正在执行</span>
           <span className="min-w-0 truncate text-[var(--color-primary)]">
             {summarizeArgs(runningTool.name, runningTool.args)}
           </span>
-          <span className="shrink-0 text-[var(--color-muted)]">
-            | 已使用 {turnTools.length} 次工具
+          <span className="shrink-0 tabular-nums text-[var(--color-muted)]">
+            已运行 {formatElapsed(runningTool.at, now)} | 已使用 {turnTools.length} 次工具
           </span>
         </>
       ) : (
         <>
           <LoaderCircle size={14} strokeWidth={1.5} className="shrink-0 animate-spin text-[var(--color-muted)]" aria-hidden />
-          <span className="text-[var(--color-secondary)]">思考中…</span>
+          <span className="shrink-0 text-[var(--color-secondary)]">思考中…</span>
+          {turnStartAt !== undefined && (
+            <span className="tabular-nums text-[var(--color-muted)]">
+              {formatElapsed(turnStartAt, now)}
+            </span>
+          )}
         </>
       )}
     </div>
@@ -211,7 +280,7 @@ function renderItems(
         run.push(nodes[i]);
         i++;
       }
-      if (run.length >= 3) {
+      if (run.length >= 2) {
         items.push(<ActivityGroup key={run[0].key} run={run} onRetry={retryLast} />);
         continue;
       }
@@ -248,10 +317,14 @@ function renderItems(
 function NodeView({
   node,
   onRetry,
+  inGroup = false,
+  reasoningDurationMs,
 }: {
   node: ConversationNode;
   onRetry: () => void;
   index?: number;
+  inGroup?: boolean;
+  reasoningDurationMs?: number;
 }) {
   switch (node.kind) {
     case "user":
@@ -259,7 +332,9 @@ function NodeView({
     case "assistant":
       return <AssistantMessage node={node} onRetry={onRetry} />;
     case "reasoning":
-      return <ReasoningBlock node={node} />;
+      return (
+        <ReasoningBlock node={node} compact={inGroup} durationMs={reasoningDurationMs} />
+      );
     case "tool":
       return <ToolCallRow node={node} />;
     case "approval":

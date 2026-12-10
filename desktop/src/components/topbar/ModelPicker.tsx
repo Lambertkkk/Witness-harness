@@ -1,8 +1,8 @@
-import { Check, ChevronDown, Search, Shield } from "lucide-react";
+import { Check, ChevronDown, GraduationCap, Search, Shield } from "lucide-react";
 import { toast } from "sonner";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
-import { PERMISSIONS, PROVIDERS_FRONTEND, REASONING_LEVELS } from "../../lib/models";
+import { MODES, PERMISSIONS, PROVIDERS_FRONTEND, REASONING_LEVELS, type ModelOption } from "../../lib/models";
 import { mergeProviderModels, useCustomModels } from "../../lib/customModels";
 import { OPEN_SETTINGS_EVENT, useConfiguredProviders } from "../../lib/modelConfig";
 import { usePluginProviders } from "../../lib/pluginProviders";
@@ -26,19 +26,21 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
 export function ModelMenuButton({
   currentId,
+  providerId,
   onSelect,
   className,
-  showDefault,
   align = "start",
   side = "bottom",
   reasoningId,
   onReasoningChange,
 }: {
   currentId: string;
-  onSelect: (id: string) => void;
+  /** Current provider: selection is scoped by provider+model because
+   *  the same wire id (e.g. deepseek-flash) exists under several
+   *  providers — id-only matching ticked two rows at once. */
+  providerId?: string;
+  onSelect: (id: string, providerId: string) => void;
   className?: string;
-  /** Show the muted "default" suffix for the default model (composer style). */
-  showDefault?: boolean;
   align?: "start" | "end";
   side?: "top" | "bottom";
   reasoningId?: string;
@@ -86,16 +88,18 @@ export function ModelMenuButton({
   }).filter((p) => p.models.length > 0);
   const flat = filtered.flatMap((p) => p.models);
   const allModels = baseProviders.flatMap((p) => mergeProviderModels(p, customs));
-  const foundCurrent = allModels.find((m) => m.id === currentId);
+  const foundCurrent =
+    (providerId
+      ? allModels.find((m) => m.id === currentId && m.provider === providerId)
+      : undefined) ?? allModels.find((m) => m.id === currentId);
   const currentConfigured = !!foundCurrent && effectiveConfigured.has(foundCurrent.provider);
   const current = currentConfigured ? foundCurrent : undefined;
   let counter = -1;
 
-  const pick = (id: string) => {
-    onSelect(id);
+  const pick = (m: ModelOption) => {
+    onSelect(m.id, m.provider);
     setOpen(false);
-    const picked = allModels.find((m) => m.id === id);
-    toast.success(`模型已切换：${picked?.label ?? id}`, {
+    toast.success(`模型已切换：${m.label}`, {
       description: "下一轮对话起生效",
     });
   };
@@ -118,7 +122,7 @@ export function ModelMenuButton({
       const m = flat[index];
       if (m) {
         e.preventDefault();
-        pick(m.id);
+        pick(m);
       }
     }
   };
@@ -143,9 +147,8 @@ export function ModelMenuButton({
           >
             {current?.label ?? "未配置模型"}
           </span>
-          {showDefault && currentConfigured && allModels[0] && currentId === allModels[0].id && (
-            <span className="text-[var(--color-muted)]">default</span>
-          )}
+          {/* No "default" suffix: it marks the default MODEL and was
+              routinely misread as the reasoning strength not applying. */}
           <ChevronDown size={12} className="opacity-60" />
         </button>
       </PopoverTrigger>
@@ -222,7 +225,7 @@ export function ModelMenuButton({
                       aria-selected={i === index}
                       data-model-idx={i}
                       onMouseEnter={() => setIndex(i)}
-                      onClick={() => pick(m.id)}
+                      onClick={() => pick(m)}
                       className={cn(
                         "flex w-full items-center gap-2 rounded-[var(--radius-chip)] px-2 py-1.5 text-left text-[length:var(--font-size-body)] transition-colors duration-[var(--dur-fast)]",
                         i === index
@@ -231,7 +234,10 @@ export function ModelMenuButton({
                       )}
                     >
                       <span className="w-3 shrink-0">
-                        {currentId === m.id && <Check size={12} />}
+                        {currentId === m.id &&
+                          (!providerId || m.provider === providerId) && (
+                            <Check size={12} />
+                          )}
                       </span>
                       <span className="truncate font-medium">{m.label}</span>
                       <span className="ml-auto shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
@@ -271,18 +277,21 @@ export function ModelMenuButton({
 
 export function ModelPicker({
   currentId,
+  providerId,
   onSelect,
   reasoningId,
   onReasoningChange,
 }: {
   currentId: string;
-  onSelect: (id: string) => void;
+  providerId?: string;
+  onSelect: (id: string, providerId: string) => void;
   reasoningId?: string;
   onReasoningChange?: (id: string) => void;
 }) {
   return (
     <ModelMenuButton
       currentId={currentId}
+      providerId={providerId}
       onSelect={onSelect}
       reasoningId={reasoningId}
       onReasoningChange={onReasoningChange}
@@ -324,6 +333,61 @@ export function PermissionMenuButton({
       <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
         <DropdownMenuLabel>权限模式</DropdownMenuLabel>
         {PERMISSIONS.map((m) => (
+          <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
+            <Check
+              size={12}
+              className={currentId === m.id ? "opacity-100" : "opacity-0"}
+            />
+            {m.label}
+            <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+              {m.hint}
+            </span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * Prompt-mode picker (minimal vs expert). The only difference is the
+ * system prompt section the server renders (see EXPERT_SECTION);
+ * tools and permissions are unaffected.
+ */
+export function ModeMenuButton({
+  currentId,
+  onSelect,
+  className,
+  withIcon,
+  align = "start",
+}: {
+  currentId: string;
+  onSelect: (id: string) => void;
+  className?: string;
+  withIcon?: boolean;
+  align?: "start" | "end";
+}) {
+  const current = MODES.find((m) => m.id === currentId);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label="选择提示词模式"
+          title="提示词模式"
+          className={cn(
+            "flex items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+            className,
+          )}
+        >
+          {withIcon && <GraduationCap size={14} strokeWidth={1.5} className="shrink-0" />}
+          <span>{current?.label ?? currentId}</span>
+          <ChevronDown size={11} className="opacity-60" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
+        <DropdownMenuLabel>提示词模式</DropdownMenuLabel>
+        {MODES.map((m) => (
           <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
             <Check
               size={12}

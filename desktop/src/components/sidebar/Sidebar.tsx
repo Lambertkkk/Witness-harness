@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Command,
   FolderGit2,
+  Globe,
   Network,
   PackageOpen,
   PanelLeftClose,
@@ -11,6 +12,7 @@ import {
   Search,
   Settings,
   Terminal,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -69,7 +71,6 @@ export function Sidebar({
 
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
 
   // Content search: debounced server-side hits merge into the list as
   // summarized sessions carrying a snippet (reducer dedups by id).
@@ -121,7 +122,10 @@ export function Sidebar({
         (s) =>
           s.title.toLowerCase().includes(q) ||
           s.project.toLowerCase().includes(q) ||
-          s.model.toLowerCase().includes(q),
+          s.model.toLowerCase().includes(q) ||
+          // Full-text hits carry a snippet; the query lives in the body,
+          // not the title — without this they were filtered back out.
+          (s.snippet?.toLowerCase().includes(q) ?? false),
       );
     }
     // Pinned first, then most recently updated.
@@ -155,18 +159,10 @@ export function Sidebar({
       {/* head: fixed 44px, transparent, single 1px bottom divider */}
       <ColumnHead className="drag gap-1 px-2">
         <Logo className="ml-1 h-5 w-5 text-[var(--color-primary)]" />
-        <span className="px-1.5 text-[length:var(--font-size-meta)] font-semibold tracking-tight text-[var(--color-primary)]">
+        <span className="px-1.5 text-[length:var(--font-size-body)] font-semibold leading-none text-[var(--color-primary)]">
           Witness
         </span>
         <div className="no-drag ml-auto flex items-center gap-0.5">
-          <IconButton
-            label="搜索会话"
-            icon={Search}
-            onClick={() => {
-              if (searching) setQuery("");
-              setSearching((s) => !s);
-            }}
-          />
           <IconButton
             label="折叠侧栏"
             icon={PanelLeftClose}
@@ -175,24 +171,39 @@ export function Sidebar({
         </div>
       </ColumnHead>
 
-      {searching && (
-        <div className="px-2 pb-1">
+      {/* Always-visible session search (title/project/model + server
+          full-text content hits with snippets). */}
+      <div className="px-2 pb-1.5 pt-1.5">
+        <div className="no-drag relative">
+          <Search
+            size={13}
+            strokeWidth={1.5}
+            aria-hidden
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+          />
           <input
-            autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQuery("");
-                setSearching(false);
-              }
+              if (e.key === "Escape") setQuery("");
             }}
-            placeholder="筛选会话"
-            aria-label="筛选会话"
-            className="h-7 w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none"
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+            className="h-7 w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] pl-8 pr-7 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onClick={() => setQuery("")}
+              className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+            >
+              <X size={11} strokeWidth={1.5} />
+            </button>
+          )}
         </div>
-      )}
+      </div>
 
       {/* body: the only scroll container */}
       <ColumnBody className="px-1.5 pb-2">
@@ -214,6 +225,12 @@ export function Sidebar({
             label="终端"
             active={activePanel === "terminal"}
             onClick={() => onOpenPanel("terminal")}
+          />
+          <NavRow
+            icon={Globe}
+            label="浏览器"
+            active={activePanel === "browser"}
+            onClick={() => onOpenPanel("browser")}
           />
           <NavRow
             icon={PackageOpen}
@@ -282,25 +299,26 @@ export function Sidebar({
         )}
       </ColumnBody>
 
-      {/* foot: fixed 32px — workspace identity + real connection state */}
+      {/* foot: fixed 46px column foot — workspace identity row, sized so
+          the avatar + name sit comfortably instead of crammed. */}
       <ColumnFoot className="gap-1 px-2">
         <button
           type="button"
           onClick={onOpenSettings}
           aria-label="用户信息"
           title="用户信息"
-          className="-ml-1 flex min-w-0 items-center gap-2 rounded-[var(--radius-control)] py-0.5 pl-1 pr-1.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+          className="-ml-1 flex min-w-0 items-center gap-2.5 rounded-[var(--radius-control)] py-1.5 pl-1.5 pr-2 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
         >
           <span
             aria-hidden
-            className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-[var(--color-line)] bg-[var(--color-elevated)] text-[length:var(--font-size-caption)] font-semibold text-[var(--color-primary)]"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-[var(--color-line)] bg-[var(--color-elevated)] text-[length:var(--font-size-meta)] font-semibold text-[var(--color-primary)]"
           >
             {displayInitial}
           </span>
           {/* Single-line identity row: shares one baseline (and the foot's
               fixed height) with the centre StatusBar next door. */}
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="truncate text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+            <span className="truncate text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
               {displayName}
             </span>
             <span aria-hidden className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">

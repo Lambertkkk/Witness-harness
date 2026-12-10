@@ -16,8 +16,8 @@ import { cn } from "../../lib/cn";
  *
  *  1. Background lives on the column. Segments are transparent, so a vertical
  *     scan down any column reads one hex.
- *  2. Heads are equal height in every column and so are feet — their dividers
- *     line up across the window and read as one continuous grid line.
+ *  2. Heads are equal height in every column and so are feet, so the
+ *     bands align across the window (head dividers removed on request).
  *  3. Forbidden is a segment that CHANGES ITS BACKGROUND to separate itself.
  *     Lines align; colour bands cut the screen into stripes.
  * ============================================================================
@@ -53,11 +53,12 @@ export function Surface({
   );
 }
 
-/** Fixed-height head. Transparent; a single 1px bottom divider. */
+/** Fixed-height head. Transparent; no bottom divider by default — the
+ *  full-width line under the heads read as noise across the window. */
 export function SurfaceHead({
   className,
   children,
-  divider = true,
+  divider = false,
 }: {
   className?: string;
   children: React.ReactNode;
@@ -102,11 +103,12 @@ export function SurfaceBody({
   );
 }
 
-/** Fixed-height foot. Transparent; a single 1px top divider. */
+/** Fixed-height foot. Transparent; no top divider by default (same
+ *  reasoning as the head: the line read as noise). */
 export function SurfaceFoot({
   className,
   children,
-  divider = true,
+  divider = false,
 }: {
   className?: string;
   children: React.ReactNode;

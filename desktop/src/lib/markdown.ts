@@ -42,7 +42,9 @@ function parseAlign(cell: string): "left" | "center" | "right" {
   return "left";
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+// Models routinely emit "###标题" without the space (and stray
+// closing hashes); accept both instead of leaking the markers.
+const HEADING_RE = /^\s{0,3}(#{1,6})\s*(.*\S.*)$/;
 const UL_RE = /^\s*[-*+]\s+(.*)$/;
 const OL_RE = /^\s*\d+[.)]\s+(.*)$/;
 const QUOTE_RE = /^\s*>\s?(.*)$/;
@@ -90,7 +92,7 @@ export function parseMarkdown(src: string): MdBlock[] {
       blocks.push({
         kind: "heading",
         level: heading[1].length,
-        text: heading[2].trim(),
+        text: heading[2].trim().replace(/\s+#+\s*$/, ""),
       });
       continue;
     }
@@ -131,6 +133,36 @@ export function parseMarkdown(src: string): MdBlock[] {
       continue;
     }
 
+    // Loose table: models often emit header + rows with no separator
+    // row at all. Accept when the first line looks table-like (starts
+    // with "|" or has >= 2 cells) and following pipe-lines match its
+    // cell count; require >= 2 body rows unless the header is
+    // explicitly pipe-led, so stray "|" in prose stays prose.
+    if (line.includes("|")) {
+      const headers = splitTableRow(line);
+      if (headers.length >= 2) {
+        const rawRows: string[][] = [];
+        let j = i + 1;
+        while (j < lines.length && lines[j].includes("|") && lines[j].trim() !== "") {
+          const cells = splitTableRow(lines[j]);
+          if (cells.length !== headers.length) break;
+          rawRows.push(cells);
+          j++;
+        }
+        if (rawRows.length >= 2 || (line.trim().startsWith("|") && rawRows.length >= 1)) {
+          flushText();
+          blocks.push({
+            kind: "table",
+            headers,
+            rows: rawRows,
+            aligns: headers.map(() => "left" as const),
+          });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
     const ul = UL_RE.exec(line);
     const ol = OL_RE.exec(line);
     if (ul || ol) {
@@ -162,32 +194,113 @@ export function parseMarkdown(src: string): MdBlock[] {
   return blocks;
 }
 
-/** Inline spans for a text block: `code`, **bold**, and [links](https://…). */
+/** Inline spans for a text block: `code`, **bold**, *italic*, ~~strike~~, [links](https://…). */
 export interface InlineSpan {
-  kind: "text" | "code" | "bold" | "link";
+  kind: "text" | "code" | "bold" | "italic" | "strike" | "link";
   value: string;
   href?: string;
 }
 
+/**
+ * Scanner-based inline parser, deliberately tolerant of sloppy model
+ * markdown (the failure mode that motivated it: raw `**` and `###`
+ * leaking into the transcript):
+ *  - closed **bold** may span single newlines inside a paragraph;
+ *  - an UNCLOSED `**` at a boundary (start, or after whitespace) bolds
+ *    the rest of the block instead of leaking the asterisks — during
+ *    streaming the closing marker simply hasn't arrived yet, and it
+ *    also covers models that forget to close a lead-in bold;
+ *  - empty `****` markers are dropped entirely;
+ *  - a stray `**` mid-word (e.g. multiplication) stays literal.
+ */
 export function parseInline(text: string): InlineSpan[] {
   const out: InlineSpan[] = [];
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push({ kind: "text", value: text.slice(last, m.index) });
-    const token = m[0];
-    if (token.startsWith("`")) {
-      out.push({ kind: "code", value: token.slice(1, -1) });
-    } else if (token.startsWith("[")) {
-      out.push({ kind: "link", value: m[2] ?? "", href: m[3] ?? "" });
-    } else {
-      out.push({ kind: "bold", value: token.slice(2, -2) });
+  let buf = "";
+  const flushText = () => {
+    if (buf) {
+      out.push({ kind: "text", value: buf });
+      buf = "";
     }
-    last = m.index + token.length;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+
+    if (ch === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end > i + 1 && !text.slice(i + 1, end).includes("\n")) {
+        flushText();
+        out.push({ kind: "code", value: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    if (ch === "[") {
+      const m = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/.exec(text.slice(i));
+      if (m) {
+        flushText();
+        out.push({ kind: "link", value: m[1] ?? "", href: m[2] ?? "" });
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    if (ch === "*" && text[i + 1] === "*") {
+      // Empty bold markers (****) are model noise — drop them.
+      if (text[i + 2] === "*" && text[i + 3] === "*") {
+        i += 4;
+        continue;
+      }
+      const start = i + 2;
+      const close = text.indexOf("**", start);
+      if (close > start && text.slice(start, close).trim() !== "") {
+        flushText();
+        out.push({ kind: "bold", value: text.slice(start, close) });
+        i = close + 2;
+        continue;
+      }
+      const atBoundary = i === 0 || /\s/.test(text[i - 1] ?? "");
+      if (
+        close === -1 &&
+        atBoundary &&
+        start < text.length &&
+        !/\s/.test(text[start] ?? "")
+      ) {
+        flushText();
+        out.push({ kind: "bold", value: text.slice(start) });
+        i = text.length;
+        continue;
+      }
+      buf += "**";
+      i += 2;
+      continue;
+    }
+
+    if (ch === "*") {
+      const close = text.indexOf("*", i + 1);
+      if (close > i + 1 && !text.slice(i + 1, close).includes("\n")) {
+        flushText();
+        out.push({ kind: "italic", value: text.slice(i + 1, close) });
+        i = close + 1;
+        continue;
+      }
+    }
+
+    if (ch === "~" && text[i + 1] === "~") {
+      const close = text.indexOf("~~", i + 2);
+      if (close > i + 2) {
+        flushText();
+        out.push({ kind: "strike", value: text.slice(i + 2, close) });
+        i = close + 2;
+        continue;
+      }
+    }
+
+    buf += ch;
+    i++;
   }
-  if (last < text.length) out.push({ kind: "text", value: text.slice(last) });
+  flushText();
   return out;
 }
 

@@ -14,6 +14,7 @@ const SOURCE_LABEL: Record<McpServerSummary["source"], string> = {
   user: "用户级",
   workbuddy: "WorkBuddy",
   codebuddy: "CodeBuddy",
+  bundled: "内置插件",
 };
 
 const INPUT_CLASS =
@@ -70,6 +71,19 @@ export function McpPanel() {
     }
   };
 
+  const install = async (s: McpServerSummary) => {
+    const ok =
+      (await adapter
+        .addMcpServer?.({ name: s.name, command: s.command, args: s.args })
+        .catch(() => false)) ?? false;
+    if (ok) {
+      toast.success(`已安装 ${s.name} 到当前工作区，下一轮对话可调用其工具`);
+      void load();
+    } else {
+      toast.error("安装失败");
+    }
+  };
+
   const remove = async (name: string) => {
     const ok = (await adapter.removeMcpServer?.(name).catch(() => false)) ?? false;
     if (ok) {
@@ -123,7 +137,7 @@ export function McpPanel() {
       <DockHead
         meta={
           servers ? (
-            <span className="text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+            <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
               {servers.length} 个已安装
             </span>
           ) : undefined
@@ -248,10 +262,11 @@ export function McpPanel() {
                 probing={probingName === s.name}
                 onProbe={() => void probe(s.name)}
                 onRemove={() => void remove(s.name)}
+                onInstall={() => void install(s)}
               />
             ))}
             <p className="m-0 px-2.5 py-2 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
-              连接状态只在点探测时实测（仅工作区配置可探测）；MCP 工具进入桌面会话的执行面仍在接入中。
+              连接状态只在点探测时实测（仅工作区配置可探测）；内置插件需点「安装到工作区」后其工具才会在会话中可用。
             </p>
           </>
         )}
@@ -265,11 +280,13 @@ function ServerRow({
   probing,
   onProbe,
   onRemove,
+  onInstall,
 }: {
   server: McpServerSummary;
   probing: boolean;
   onProbe: () => void;
   onRemove: () => void;
+  onInstall: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const statusText =
@@ -287,7 +304,8 @@ function ServerRow({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+        style={{ minHeight: "var(--sidebar-item-height)" }}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
       >
         <ChevronRight
           size={12}
@@ -306,7 +324,7 @@ function ServerRow({
             server.connected === false && "bg-[var(--color-danger)]",
           )}
         />
-        <span className="min-w-0 truncate text-[length:var(--font-size-section)] font-medium text-[var(--color-primary)]">
+        <span className="min-w-0 truncate text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
           {server.name}
         </span>
         <span className="shrink-0 rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
@@ -357,6 +375,11 @@ function ServerRow({
             >
               {probing ? "检测中…" : "检测连接"}
             </Button>
+            {server.source === "bundled" && (
+              <Button size="sm" variant="primary" onClick={onInstall}>
+                安装到工作区
+              </Button>
+            )}
             {isWorkspace ? (
               <button
                 type="button"

@@ -175,6 +175,17 @@ export const PERMISSIONS: PermissionOption[] = [
   { id: "full", label: "Full Access", hint: "无限制" },
 ];
 
+/**
+ * Prompt modes. The ONLY difference between minimal and expert is the
+ * system prompt: expert adds the server-side EXPERT_SECTION (严谨
+ * 执行准则); tools, permissions and models are untouched. Minimal is
+ * the historical default and stays byte-identical when no mode sent.
+ */
+export const MODES: PermissionOption[] = [
+  { id: "minimal", label: "极简", hint: "默认提示词" },
+  { id: "expert", label: "专家", hint: "严谨执行准则" },
+];
+
 export const REASONING_LEVELS = [
   { id: "low", label: "低" },
   { id: "medium", label: "中" },
@@ -186,6 +197,7 @@ export const DEFAULT_MODEL_ID = "deepseek-flash";
 export const DEFAULT_PROVIDER_ID = "deepseek";
 export const DEFAULT_PERMISSION_ID = "agent";
 export const DEFAULT_REASONING_ID = "high";
+export const DEFAULT_MODE_ID = "minimal";
 
 /** A persisted "always allow" rule as returned by the server policy. */
 export interface ApprovalRule {

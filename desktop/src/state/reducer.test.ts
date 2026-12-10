@@ -120,6 +120,61 @@ describe("reducer: streamed text", () => {
   });
 });
 
+describe("reducer: reasoning blocks stop streaming when the next phase begins", () => {
+  const reasoning = (messageId: string, delta: string, at: number) =>
+    ({
+      type: "message_delta",
+      sessionId: SESSION,
+      messageId,
+      role: "assistant",
+      channel: "reasoning",
+      delta,
+      at,
+    }) as const;
+
+  it("settles the previous reasoning block on a new block, tool call and text", () => {
+    let state = applyAll(boot(), [reasoning("r-1", "先想想", 0)]);
+    let blocks = state.nodes.filter((n) => n.kind === "reasoning");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.kind === "reasoning" && blocks[0].streaming).toBe(true);
+
+    // A rotated reasoning id ends the previous block.
+    state = applyAll(state, [reasoning("r-2", "再想想", 1)]);
+    blocks = state.nodes.filter((n) => n.kind === "reasoning");
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.kind === "reasoning" && blocks[0].streaming).toBe(false);
+    expect(blocks[1]?.kind === "reasoning" && blocks[1].streaming).toBe(true);
+
+    // A tool call ends thinking.
+    state = reducer(state, {
+      type: "tool_call_start",
+      sessionId: SESSION,
+      callId: "c-1",
+      name: "bash",
+      args: "{}",
+      at: 2,
+    });
+    blocks = state.nodes.filter((n) => n.kind === "reasoning");
+    expect(blocks.every((b) => b.kind !== "reasoning" || !b.streaming)).toBe(true);
+
+    // New thinking after the tool, then assistant text ends it again.
+    state = applyAll(state, [
+      reasoning("r-3", "结果出来了", 3),
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "a-1",
+        role: "assistant",
+        channel: "text",
+        delta: "完成。",
+        at: 4,
+      },
+    ]);
+    blocks = state.nodes.filter((n) => n.kind === "reasoning");
+    expect(blocks.every((b) => b.kind !== "reasoning" || !b.streaming)).toBe(true);
+  });
+});
+
 describe("reducer: approvals", () => {
   it("moves the session to awaiting_approval and resolves on decision", () => {
     let state = applyAll(boot(), [
@@ -198,6 +253,25 @@ describe("reducer: selection & provider config", () => {
     });
     expect(state.providerId).toBe("openai");
     expect(state.providerBaseURL).toBe("https://api.openai.com/v1");
+    // Prompt mode: only "expert" sticks; anything else is minimal.
+    state = reducer(state, { type: "ui/set_mode", modeId: "expert" });
+    expect(state.modeId).toBe("expert");
+    state = reducer(state, { type: "ui/set_mode", modeId: "bogus" });
+    expect(state.modeId).toBe("minimal");
+    // Default model: settable, blank ids ignored.
+    state = reducer(state, {
+      type: "ui/set_default_model",
+      providerId: "trae",
+      modelId: "glm-5.2",
+    });
+    expect(state.defaultProviderId).toBe("trae");
+    expect(state.defaultModelId).toBe("glm-5.2");
+    state = reducer(state, {
+      type: "ui/set_default_model",
+      providerId: "trae",
+      modelId: "  ",
+    });
+    expect(state.defaultModelId).toBe("glm-5.2");
   });
 
   it("ui/clear_nodes empties the timeline but keeps sessions", () => {
@@ -216,6 +290,45 @@ describe("reducer: selection & provider config", () => {
     expect(cleared.nodes).toEqual([]);
     expect(cleared.sessions[SESSION]).toBeDefined();
     expect(cleared.runStartedAt).toBeNull();
+  });
+
+  it("renames a session, drops its snippet, and toggles unread (cleared on select)", () => {
+    const withSnippet = reducer(boot(), {
+      type: "session_created",
+      sessionId: SESSION,
+      title: "旧标题",
+      project: "workspace",
+      cwd: "/ws",
+      model: "m",
+      snippet: "搜索残片",
+      at: 1,
+    });
+    const unread = reducer(withSnippet, {
+      type: "ui/unread_session",
+      sessionId: SESSION,
+      unread: true,
+    });
+    expect(unread.sessions[SESSION]?.unread).toBe(true);
+
+    const renamed = reducer(unread, {
+      type: "ui/rename_session",
+      sessionId: SESSION,
+      title: "  新标题  ",
+    });
+    expect(renamed.sessions[SESSION]?.title).toBe("新标题");
+    expect(renamed.sessions[SESSION]?.snippet).toBeUndefined();
+    expect(renamed.sessions[SESSION]?.unread).toBe(true);
+
+    const blank = reducer(renamed, {
+      type: "ui/rename_session",
+      sessionId: SESSION,
+      title: "   ",
+    });
+    expect(blank.sessions[SESSION]?.title).toBe("新标题");
+
+    const selected = reducer(renamed, { type: "ui/select_session", sessionId: SESSION });
+    expect(selected.activeId).toBe(SESSION);
+    expect(selected.sessions[SESSION]?.unread).toBe(false);
   });
 
   it("queues per-file annotations and clears them after sending", () => {

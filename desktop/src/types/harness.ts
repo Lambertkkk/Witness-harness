@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MODE_ID,
   DEFAULT_MODEL_ID,
   DEFAULT_PERMISSION_ID,
   DEFAULT_PROVIDER_ID,
@@ -56,6 +57,8 @@ export type HarnessEvent =
       tokensCached?: number;
       /** True until the first message lands (sidebar hides empty sessions). */
       empty?: boolean;
+      /** Server-side session log path (for "reveal in file manager"). */
+      file?: string;
       /** Make this session active immediately (default: only if none active). */
       activate?: boolean;
     }
@@ -133,6 +136,7 @@ export type HarnessEvent =
   | { type: "terminal_created"; terminalId: string; at: number }
   | { type: "terminal_closed"; terminalId: string }
   | { type: "terminal_activated"; terminalId: string }
+  | { type: "browser_open_requested" }
   | { type: "terminal_output"; terminalId: string; data: string; at: number }
   | {
       type: "error";
@@ -178,6 +182,8 @@ export interface PluginSummary {
   path: string;
   source: "workspace" | "user" | "bundled";
   provider?: PluginProviderInfo;
+  /** False when disabled in the Plugins panel (models not surfaced). */
+  enabled?: boolean;
 }
 
 /** One MCP server configured in .harness/mcp.json (env values never shown). */
@@ -193,7 +199,7 @@ export interface McpServerSummary {
   toolCount: number;
   error?: string;
   /** Config file this entry came from. */
-  source: "workspace" | "user" | "workbuddy" | "codebuddy";
+  source: "workspace" | "user" | "workbuddy" | "codebuddy" | "bundled";
 }
 
 export interface McpListResult {
@@ -335,6 +341,10 @@ export interface SessionSummary {
   archived?: boolean;
   /** No message yet — hidden from the sidebar until the first exchange. */
   empty?: boolean;
+  /** Server-side session log path, when the list provided one. */
+  file?: string;
+  /** Marked unread from the session menu (local-only, cleared on open). */
+  unread?: boolean;
   diff: DiffFile[];
   tokensIn: number;
   tokensOut: number;
@@ -356,6 +366,9 @@ export interface AppState {
   terminalIds: string[];
   /** The terminal the UI renders; newest created wins, user can switch. */
   activeTerminalId: string | null;
+  /** Monotonic counter: bumped when the model asks to drive the browser,
+   *  so the shell opens the browser panel (see App effect). */
+  browserOpenSeq: number;
   /** Sidebar filter: null means "all". */
   statusFilter: SessionStatus | null;
   projectFilter: string | null;
@@ -372,6 +385,14 @@ export interface AppState {
   providerId: string;
   /** Reasoning effort level id (low/medium/high/max); sent with each prompt. */
   reasoningId: string;
+  /** Prompt mode id (minimal/expert); sent with each prompt. Expert adds
+   *  the server-side expert prompt section — the only difference. */
+  modeId: string;
+  /** Default model for NEW sessions (Settings → 模型服务可设).
+   *  The composer selection (modelId) still governs prompts in
+   *  already-open sessions; setting a default also selects it. */
+  defaultModelId: string;
+  defaultProviderId: string;
   /** Custom endpoint URL override for the selected provider ("" = preset default). */
   providerBaseURL: string;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
@@ -405,6 +426,7 @@ export const EMPTY_STATE: AppState = {
   terminals: {},
   terminalIds: [],
   activeTerminalId: null,
+  browserOpenSeq: 0,
   statusFilter: null,
   projectFilter: null,
   theme: "light",
@@ -415,6 +437,9 @@ export const EMPTY_STATE: AppState = {
   permissionId: DEFAULT_PERMISSION_ID,
   providerId: DEFAULT_PROVIDER_ID,
   reasoningId: DEFAULT_REASONING_ID,
+  modeId: DEFAULT_MODE_ID,
+  defaultModelId: DEFAULT_MODEL_ID,
+  defaultProviderId: DEFAULT_PROVIDER_ID,
   providerBaseURL: "",
   annotations: {},
   sidebarCollapsed: false,

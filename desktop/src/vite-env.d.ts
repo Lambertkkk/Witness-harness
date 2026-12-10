@@ -1,5 +1,13 @@
 /// <reference types="vite/client" />
 
+export interface BrowserViewState {
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
 /** Preload bridge exposed by electron/preload.cjs via contextBridge. */
 export interface WitnessBridge {
   send: (line: string) => void;
@@ -19,6 +27,43 @@ export interface WitnessBridge {
   pickDirectory?: () => Promise<string | null>;
   /** Open a local file in its OS default application; resolves to "" on success. */
   openPath?: (target: string) => Promise<string>;
+  /** Open an http(s) URL in the OS default browser. */
+  openExternal?: (url: string) => Promise<void>;
+  /** Reveal a local file in the OS file manager (session menu). */
+  revealPath?: (target: string) => Promise<void>;
+  /** Native file picker for voice settings (whisper-cli exe / ggml model). */
+  pickFile?: (kind: "bin" | "model") => Promise<string | null>;
+  /** Local dictation: WAV bytes → whisper.cpp transcript (main process). */
+  voiceTranscribe?: (args: {
+    data: ArrayBuffer;
+    binPath?: string;
+    modelPath?: string;
+  }) => Promise<{ text: string }>;
+  /** Download the default base whisper model into userData/models. */
+  voiceDownloadModel?: () => Promise<{ path: string; size: number; exists?: boolean }>;
+  /** Resolve/check whisper binary + model availability. */
+  voiceStatus?: (args: {
+    binPath?: string;
+    modelPath?: string;
+  }) => Promise<{
+    binPath: string;
+    binFound: boolean;
+    modelPath: string;
+    modelFound: boolean;
+    defaultModelPath: string;
+  }>;
+  onVoiceModelProgress?: (
+    cb: (p: { received: number; total: number }) => void,
+  ) => () => void;
+  /** Embedded browser control op (navigate/snapshot/eval/screenshot/…). */
+  browserControl?: (op: string, args?: Record<string, unknown>) => Promise<unknown>;
+  /** Position the embedded browser view over the panel viewport. */
+  browserSetBounds?: (
+    bounds: { x: number; y: number; width: number; height: number },
+    visible?: boolean,
+  ) => void;
+  browserState?: () => Promise<BrowserViewState>;
+  onBrowserState?: (cb: (state: BrowserViewState) => void) => () => void;
 }
 
 declare global {

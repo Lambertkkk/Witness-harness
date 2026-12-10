@@ -1,4 +1,4 @@
-import { Plus, Terminal, X } from "lucide-react";
+import { PanelBottom, PanelRight, Plus, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Select as UiSelect } from "../ui/select";
 import { DockHead } from "./DockHead";
@@ -23,7 +23,19 @@ const SHELLS = [
  * its xterm instance and writes whatever the store has buffered for `term-1`;
  * it never synthesizes output.
  */
-export function TerminalPanel() {
+export type TerminalPlacement = "dock" | "bottom";
+
+export function TerminalPanel({
+  placement = "dock",
+  onPlacementChange,
+  onCloseBottom,
+}: {
+  /** Where the shell currently hosts this panel (right dock or bottom bar). */
+  placement?: TerminalPlacement;
+  onPlacementChange?: (where: TerminalPlacement) => void;
+  /** Present only in bottom placement: collapses the bottom bar. */
+  onCloseBottom?: () => void;
+} = {}) {
   const { state, dispatch, adapter } = useHarness();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ write: (d: string) => void; dispose: () => void } | null>(
@@ -175,6 +187,27 @@ export function TerminalPanel() {
         }
         actions={
           <>
+            <IconButton
+              label="在底部打开"
+              title="底部面板"
+              icon={PanelBottom}
+              iconSize="sm"
+              active={placement === "bottom"}
+              pressed={placement === "bottom"}
+              onClick={() => onPlacementChange?.("bottom")}
+            />
+            <IconButton
+              label="在右侧打开"
+              title="右侧面板"
+              icon={PanelRight}
+              iconSize="sm"
+              active={placement === "dock"}
+              pressed={placement === "dock"}
+              onClick={() => onPlacementChange?.("dock")}
+            />
+            {onCloseBottom && (
+              <IconButton label="关闭底部终端" icon={X} iconSize="sm" onClick={onCloseBottom} />
+            )}
             <IconButton
               label="新建终端"
               icon={Plus}

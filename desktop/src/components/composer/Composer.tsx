@@ -1,4 +1,4 @@
-import { CornerDownLeft, Database, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
+import { Database, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { estimateTokens, formatElapsed, formatTokens } from "../../lib/format";
@@ -13,9 +13,10 @@ import type { PanelId } from "../workpanel/WorkPanel";
 import { toast } from "sonner";
 import { addAttachmentsGated, appendAttachments, filesToPaths } from "./attachments";
 import { AttachmentChips } from "./AttachmentChips";
+import { VoiceButton } from "./VoiceButton";
+import { useVoiceInput } from "../../hooks/useVoiceInput";
 import { SlashMenu } from "./SlashMenu";
-import { ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
-import { providerOfModel } from "../../lib/customModels";
+import { ModeMenuButton, ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
 import { modelSupportsImages } from "../../lib/models";
 import { usePluginProviders } from "../../lib/pluginProviders";
 
@@ -36,7 +37,7 @@ function StatRow({
       </dt>
       <dd
         className={cn(
-          "m-0 font-code text-[length:var(--font-size-meta)] tabular-nums",
+          "m-0 tabular-nums text-[length:var(--font-size-meta)]",
           strong ? "text-[var(--color-primary)]" : "text-[var(--color-secondary)]",
         )}
       >
@@ -73,6 +74,18 @@ export function Composer({
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { push: pushHistory, recall, navIndex } = usePromptHistory();
+  // Dictation: spoken text anchors to whatever was already typed.
+  const voiceBaseRef = useRef("");
+  const {
+    phase: voicePhase,
+    toggle: toggleVoice,
+    stop: stopVoice,
+  } = useVoiceInput((spoken) => setValue(voiceBaseRef.current + spoken));
+  const onToggleVoice = () => {
+    if (voicePhase === "idle") voiceBaseRef.current = value;
+    toggleVoice();
+    areaRef.current?.focus();
+  };
 
   const running = state.runStartedAt !== null;
   const connected = state.connection === "open";
@@ -123,13 +136,14 @@ export function Composer({
           notes.map((n) => `- ${p}${n.line !== undefined ? `:L${n.line}` : ""}: ${n.text}`),
         ).join("\n")}`
       : "";
+    stopVoice();
     adapter.sendPrompt(text + annBlock, attachments);
     if (annEntries.length) dispatch({ type: "ui/clear_annotations" });
     pushHistory(text);
     setValue("");
     setAttachments([]);
     setMenu(null);
-  }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages]);
+  }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages, stopVoice]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu) {
@@ -332,27 +346,32 @@ export function Composer({
           placeholder={running ? "运行中，可继续输入下一轮" : "描述任务，按 ↑ 调出历史记录"}
           aria-label="输入任务"
           className={cn(
-            "block w-full resize-none bg-transparent px-3.5 py-2 text-[length:var(--font-size-body)] leading-relaxed",
+            "block w-full resize-none bg-transparent px-3 py-2 text-[length:var(--font-size-body)] leading-relaxed",
             "text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:outline-none",
           )}
-          style={{ minHeight: 36, maxHeight: 200, fieldSizing: "content" } as React.CSSProperties}
+          style={{ minHeight: 34, maxHeight: 200, fieldSizing: "content" } as React.CSSProperties}
         />
 
-        <div className="flex items-center gap-1 px-2 pb-2">
+        <div className="flex items-center gap-1.5 px-3 pb-2.5">
           <IconButton
             label="附加文件"
             icon={Plus}
             className="rounded-full"
+            style={{ width: 30, height: 30 }}
             onClick={() => fileInputRef.current?.click()}
           />
           <PermissionMenuButton
-            withIcon
             currentId={state.permissionId}
             onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
-            className="h-8 shrink-0 rounded-full px-2 text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+            className="h-7.5 shrink-0 rounded-full border border-[var(--color-line-strong)] px-3 text-[var(--color-primary)] transition-colors hover:bg-[var(--color-hover)]"
+          />
+          <ModeMenuButton
+            currentId={state.modeId}
+            onSelect={(id) => dispatch({ type: "ui/set_mode", modeId: id })}
+            className="h-7.5 shrink-0 rounded-full border border-[var(--color-line-strong)] px-3 text-[var(--color-primary)] transition-colors hover:bg-[var(--color-hover)]"
           />
 
-          <span className="font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
+          <span className="tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
             {tokens > 0 ? `${formatTokens(tokens)} tok` : ""}
           </span>
 
@@ -360,29 +379,27 @@ export function Composer({
               composer, then the always-present send button; while running a
               stop button sits beside it and sending queues as a follow-up. */}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap text-[length:var(--font-size-caption)] text-[var(--color-muted)] xl:flex">
-              <CornerDownLeft size={10} />
-              <span>发送</span>
-              <span className="opacity-40">·</span>
-              <span>Shift</span>
-              <CornerDownLeft size={10} />
-              <span>换行</span>
-            </span>
+            <VoiceButton phase={voicePhase} onToggle={onToggleVoice} />
 
             <ModelMenuButton
               currentId={state.modelId}
+              providerId={state.providerId}
               reasoningId={state.reasoningId}
               onReasoningChange={(id) => dispatch({ type: "ui/set_reasoning", reasoningId: id })}
-              onSelect={(id) => {
+              onSelect={(id, provId) => {
                 dispatch({ type: "ui/set_model", modelId: id });
-                const p = providerOfModel(id);
-                if (p && p !== state.providerId) {
-                  dispatch({ type: "ui/set_provider_config", providerId: p, baseURL: "" });
+                if (provId && provId !== state.providerId) {
+                  const plugin = pluginPresets.find((p) => p.id === provId);
+                  dispatch({
+                    type: "ui/set_provider_config",
+                    providerId: provId,
+                    baseURL: plugin?.baseURL ?? "",
+                  });
                 }
               }}
               align="end"
               side="top"
-              className="h-8 rounded-full px-2"
+              className="h-7.5 rounded-full px-2.5"
             />
 
             {running && (
@@ -391,7 +408,7 @@ export function Composer({
                 onClick={() => adapter.cancel()}
                 aria-label="中断运行"
                 title="中断运行"
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--color-active)] text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+                className="grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full bg-[var(--color-active)] text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
               >
                 <Square size={11} className="fill-current" />
               </button>
@@ -404,7 +421,7 @@ export function Composer({
               aria-label="发送"
               title={connected ? "发送" : "未连接，发送不可用"}
               className={cn(
-                "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
+                "grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
                 value.trim() && connected
                   ? "bg-[var(--color-accent)] text-[var(--color-base)] shadow-[var(--shadow-card)] hover:opacity-90"
                   : "bg-[var(--color-active)] text-[var(--color-muted)]",
@@ -416,14 +433,14 @@ export function Composer({
         </div>
       </div>
 
-      <div className="mx-auto mt-1.5 flex w-full max-w-[var(--transcript-max)] items-center gap-3 px-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+      <div className="mx-auto mt-2 flex w-full max-w-[var(--transcript-max)] items-center gap-3 px-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
         <span className="flex items-center gap-1">
           <Command size={9} />
           {modLabel}K 命令面板
         </span>
         {!connected && <span className="text-[var(--color-warning)]">未连接</span>}
         {running && state.runStartedAt && (
-          <span className="font-code tabular-nums">
+          <span className="tabular-nums">
             运行中 {formatElapsed(state.runStartedAt, Date.now())}
           </span>
         )}
@@ -444,7 +461,7 @@ export function Composer({
                 ? `${Math.round(n / 1000)}k`
                 : formatTokens(n);
           const statBtn =
-            "flex items-center gap-1.5 rounded-[var(--radius-chip)] px-1 py-0.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:text-[var(--color-primary)]";
+            "flex items-center gap-1.5 rounded-[var(--radius-chip)] px-1 py-0.5 text-[length:var(--font-size-caption)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:text-[var(--color-primary)]";
           return (
             <div ref={statsRef} className="relative ml-auto hidden shrink-0 md:block">
               <div className="flex items-center gap-4 whitespace-nowrap">
@@ -458,7 +475,7 @@ export function Composer({
                   onClick={() => setStatsOpen((v) => (v === "activity" ? null : "activity"))}
                 >
                   <RotateCcw
-                    size={13}
+                    size={12}
                     strokeWidth={1.5}
                     aria-hidden
                     className="shrink-0 text-[var(--color-muted)]"
@@ -485,7 +502,7 @@ export function Composer({
                   onClick={() => setStatsOpen((v) => (v === "usage" ? null : "usage"))}
                 >
                   <Database
-                    size={13}
+                    size={12}
                     strokeWidth={1.5}
                     aria-hidden
                     className="shrink-0 text-[var(--color-muted)]"
