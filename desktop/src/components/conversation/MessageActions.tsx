@@ -6,6 +6,9 @@ import { ActionCluster, CopyAction } from "../../ui/composites/ActionCluster";
  * Hover-revealed actions for a message. The reveal and the copy feedback come
  * from the L2 cluster, so a message's actions behave exactly like a code
  * block's: invisible at rest, present on hover and on keyboard focus.
+ * The row pulls the following content up by 8px (-mb-2): at rest it is
+ * mostly empty space, and uncapped it left a dead band between the
+ * message text and whatever follows (activity rows, next turn).
  */
 export function MessageActions({
   text,
@@ -29,7 +32,7 @@ export function MessageActions({
   return (
     // `group` is what ActionCluster's reveal hangs off — the message root is a
     // *named* group (`group/msg`), which `group-hover:` does not match.
-    <div className="group flex h-5 items-center gap-0.5">
+    <div className="group -mb-2 flex h-5 items-center gap-0.5">
       {at !== undefined && (
         <span className="mr-1 text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
           {formatTimestamp(at)}

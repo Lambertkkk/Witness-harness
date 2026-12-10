@@ -33,8 +33,14 @@ export interface AdapterCommands {
   /** Persisted always-allow approval rules (Settings management). */
   listApprovalRules?(): Promise<ApprovalRule[]>;
   revokeApprovalRule?(key: string): Promise<boolean>;
-  /** Restart the PTY with a chosen shell (undefined = server default). */
-  restartTerminal?(shell?: string): void;
+  /** Restart a PTY (default: most recent) with a chosen shell. */
+  restartTerminal?(shell?: string, terminalId?: string): void;
+  /** Create the first PTY if none exists (panel mount); resolves its id. */
+  ensureTerminal?(): Promise<string | null>;
+  /** Always create a new PTY tab; resolves its id (null on failure). */
+  createTerminal?(shell?: string): Promise<string | null>;
+  /** Close one PTY tab and forget it locally. */
+  closeTerminal?(terminalId: string): void;
   /** Full-text search over persisted sessions; absent = title-only search. */
   searchSessions?(query: string): Promise<SessionSearchHit[]>;
   /** Start a fresh session (optionally in another workspace directory). */

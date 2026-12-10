@@ -10,11 +10,14 @@ import { IconButton } from "../../ui/primitives/IconButton";
 import { MentionMenu } from "./MentionMenu";
 import type { PanelId } from "../workpanel/WorkPanel";
 
-import { appendAttachments, filesToPaths } from "./attachments";
+import { toast } from "sonner";
+import { addAttachmentsGated, appendAttachments, filesToPaths } from "./attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { SlashMenu } from "./SlashMenu";
 import { ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
 import { providerOfModel } from "../../lib/customModels";
+import { modelSupportsImages } from "../../lib/models";
+import { usePluginProviders } from "../../lib/pluginProviders";
 
 /** One label/value line inside the footer stats popovers. */
 function StatRow({
@@ -53,6 +56,15 @@ export function Composer({
   const { state, adapter, dispatch } = useHarness();
   const [value, setValue] = useState("");
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
+  // Image intake gate: known text-only models refuse image attachments
+  // here (DSH's image.modelUnsupported posture) instead of the model
+  // later guessing at a bare file path. Unknown capability passes.
+  const pluginPresets = usePluginProviders();
+  const supportsImages = modelSupportsImages(
+    state.modelId,
+    state.providerId,
+    pluginPresets,
+  );
   const [menu, setMenu] = useState<null | "mention" | "slash">(null);
   const [menuQuery, setMenuQuery] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -101,6 +113,10 @@ export function Composer({
     const text = value.trim();
     // While running, sending queues a follow-up turn (server-side queue).
     if (!text || !connected) return;
+    if (supportsImages === false && attachments.some((a) => a.kind === "image")) {
+      toast.error("当前模型不支持图片，请切换支持图片的模型");
+      return;
+    }
     const annEntries = Object.entries(state.annotations).filter(([, notes]) => notes.length);
     const annBlock = annEntries.length
       ? `\n\n对以下文件的批注：\n${annEntries.flatMap(([p, notes]) =>
@@ -113,7 +129,7 @@ export function Composer({
     setValue("");
     setAttachments([]);
     setMenu(null);
-  }, [value, attachments, connected, adapter, state.annotations, dispatch]);
+  }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu) {
@@ -212,7 +228,11 @@ export function Composer({
   };
 
   const addPaths = (paths: string[]) => {
-    setAttachments((prev) => appendAttachments(prev, paths));
+    const { next, blockedImages } = addAttachmentsGated(attachments, paths, supportsImages);
+    if (blockedImages) {
+      toast.error("当前模型不支持图片，请切换支持图片的模型");
+    }
+    setAttachments(next);
   };
 
   const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {

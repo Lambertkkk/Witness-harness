@@ -1,0 +1,43 @@
+// electron-builder afterPack hook: verify the staged server survived
+// packaging intact. electron-builder silently drops `node_modules`
+// directories from extraResources, which is why node-pty ships under
+// `external/` — if a future staging change regresses that, the packaged
+// app would otherwise only fail later with "Cannot find module
+// 'node-pty'" when the user opens a terminal. Fail the build instead.
+const { existsSync, readdirSync } = require("node:fs");
+const path = require("node:path");
+
+function hasNativeBinary(pkgDir) {
+  const releaseDir = path.join(pkgDir, "build", "Release");
+  try {
+    if (readdirSync(releaseDir).some((f) => f.endsWith(".node"))) return true;
+  } catch {
+    /* no build/Release — fall through to prebuilds */
+  }
+  const prebuildsDir = path.join(pkgDir, "prebuilds");
+  try {
+    return readdirSync(prebuildsDir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = async function afterPack(context) {
+  const appOutDir = context.appOutDir;
+  if (!appOutDir) return;
+  const candidates = [
+    path.join(appOutDir, "resources", "server"),
+    path.join(appOutDir, "Contents", "Resources", "server"),
+  ];
+  const serverDir = candidates.find((p) => existsSync(path.join(p, "dist", "server", "cli.js")));
+  if (!serverDir) return; // different layout/platform — nothing to verify
+  const ptyPkg = path.join(serverDir, "external", "node-pty");
+  if (!existsSync(path.join(ptyPkg, "package.json")) || !hasNativeBinary(ptyPkg)) {
+    throw new Error(
+      `[after-pack] packaged server is missing external/node-pty (package.json/native binary) ` +
+        `under ${serverDir} — electron-builder dropped it again; ` +
+        `check scripts/stage-server.mjs staging destination`,
+    );
+  }
+  console.log(`[after-pack] bundled server OK (node-pty at ${ptyPkg})`);
+};

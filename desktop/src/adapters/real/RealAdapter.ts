@@ -303,9 +303,12 @@ export class RealAdapter implements HarnessAdapter {
   private preferredShell?: string;
   private reconnectAttempts = 0;
   private stopped = false;
-  /** Real PTY session id; created lazily when the terminal panel is first used. */
-  private terminalId: string | null = null;
-  private terminalPending = false;
+  /** Live PTY ids created through this adapter (panel tabs). */
+  private terminalIds = new Set<string>();
+  /** Most recently created PTY id (default restart/input fallback). */
+  private lastTerminalId: string | null = null;
+  /** In-flight terminal/create, shared so rapid clicks spawn one PTY. */
+  private terminalCreatePending: Promise<string | null> | null = null;
   private ids = new MessageAssembler();
 
   start(emit: (e: HarnessEvent) => void): void {
@@ -346,17 +349,19 @@ export class RealAdapter implements HarnessAdapter {
 
   stop(): void {
     this.stopped = true;
-    // Release the server-side PTY so the shell does not outlive the client.
-    if (this.terminalId) {
+    // Release every server-side PTY so shells do not outlive the client.
+    for (const terminalId of this.terminalIds) {
       window.witness?.send(
         JSON.stringify({
           id: this.nextId++,
           method: "terminal/close",
-          params: { terminalId: this.terminalId },
+          params: { terminalId },
         }),
       );
-      this.terminalId = null;
     }
+    this.terminalIds.clear();
+    this.lastTerminalId = null;
+    this.terminalCreatePending = null;
     this.unlisten?.();
     this.unlisten = null;
     this.exitUnlisten?.();
@@ -392,8 +397,16 @@ export class RealAdapter implements HarnessAdapter {
         : text,
       at: Date.now(),
     });
-    const extra = attachments.length
-      ? `\n\n附加上下文：${attachments.map((a) => a.path).join(", ")}`
+    // Non-image attachments travel as path references (the model reads
+    // them through its file tools). Images travel as server-resolved
+    // content blocks: the server reads the bytes and the model adapter
+    // either sends them as vision input or substitutes DSH-style
+    // "[image omitted …]" text when the model is text-only — sending
+    // only a path made models guess at screenshots via OCR scripts.
+    const fileAttachments = attachments.filter((a) => a.kind !== "image");
+    const imageAttachments = attachments.filter((a) => a.kind === "image");
+    const extra = fileAttachments.length
+      ? `\n\n附加上下文：${fileAttachments.map((a) => a.path).join(", ")}`
       : "";
     // Model/permission selection lives in the store and is mirrored to
     // localStorage prefs; the transport reads it from there so it stays
@@ -402,6 +415,15 @@ export class RealAdapter implements HarnessAdapter {
     void this.request("session/prompt", {
       sessionId: this.sessionId,
       text: text + extra,
+      ...(imageAttachments.length
+        ? {
+            attachments: imageAttachments.map((a) => ({
+              kind: "image",
+              path: a.path,
+              name: a.name,
+            })),
+          }
+        : {}),
       ...(prefs.modelId ? { model: prefs.modelId } : {}),
       ...(prefs.providerId ? { provider: prefs.providerId } : {}),
       ...(prefs.permissionId ? { permission: prefs.permissionId } : {}),
@@ -533,7 +555,16 @@ export class RealAdapter implements HarnessAdapter {
                     const mm = m as Record<string, unknown>;
                     const mid = String(mm.id ?? "");
                     return mid
-                      ? [{ id: mid, label: String(mm.label ?? mid), hint: String(mm.hint ?? "") }]
+                      ? [
+                          {
+                            id: mid,
+                            label: String(mm.label ?? mid),
+                            hint: String(mm.hint ?? ""),
+                            ...(typeof mm.supportsImages === "boolean"
+                              ? { supportsImages: mm.supportsImages }
+                              : {}),
+                          },
+                        ]
                       : [];
                   })
                 : [],
@@ -723,17 +754,27 @@ export class RealAdapter implements HarnessAdapter {
     });
   }
 
+  /** Resolve the addressed PTY, falling back to the most recent one. */
+  private resolveTerminalId(terminalId?: string): string | null {
+    if (terminalId && this.terminalIds.has(terminalId)) return terminalId;
+    return this.lastTerminalId && this.terminalIds.has(this.lastTerminalId)
+      ? this.lastTerminalId
+      : null;
+  }
+
   terminalInput(terminalId: string, data: string): void {
-    if (!this.terminalId) {
-      this.ensureTerminal();
+    const target = this.resolveTerminalId(terminalId);
+    if (!target) {
+      void this.ensureTerminal();
       return;
     }
-    void this.request("terminal/input", { terminalId: this.terminalId, data });
+    void this.request("terminal/input", { terminalId: target, data });
   }
 
   terminalResize(terminalId: string, cols: number, rows: number): void {
-    if (!this.terminalId) return;
-    void this.request("terminal/resize", { terminalId: this.terminalId, cols, rows });
+    const target = this.resolveTerminalId(terminalId);
+    if (!target) return;
+    void this.request("terminal/resize", { terminalId: target, cols, rows });
   }
 
   async listApprovalRules(): Promise<ApprovalRule[]> {
@@ -762,27 +803,38 @@ export class RealAdapter implements HarnessAdapter {
     return (m.result as { ok?: unknown } | undefined)?.ok === true;
   }
 
-  /** Restart the PTY with a chosen shell (undefined = server default). */
-  restartTerminal(shell?: string): void {
+  /** Restart one PTY (default: most recent) with a chosen shell. */
+  restartTerminal(shell?: string, terminalId?: string): void {
     this.preferredShell = shell || undefined;
-    if (this.terminalId) {
-      void this.request("terminal/close", { terminalId: this.terminalId });
-      this.terminalId = null;
-      this.terminalPending = false;
-    }
-    this.ensureTerminal();
+    const target = this.resolveTerminalId(terminalId);
+    if (target) this.closeTerminal(target);
+    void this.createTerminal(shell);
   }
 
-  /** Create the server-side PTY once, then announce it to the UI. */
-  ensureTerminal(): void {
-    if (this.terminalId || this.terminalPending) return;
-    this.terminalPending = true;
-    void this.request("terminal/create", {
-      cols: 80,
-      rows: 24,
-      ...(this.preferredShell ? { shell: this.preferredShell } : {}),
-    }).then((m) => {
-      this.terminalPending = false;
+  /** Close one PTY tab locally and on the server (idempotent). */
+  closeTerminal(terminalId: string): void {
+    if (!this.terminalIds.has(terminalId)) return;
+    this.terminalIds.delete(terminalId);
+    if (this.lastTerminalId === terminalId) {
+      this.lastTerminalId = [...this.terminalIds].at(-1) ?? null;
+    }
+    this.emit?.({ type: "terminal_closed", terminalId });
+    void this.request("terminal/close", { terminalId });
+  }
+
+  /**
+   * Always spawn a new server-side PTY and announce it (reducer makes it
+   * the active tab). Concurrent calls share one in-flight creation.
+   */
+  createTerminal(shell?: string): Promise<string | null> {
+    if (this.terminalCreatePending) return this.terminalCreatePending;
+    const run = (async (): Promise<string | null> => {
+      const effectiveShell = shell ?? this.preferredShell;
+      const m = await this.request("terminal/create", {
+        cols: 80,
+        rows: 24,
+        ...(effectiveShell ? { shell: effectiveShell } : {}),
+      });
       const result = m.result as { terminalId?: string } | undefined;
       if (!result?.terminalId) {
         // Keep the server's own message: "node-pty unavailable" is actionable,
@@ -795,15 +847,30 @@ export class RealAdapter implements HarnessAdapter {
           retryable: true,
           at: Date.now(),
         });
-        return;
+        return null;
       }
-      this.terminalId = result.terminalId;
+      this.terminalIds.add(result.terminalId);
+      this.lastTerminalId = result.terminalId;
       this.emit?.({
         type: "terminal_created",
         terminalId: result.terminalId,
         at: Date.now(),
       });
+      return result.terminalId;
+    })();
+    this.terminalCreatePending = run;
+    void run.finally(() => {
+      if (this.terminalCreatePending === run) this.terminalCreatePending = null;
     });
+    return run;
+  }
+
+  /** Create the first PTY when none exists (panel mount); else no-op. */
+  ensureTerminal(): Promise<string | null> {
+    if (this.terminalIds.size > 0) {
+      return Promise.resolve(this.lastTerminalId ?? [...this.terminalIds][0] ?? null);
+    }
+    return this.createTerminal();
   }
 
   /* ---------------- internals ---------------- */
@@ -816,8 +883,9 @@ export class RealAdapter implements HarnessAdapter {
     }
     this.pending.clear();
     this.sessionId = null;
-    this.terminalId = null;
-    this.terminalPending = false;
+    this.terminalIds.clear();
+    this.lastTerminalId = null;
+    this.terminalCreatePending = null;
     this.scheduleReconnect();
   }
 
@@ -1037,7 +1105,7 @@ export class RealAdapter implements HarnessAdapter {
       const params = msg.params ?? {};
       emit({
         type: "terminal_output",
-        terminalId: String(params.terminalId ?? this.terminalId ?? "term-1"),
+        terminalId: String(params.terminalId ?? this.lastTerminalId ?? "term-1"),
         data: String(params.data ?? ""),
         at: Date.now(),
       });
@@ -1048,7 +1116,7 @@ export class RealAdapter implements HarnessAdapter {
       const params = msg.params ?? {};
       emit({
         type: "terminal_output",
-        terminalId: String(params.terminalId ?? this.terminalId ?? "term-1"),
+        terminalId: String(params.terminalId ?? this.lastTerminalId ?? "term-1"),
         data: `\r\n\x1b[38;5;245m[进程退出，code=${String(params.code ?? 0)}]\x1b[0m\r\n`,
         at: Date.now(),
       });

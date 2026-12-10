@@ -12,6 +12,11 @@ directories:
   output: release
   buildResources: build
 
+# Fail the build if the staged server (incl. external/node-pty) did not
+# survive packaging — electron-builder drops node_modules from
+# extraResources, so the native dep ships under external/ instead.
+afterPack: ./scripts/after-pack.cjs
+
 files:
   - dist/**
   - electron/**

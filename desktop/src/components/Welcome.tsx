@@ -14,7 +14,14 @@ import {
 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { MentionMenu } from "./composer/MentionMenu";
-import { appendAttachments, filesToPaths } from "./composer/attachments";
+import { toast } from "sonner";
+import {
+  addAttachmentsGated,
+  appendAttachments,
+  filesToPaths,
+} from "./composer/attachments";
+import { modelSupportsImages } from "../lib/models";
+import { usePluginProviders } from "../lib/pluginProviders";
 import { AttachmentChips } from "./composer/AttachmentChips";
 import type { FileAttachment } from "../types/harness";
 import { useHarness } from "../state/store";
@@ -44,6 +51,12 @@ export function Welcome() {
   const [mentionOpen, setMentionOpen] = useState(false);
   const [menuQuery, setMenuQuery] = useState("");
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
+  const pluginPresets = usePluginProviders();
+  const supportsImages = modelSupportsImages(
+    state.modelId,
+    state.providerId,
+    pluginPresets,
+  );
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -78,7 +91,11 @@ export function Welcome() {
   const canSend = value.trim().length > 0 || attachments.length > 0;
 
   const addPaths = (paths: string[]) => {
-    setAttachments((prev) => appendAttachments(prev, paths));
+    const { next, blockedImages } = addAttachmentsGated(attachments, paths, supportsImages);
+    if (blockedImages) {
+      toast.error("当前模型不支持图片，请切换支持图片的模型");
+    }
+    setAttachments(next);
   };
 
   const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,6 +144,10 @@ export function Welcome() {
   const submit = () => {
     const text = value.trim();
     if (!text && !attachments.length) return;
+    if (supportsImages === false && attachments.some((a) => a.kind === "image")) {
+      toast.error("当前模型不支持图片，请切换支持图片的模型");
+      return;
+    }
     // A prompt with only attachments still needs text for the server;
     // the attachment paths ride along in the adapter payload either way.
     adapter.sendPrompt(text || "请查看附加文件", attachments);

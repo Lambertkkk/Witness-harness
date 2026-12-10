@@ -131,6 +131,8 @@ export type HarnessEvent =
       at: number;
     }
   | { type: "terminal_created"; terminalId: string; at: number }
+  | { type: "terminal_closed"; terminalId: string }
+  | { type: "terminal_activated"; terminalId: string }
   | { type: "terminal_output"; terminalId: string; data: string; at: number }
   | {
       type: "error";
@@ -161,7 +163,7 @@ export interface PluginProviderInfo {
   keyEnv: string;
   keyHint: string;
   keyUrl: string;
-  models: Array<{ id: string; label: string; hint: string }>;
+  models: Array<{ id: string; label: string; hint: string; supportsImages?: boolean }>;
   /** Local login-file credential source (token resolved server-side). */
   auth?: { file: string; format: "raw" | "json"; field?: string };
   /** True when the auth file exists on this machine right now. */
@@ -211,7 +213,7 @@ export interface FileReadResult {
 export interface FileAttachment {
   path: string;
   name: string;
-  kind: "file" | "folder";
+  kind: "file" | "folder" | "image";
 }
 
 export interface TextBlock {
@@ -350,7 +352,9 @@ export interface AppState {
   nodes: ConversationNode[];
   /** Terminal buffers keyed by terminalId. */
   terminals: Record<string, string[]>;
-  /** The terminal the UI should render; the first one created wins. */
+  /** Created PTY ids in creation order (panel tabs); excludes mirror buffers. */
+  terminalIds: string[];
+  /** The terminal the UI renders; newest created wins, user can switch. */
   activeTerminalId: string | null;
   /** Sidebar filter: null means "all". */
   statusFilter: SessionStatus | null;
@@ -399,6 +403,7 @@ export const EMPTY_STATE: AppState = {
   activeId: null,
   nodes: [],
   terminals: {},
+  terminalIds: [],
   activeTerminalId: null,
   statusFilter: null,
   projectFilter: null,

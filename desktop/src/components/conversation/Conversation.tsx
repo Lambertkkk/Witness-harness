@@ -116,7 +116,11 @@ function ActivityGroup({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div>
+    // Negative margins tighten this row against the transcript's uniform
+    // 12px gap: activity sits *inside* the turn's prose flow, so the
+    // prose above and below it should stay close (user-turn boundaries
+    // keep the full gap).
+    <div className="-my-1.5">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -137,7 +141,7 @@ function ActivityGroup({
         />
       </button>
       {open && (
-        <div className="mb-1 ml-2 flex flex-col gap-0.5 border-l border-[var(--color-line)] pl-2">
+        <div className="mb-0.5 ml-2 flex flex-col gap-0.5 border-l border-[var(--color-line)] pl-2">
           {run.map((node) => (
             <NodeView key={node.key} node={node} onRetry={() => onRetry(node)} />
           ))}
@@ -166,7 +170,7 @@ function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
     .find((n) => n.kind === "tool" && n.status === "running");
 
   return (
-    <div className="flex items-center gap-1.5 px-1.5 py-1 text-[length:var(--font-size-meta)]">
+    <div className="-my-1.5 flex items-center gap-1.5 px-1.5 py-1 text-[length:var(--font-size-meta)]">
       {runningTool && runningTool.kind === "tool" ? (
         <>
           <Terminal size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-accent)]" aria-hidden />

@@ -5,11 +5,12 @@ import { cn } from "../../lib/cn";
  *
  * All variants are geometric, single-colour (`currentColor` — the caller
  * picks the token) and drawn on a 32 grid so they read at both the 20px
- * sidebar size and the 44px welcome size. The aperture variant was chosen
- * by the user on 2026-12-09 and is the default everywhere; the remaining
+ * sidebar size and the 44px welcome size. The orbit variant was chosen
+ * by the user on 2026-12-10 (replacing aperture; eye-shaped variants were
+ * explicitly rejected) and is the default everywhere; the remaining
  * candidates stay available on the /__logo review page.
  */
-export type LogoVariant = "aperture" | "lens" | "w" | "spark" | "almond" | "orbit";
+export type LogoVariant = "aperture" | "lens" | "w" | "spark" | "orbit";
 
 function Aperture() {
   return (
@@ -53,16 +54,6 @@ function Spark() {
   );
 }
 
-function Almond() {
-  return (
-    <>
-      <path d="M3 16 C8 8.5 24 8.5 29 16 C24 23.5 8 23.5 3 16 Z" />
-      <circle cx="16" cy="16" r="5.5" />
-      <circle cx="16" cy="16" r="2.1" fill="currentColor" stroke="none" />
-    </>
-  );
-}
-
 function Orbit() {
   return (
     <>
@@ -79,13 +70,12 @@ const VARIANTS: Record<LogoVariant, () => React.ReactNode> = {
   lens: Lens,
   w: WMark,
   spark: Spark,
-  almond: Almond,
   orbit: Orbit,
 };
 
 export function Logo({
   className,
-  variant = "aperture",
+  variant = "orbit",
 }: {
   className?: string;
   variant?: LogoVariant;

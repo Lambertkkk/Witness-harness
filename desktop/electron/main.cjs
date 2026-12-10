@@ -27,6 +27,23 @@ function safeWrite(stream, text) {
   }
 }
 
+/**
+ * Send to the renderer only while the window + webContents are alive.
+ * Server child callbacks (stdout/exit/stderr) fire during shutdown —
+ * after the window is destroyed — and a bare `win` truthiness check
+ * still throws "Object has been destroyed" from webContents.send.
+ */
+function sendToRenderer(channel, payload) {
+  try {
+    if (!win || win.isDestroyed()) return;
+    const contents = win.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    contents.send(channel, payload);
+  } catch {
+    /* window went away mid-send; the next spawn reconnects the renderer */
+  }
+}
+
 function serverCommand() {
   // Packaged build: the harness server ships as an extraResource
   // (electron-builder.yml → <resources>/server, staged by
@@ -73,6 +90,13 @@ function serverCommand() {
       HARNESS_CWD: process.env.HARNESS_CWD ?? workspaceDir,
       HARNESS_WORKSPACE: process.env.HARNESS_WORKSPACE ?? workspaceDir,
       HARNESS_SESSIONS_DIR_EXTRA: [...new Set(extraDirs)].join(path.delimiter),
+      // node-pty ships in external/ (electron-builder drops node_modules
+      // from extraResources); NODE_PATH lets the server's bare
+      // require("node-pty") resolve there as a fallback to its explicit
+      // ../../external/node-pty relative load.
+      NODE_PATH: [path.join(serverDir, "external"), process.env.NODE_PATH]
+        .filter(Boolean)
+        .join(path.delimiter),
     };
     return {
       cmd: process.execPath,
@@ -133,7 +157,7 @@ function startHarnessServer() {
     const capped = String(line).trim().slice(0, 300);
     if (!capped) return;
     serverStderrBuffer = [...serverStderrBuffer.slice(-19), capped];
-    if (win && !win.isDestroyed()) win.webContents.send("server:stderr", capped);
+    sendToRenderer("server:stderr", capped);
   };
   if (server.stderr)
     server.stderr.on("data", (d) => {
@@ -154,8 +178,8 @@ function startHarnessServer() {
       while ((nl = serverLineBuf.indexOf("\n")) >= 0) {
         const line = serverLineBuf.slice(0, nl).trim();
         serverLineBuf = serverLineBuf.slice(nl + 1);
-        if (!line || !win) continue;
-        win.webContents.send("server:message", line);
+        if (!line) continue;
+        sendToRenderer("server:message", line);
       }
     });
   const child = server;
@@ -170,7 +194,7 @@ function startHarnessServer() {
     // could have replaced it, and clobbering that reference leaks a process.
     if (server === child) server = null;
     pushServerStderr(`server exited code=${code}`);
-    if (win) win.webContents.send("server:exit", code);
+    sendToRenderer("server:exit", code);
     if (serverQuitting) return;
     serverRestartCount += 1;
     if (serverRestartCount > 5) {
@@ -242,6 +266,10 @@ function createWindow() {
     },
   });
   win.setMenuBarVisibility(false);
+  const createdWindow = win;
+  createdWindow.on("closed", () => {
+    if (win === createdWindow) win = null;
+  });
   const isDev = process.env.NODE_ENV !== "production" && !app.isPackaged;
   if (isDev) win.loadURL("http://127.0.0.1:5173");
   else

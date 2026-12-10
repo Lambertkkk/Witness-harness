@@ -254,3 +254,38 @@ describe("reducer: selection & provider config", () => {
     expect(state.annotations).toEqual({});
   });
 });
+
+describe("reducer: terminals", () => {
+  it("tracks multiple terminals: newest activates, output never steals, close falls back", () => {
+    let state = reducer(EMPTY_STATE, { type: "terminal_created", terminalId: "t-1", at: 0 });
+    state = reducer(state, { type: "terminal_created", terminalId: "t-2", at: 1 });
+    expect(state.terminalIds).toEqual(["t-1", "t-2"]);
+    expect(state.activeTerminalId).toBe("t-2");
+
+    // Output for the inactive terminal (or the synthetic mirror id) must
+    // not change which terminal is rendered.
+    state = reducer(state, { type: "terminal_output", terminalId: "t-1", data: "hi", at: 2 });
+    state = reducer(state, { type: "terminal_output", terminalId: "term-1", data: "mirror", at: 3 });
+    expect(state.activeTerminalId).toBe("t-2");
+    expect(state.terminals["t-1"]).toEqual(["hi"]);
+
+    state = reducer(state, { type: "terminal_activated", terminalId: "t-1" });
+    expect(state.activeTerminalId).toBe("t-1");
+
+    state = reducer(state, { type: "terminal_closed", terminalId: "t-1" });
+    expect(state.terminalIds).toEqual(["t-2"]);
+    expect(state.activeTerminalId).toBe("t-2");
+    expect(state.terminals["t-1"]).toBeUndefined();
+
+    state = reducer(state, { type: "terminal_closed", terminalId: "t-2" });
+    expect(state.terminalIds).toEqual([]);
+    expect(state.activeTerminalId).toBeNull();
+  });
+
+  it("ignores activation/close for unknown terminal ids", () => {
+    const state = reducer(EMPTY_STATE, { type: "terminal_activated", terminalId: "nope" });
+    expect(state).toBe(EMPTY_STATE);
+    const closed = reducer(EMPTY_STATE, { type: "terminal_closed", terminalId: "nope" });
+    expect(closed).toBe(EMPTY_STATE);
+  });
+});

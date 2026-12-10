@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Globe,
   Hash,
+  Info,
   Keyboard,
   KeyRound,
   ShieldCheck,
@@ -37,8 +38,9 @@ import {
 import { markProviderConfigured, useConfiguredProviders } from "../../lib/modelConfig";
 import { usePluginProviders } from "../../lib/pluginProviders";
 
-const INPUT_CLASS =
-  "h-7 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none";
+/** Inset fields inside the elevated 连接配置 panel (canvas wells). */
+const FIELD_INPUT_CLASS =
+  "h-8 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none";
 import { useHarness } from "../../state/store";
 import { modLabel } from "../../hooks/useKeyboard";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
@@ -107,6 +109,10 @@ export function SettingsDialog({
   const [apiKeyDraft, setApiKeyDraft] = useState(() => getApiKey(state.providerId));
   const customs = useCustomModels();
   const configured = useConfiguredProviders();
+  const configuredCount = allProviders.filter(
+    (p) => configured.has(p.id) || p.authAvailable === true,
+  ).length;
+  const providerModels = mergeProviderModels(preset, customs);
   const [cat, setCat] = useState<SettingsCategory>("general");
 
   // The dialog stays mounted between opens, so re-sync every draft from
@@ -171,10 +177,16 @@ export function SettingsDialog({
         <div className="flex min-h-0 flex-1">
           <nav
             aria-label="设置分类"
-            className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-[var(--color-line)] p-2"
+            className="flex w-44 shrink-0 flex-col gap-1 border-r border-[var(--color-line)] p-2.5"
           >
             {CATEGORIES.map(({ id, label, icon: Icon }) => {
               const active = cat === id;
+              const badge =
+                id === "model" && configuredCount > 0
+                  ? configuredCount
+                  : id === "rules" && rules.length > 0
+                    ? rules.length
+                    : undefined;
               return (
                 <button
                   key={id}
@@ -182,7 +194,7 @@ export function SettingsDialog({
                   aria-current={active ? "true" : undefined}
                   onClick={() => setCat(id)}
                   className={cn(
-                    "flex h-8 items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-left text-[length:var(--font-size-body)] transition-colors duration-[var(--dur-fast)]",
+                    "flex h-9 items-center gap-2.5 rounded-[var(--radius-control)] px-3 text-left text-[length:var(--font-size-body)] transition-colors duration-[var(--dur-fast)]",
                     active
                       ? "bg-[var(--color-hover)] font-medium text-[var(--color-primary)]"
                       : "text-[var(--color-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]",
@@ -193,12 +205,17 @@ export function SettingsDialog({
                     strokeWidth={1.5}
                     className={active ? "text-[var(--color-primary)]" : "text-[var(--color-muted)]"}
                   />
-                  {label}
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  {badge !== undefined && (
+                    <span className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
+                      {badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
-          <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5 pt-2">
+          <div className="min-w-0 flex-1 overflow-y-auto px-5 py-4">
           {cat === "general" && (
           <>
           <Section title="本地用户">
@@ -271,33 +288,40 @@ export function SettingsDialog({
           )}
           {cat === "model" && (
           <>
-          <Section title="模型服务">
+          <Section
+            title="模型服务"
+            meta={`${configuredCount}/${allProviders.length} 已配置`}
+          >
             {/* Provider cards: one glance shows every option + the active one. */}
             <div
               role="radiogroup"
               aria-label="服务商"
-              className="grid grid-cols-3 gap-1.5 pt-1"
+              className="grid grid-cols-3 gap-2"
             >
               {allProviders.map((p) => {
                 const selected = p.id === providerDraft;
+                const isConfigured = configured.has(p.id) || p.authAvailable === true;
                 return (
                   <button
                     key={p.id}
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    title={`${p.label} · ${p.keyEnv}`}
                     onClick={() => changeProvider(p.id)}
                     className={cn(
-                      "flex h-auto flex-col items-start gap-0.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-left transition-colors duration-[var(--dur-fast)]",
+                      "flex flex-col items-start gap-1 rounded-[var(--radius-card)] border px-3 py-2.5 text-left transition-colors duration-[var(--dur-fast)]",
                       selected
-                        ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+                        ? "border-[var(--color-line-strong)] bg-[var(--color-hover)]"
                         : "border-[var(--color-line)] bg-[var(--color-elevated)] hover:border-[var(--color-line-strong)]",
                     )}
                   >
-                    <span className="flex w-full items-center gap-1 text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+                    <span className="flex w-full items-center gap-1.5 text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
                       <span className="min-w-0 flex-1 truncate">{p.label}</span>
                       {selected && (
-                        <Check size={13} strokeWidth={2} className="shrink-0 text-[var(--color-accent)]" />
+                        <span className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-[var(--color-accent)] text-[var(--color-base)]">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
                       )}
                     </span>
                     <span className="w-full truncate font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
@@ -305,26 +329,41 @@ export function SettingsDialog({
                     </span>
                     <span
                       className={cn(
-                        "text-[length:var(--font-size-caption)]",
-                        configured.has(p.id) || p.authAvailable === true
-                          ? "text-[var(--color-accent)]"
-                          : "text-[var(--color-muted)]",
+                        "mt-0.5 inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border px-1.5 py-px text-[length:var(--font-size-caption)]",
+                        isConfigured
+                          ? "border-[var(--color-line)] text-[var(--color-secondary)]"
+                          : "border-[var(--color-line)] text-[var(--color-muted)]",
                       )}
                     >
-                      {configured.has(p.id) || p.authAvailable
-                        ? "已配置"
-                        : "未配置"}
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          isConfigured ? "bg-[var(--color-success)]" : "bg-[var(--color-muted)]",
+                        )}
+                      />
+                      {isConfigured ? "已配置" : "未配置"}
                     </span>
                   </button>
                 );
               })}
             </div>
+          </Section>
+
+          <Section
+            title="当前模型"
+            meta={providerModels.length > 0 ? `${providerModels.length} 个可用` : undefined}
+          >
 
             {/* Model chips: presets first, then the user's own additions
                 (removable). The list is the user's — not mock data. */}
-            {mergeProviderModels(preset, customs).length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="模型">
-                {mergeProviderModels(preset, customs).map((m) => {
+            {providerModels.length > 0 ? (
+              <div
+                className="flex max-h-44 flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--color-line)] bg-[var(--color-elevated)] p-2.5 pr-1.5"
+                role="radiogroup"
+                aria-label="模型"
+              >
+                {providerModels.map((m) => {
                   const selected = m.id === modelDraft && !customModel.trim();
                   const isCustom = !preset.models.some((p) => p.id === m.id);
                   return (
@@ -333,8 +372,8 @@ export function SettingsDialog({
                       className={cn(
                         "flex h-7 items-center gap-0.5 rounded-[var(--radius-pill)] border pl-2.5 pr-1 transition-colors duration-[var(--dur-fast)]",
                         selected
-                          ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-primary)]"
-                          : "border-[var(--color-line)] text-[var(--color-secondary)] hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]",
+                          ? "border-[var(--color-accent)] bg-[var(--color-accent)] font-medium text-[var(--color-base)]"
+                          : "border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)] hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]",
                       )}
                     >
                       <button
@@ -349,7 +388,12 @@ export function SettingsDialog({
                       >
                         <span className="font-code text-[length:var(--font-size-meta)]">{m.label}</span>
                         {m.hint && (
-                          <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                          <span
+                            className={cn(
+                              "text-[length:var(--font-size-caption)]",
+                              selected ? "text-[var(--color-base)] opacity-70" : "text-[var(--color-muted)]",
+                            )}
+                          >
                             {m.hint}
                           </span>
                         )}
@@ -372,15 +416,22 @@ export function SettingsDialog({
                   );
                 })}
               </div>
+            ) : (
+              <p className="m-0 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+                该服务商暂无内置模型，可在下方填写自定义模型 ID。
+              </p>
             )}
+          </Section>
 
-            {/* Full-width fields: custom model / endpoint / key. */}
-            <div className="mt-3 flex flex-col gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="flex items-center gap-1.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-                  <Hash size={13} strokeWidth={1.5} className="text-[var(--color-muted)]" />
-                  自定义模型 ID
-                  <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+          <Section title="连接配置" meta={preset.label}>
+            {/* Full-width fields: custom model / endpoint / key, grouped
+                in one panel with inset wells. */}
+            <div className="flex flex-col gap-3.5 rounded-[var(--radius-card)] border border-[var(--color-line)] bg-[var(--color-elevated)] p-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className="flex w-full items-center gap-1.5 text-[length:var(--font-size-meta)]">
+                  <Hash size={13} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  <span className="font-medium text-[var(--color-primary)]">自定义模型 ID</span>
+                  <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                     输入后点「添加到清单」，长期保留在上方列表
                   </span>
                 </span>
@@ -391,7 +442,7 @@ export function SettingsDialog({
                     placeholder={preset.models[0]?.id ?? "如 gpt-5、deepseek-chat…"}
                     aria-label="自定义模型 ID"
                     spellCheck={false}
-                    className={`${INPUT_CLASS} min-w-0 flex-1 font-code`}
+                    className={`${FIELD_INPUT_CLASS} min-w-0 flex-1 font-code`}
                   />
                   <Button
                     type="button"
@@ -415,11 +466,11 @@ export function SettingsDialog({
                   </Button>
                 </span>
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="flex items-center gap-1.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-                  <Globe size={13} strokeWidth={1.5} className="text-[var(--color-muted)]" />
-                  Base URL
-                  <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+              <label className="flex flex-col gap-1.5">
+                <span className="flex w-full items-center gap-1.5 text-[length:var(--font-size-meta)]">
+                  <Globe size={13} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  <span className="font-medium text-[var(--color-primary)]">Base URL</span>
+                  <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                     留空使用服务商默认地址
                   </span>
                 </span>
@@ -429,13 +480,13 @@ export function SettingsDialog({
                   placeholder={preset.baseURL}
                   aria-label="Base URL"
                   spellCheck={false}
-                  className={`${INPUT_CLASS} w-full font-code`}
+                  className={`${FIELD_INPUT_CLASS} w-full font-code`}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="flex items-center gap-1.5 text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-                  <KeyRound size={13} strokeWidth={1.5} className="text-[var(--color-muted)]" />
-                  API Key
+              <label className="flex flex-col gap-1.5">
+                <span className="flex w-full items-center gap-1.5 text-[length:var(--font-size-meta)]">
+                  <KeyRound size={13} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+                  <span className="font-medium text-[var(--color-primary)]">API Key</span>
                 </span>
                 <span className="flex items-center gap-1.5">
                   <input
@@ -445,7 +496,7 @@ export function SettingsDialog({
                     placeholder={preset.keyHint}
                     aria-label="API Key"
                     autoComplete="off"
-                    className={`${INPUT_CLASS} min-w-0 flex-1 font-code`}
+                    className={`${FIELD_INPUT_CLASS} min-w-0 flex-1 font-code`}
                   />
                   {preset.keyUrl && (
                     <a
@@ -459,15 +510,22 @@ export function SettingsDialog({
                     </a>
                   )}
                 </span>
-                <span className="text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
-                  仅存本机浏览器存储、按服务商分开；也可不填，只在服务端环境变量 {preset.keyEnv} 中配置。
+                <span className="flex items-start gap-1.5 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
+                  <Info size={12} strokeWidth={1.5} className="mt-px shrink-0" aria-hidden />
+                  <span>
+                    仅存本机浏览器存储、按服务商分开；也可不填，只在服务端环境变量{" "}
+                    <span className="font-code text-[var(--color-secondary)]">{preset.keyEnv}</span>{" "}
+                    中配置。
+                  </span>
                 </span>
               </label>
             </div>
 
             {/* Effective-config summary + apply, one line. */}
-            <div className="mt-3 flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2.5 py-2">
-              <Cpu size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />
+            <div className="mt-3.5 flex items-center gap-2.5 rounded-[var(--radius-card)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] px-3 py-2.5">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--radius-chip)] bg-[var(--color-hover)]">
+                <Cpu size={14} strokeWidth={1.5} className="text-[var(--color-secondary)]" />
+              </span>
               <span className="min-w-0 flex-1 leading-relaxed text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
                 将配置为{" "}
                 <span className="font-medium text-[var(--color-primary)]">{preset.label}</span>
@@ -540,8 +598,11 @@ export function SettingsDialog({
             title-bar overlay when the window is narrow, and an explicit
             button must always be reachable. Esc also closes (Radix). */}
         <div className="flex items-center gap-2 border-t border-[var(--color-line)] px-5 py-3">
-          <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-            Esc 或点击外部区域关闭
+          <span className="flex items-center gap-1.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            <kbd className="rounded-[var(--radius-tiny)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-1.5 py-0.5 font-code text-[length:var(--font-size-caption)] text-[var(--color-secondary)]">
+              Esc
+            </kbd>
+            或点击外部区域关闭
           </span>
           <Button
             variant="secondary"
@@ -560,17 +621,29 @@ export function SettingsDialog({
 function Section({
   title,
   icon: Icon,
+  meta,
   children,
 }: {
   title: string;
   icon?: LucideIcon;
+  /** Right-aligned summary (counts, current value) on the heading line. */
+  meta?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section className="mt-4 border-t border-[var(--color-line)] pt-3 first:mt-1 first:border-t-0 first:pt-1">
-      <div className="mb-1 flex items-center gap-1.5 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
-        {Icon && <Icon size={13} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" />}
-        {title}
+    <section className="mt-5 border-t border-[var(--color-line)] pt-4 first:mt-0 first:border-t-0 first:pt-0">
+      <div className="mb-2.5 flex items-baseline gap-2">
+        {Icon && (
+          <Icon size={14} strokeWidth={1.5} className="relative top-px shrink-0 text-[var(--color-muted)]" />
+        )}
+        <h3 className="m-0 text-[length:var(--font-size-body)] font-semibold text-[var(--color-primary)]">
+          {title}
+        </h3>
+        {meta && (
+          <span className="ml-auto truncate text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
+            {meta}
+          </span>
+        )}
       </div>
       {children}
     </section>

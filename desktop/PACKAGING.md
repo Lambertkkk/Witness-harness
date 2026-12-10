@@ -9,8 +9,13 @@
   electron-builder 以 `extraResources` 放进 `<resources>/server`。
 - **启动**：`electron/main.cjs` 在 `app.isPackaged` 时用自身 Electron 二进制
   （`ELECTRON_RUN_AS_NODE=1`）跑 `<resources>/server/dist/server/cli.js`，
-  不再依赖同级目录布局。原生模块 `node-pty` 的 `.node` 文件在资源目录里，不进 asar。
-- **图标**：`pnpm run icon` 用纯 Node 脚本按 Logo 光圈几何生成
+  不再依赖同级目录布局。原生模块 `node-pty` 的 `.node` 文件在资源目录里，不进 asar；
+  它 staging 到 `external/node-pty` 而非 `node_modules/node-pty`，因为
+  electron-builder 会把 extraResources 里的 `node_modules` 目录静默丢弃
+  （实测安装版缺失导致终端 Cannot find module）——服务端先裸名加载、
+  失败再按 `../../external/node-pty` 相对路径加载，主进程同时注入
+  `NODE_PATH`，且 `after-pack.cjs` 钩子在打包后自检该目录，缺失直接构建失败。
+- **图标**：`pnpm run icon` 用纯 Node 脚本按 Logo 轨道环几何（三段断环 + 中心点）生成
   `build/icon.ico`（同时产出 `build/icon.png`），无第三方依赖。
 
 ## 操作

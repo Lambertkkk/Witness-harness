@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useHarness } from "../../state/store";
+import { cn } from "../../lib/cn";
+import { IS_ELECTRON } from "../../lib/electron";
 import { ColumnBody, ColumnHead } from "../layout/Column";
 import { TabStrip } from "../../ui/composites/TabStrip";
 import { ChangesPanel } from "./ChangesPanel";
@@ -91,9 +93,12 @@ export function WorkPanel({
   return (
     <>
       {/* head: fixed 44px, transparent, one 1px bottom divider */}
-      {/* No caption-button reserve here: the icon rail sits left and the
-          window controls overlay the blank drag space at the far right. */}
-      <ColumnHead className="drag px-1.5">
+      {/* Reserve the Windows caption-button width (min/max/close overlay
+          at the window's top-right, which sits over this head): without
+          it the icon rail slides underneath the caption buttons and the
+          last tabs are visually truncated. The rail is 28px tabs, so at
+          the 440px default dock width all nine still fit before it. */}
+      <ColumnHead className={cn("drag px-1.5", IS_ELECTRON && "pr-36")}>
         <TabStrip
           tabs={tabs}
           value={active}

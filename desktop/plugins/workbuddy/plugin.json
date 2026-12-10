@@ -1,6 +1,6 @@
 {
   "name": "workbuddy",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "复用本机 WorkBuddy 登录态（DSH vault 中的 accessToken）直连腾讯云 Copilot 端点，模型目录运行时从服务端发现，消耗 WorkBuddy 账号额度。",
   "provider": {
     "id": "workbuddy",
@@ -13,7 +13,8 @@
     "auth": {
       "file": "~/.dsh/workbuddy-vault/cn/*.json",
       "format": "json",
-      "field": "auth.accessToken"
+      "field": "auth.accessToken",
+      "refreshField": "auth.refreshToken"
     },
     "models": [
       { "id": "hy4-flash", "label": "Hy4 flash", "hint": "限时免费" },

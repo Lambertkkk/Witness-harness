@@ -677,7 +677,76 @@ P1-1 审批策略、P1-3 批注回注、P1-7 全文搜索、P2 打包等）。
   侧栏主行（新建会话/快捷导航/会话标题）由 section 16px 降到 body 14px；
   三栏宽度可拖：左栏接既有 Gutter（200–420px）、右栏沿用（280–760px）、
   中栏 flex 自适应，左右宽度持久化（localStorage），Gutter 改增量拖拽并支持
-  双击/Home 复位与方向键微调。
+  双击/Home 复位与方向键微调。安装版崩溃修复（0.1.0 实测）：关窗时服务端
+  子进程 exit 回调向已销毁 webContents 发 server:exit 抛 Object has been
+  destroyed 弹主进程未捕获异常——主进程新增 sendToRenderer 安全发送
+  （win/webContents 双重存活检查+吞异常）替换三处直发，窗口 closed 时置空
+  win 引用。项目图标更换（用户在 Iconfont/开源库六候选中选定、明确排除
+  眼形）：光圈标 → 轨道环（orbit 变体设为 Logo 默认，候选页其余非眼形
+  变体保留，眼形 almond 变体已从代码彻底删除）；make-icon.mjs 栅格化几何同步为三段
+  100° 断弧 + 圆端帽 + 中心实心点，与 Logo.tsx Orbit 路径逐点对应。
+  桌面图标底形按用户要求改圆形：make-icon 由圆角方替换为黑圆盘
+  （DISC_RADIUS=126/256、四角透明），轨道描边加粗到 14px 匹配参考图
+  白标粗细，192/64/32/16 预览均可辨。设置页重排（用户截图反馈）：
+  模型服务拆为「服务商 / 当前模型 / 连接配置」三组，组标题带计数
+  （已配置数、可用模型数，Section 新增 meta 右侧摘要）；服务商卡加
+  状态 pill（绿点已配置/灰点未配置）+选中实心勾徽、完整名/环境变量
+  悬停提示；模型 chips 收进限高滚动面板、选中态实心高亮；
+  自定义模型/Base URL/API Key 收进分组面板用内嵌输入井，标签与提示
+  同行两端对齐，底部生效配置改操作栏（图标徽章+强边框）；左栏分类
+  加计数徽章（模型已配置数、审批规则数），页脚 Esc 改键盘键样式。
+  仅版式与信息层次调整，配置状态/应用逻辑不变。安装版终端崩溃修复
+  （实测 Cannot find module 'node-pty'）：stage-server 自检通过的
+  build/server/node_modules 被 electron-builder 默认规则从
+  extraResources 中丢弃，安装目录 resources/server 只剩 dist/plugins；
+  改为 staging 到 external/node-pty，服务端 TerminalService 加载时
+  裸名失败回退 ../../external/node-pty（保留原错误栈），主进程注入
+  NODE_PATH，新增 scripts/after-pack.cjs 打包后自检钩子验证
+  package.json 与原生 .node 在位、缺失即构建失败。终端多标签补完
+  （此前单例终端、无新建/关闭入口）：store 新增 terminalIds 列表，
+  terminal_created 激活最新、terminal_output 不再抢激活（修 mirror
+  term-1 卡住 active 的老问题），新增 terminal_closed/activated；
+  RealAdapter 改多 id 路由（create/close/ensure/restart 按 id，
+  并发创建共享在途 promise）；终端面板加标签条（切换/关闭/＋新建，
+  Shell 选择只重启当前标签），关完显示空态。右栏头显示 bug 修复：
+  页签轨道此前滑到 Windows 窗口按钮之下被截断，恢复 Electron
+  caption 预留（pr-36）、图标页签收窄 32→28px、右栏默认宽 400→440
+  （dock-width 存储键升 v2），9 图标在预留后完整可见。双插件复活
+  （WorkBuddy 隔日失效、Trae 一直不通，按 DSH 原版插件逐项对齐）：
+  ①Trae 适配器选择条件原为 baseURL.includes("trae.cn")，manifest 网关
+  trae-api-cn.mchost.guru 不含该子串导致永不命中——改按 hostname 含
+  trae 判定；TraeAdapter 加 lite→remote function 回退（预流拒绝才试
+  下一函数）、UA 用真实 appVersion。②WorkBuddy 不再裸走 OpenAI SDK
+  （缺会话身份头、带 stream_options/thinking、token 过期无续期）：
+  新增 llm/workbuddy.ts 专用适配器，照 DSH conservative 合同发
+  /v2/chat/completions（CLI UA、Origin/Referer、X-Requested-With、
+  用户/企业/域三连含 X-No-* 约定、X-Product: SaaS、会话三件套、
+  system 头兜底、强制 stream、不发 tool_choice/stream_options/thinking）；
+  JWT 即将过期主动续期、401/Offline session not found/12153 时用
+  X-Refresh-Token 调 /v2/plugin/auth/token/refresh 续期重试一次并把
+  轮换 token 写回 vault（auth.refreshField 落地，manifest auth 增
+  refreshField），TLS 层失败回退 wb.tencentbuddy.com；LiveSession
+  按 hostname+凭据来源选适配器并透传凭据。新增 plugin-adapters
+  合同测试（头/体形态、续期重试+vault 写回、Trae function 回退）。
+  运行失败显示改版（用户嫌原卡片「太 AI 味」）：ErrorCard 由带边框底色
+  的请求失败卡片改为内联行——红点 + 粗红「本轮运行失败」+ 同行常规
+  字体错误信息，无卡无等宽字，advice/展开/重试降为静默文字行。
+  对话间距优化（用户截图反馈正文—活动汇总—正文空带过大）：活动行
+  （ActivityGroup/LiveActivity）负外边距 -my-1.5 抵消统一 12px
+  transcript 间距的一半，MessageActions 行 -mb-2 收掉静默动作行
+  的死空间，用户轮次边界呼吸感不变。图片附件链路打通（方案 A 对齐
+  DSH）：根因是桌面端从不发送图片内容块、只在文本里拼本地路径，
+  模型看不到图就对着路径猜（dir/type jpg、计划 OCR 后收尾，
+  turn/end=completed 并非被打断）。现桌面端图片走 attachments
+  描述符、服务端 acp 层读文件转 image 内容块（限 4 张/10MB/常见
+  格式），非图片附件保持路径引用；能力元数据 supportsImages 全链路
+  落地（WorkBuddy /v3/config 与 Trae multimodal 目录解析、清单声明、
+  桌面端透传，LiveSession 按主机名+插件目录+内置家族解析写入
+  cfg.supportsImages）；线缆层三家适配器统一：支持真发 image_url
+  数据 URL，不支持替换 DSH 式 [image omitted … sha256:xxxxxxxx]
+  占位（WorkBuddy adapter 此前根本不转图片块，一并补齐）；
+  入口层 Composer/Welcome 对已知纯文本模型拦截图片并提示
+  「当前模型不支持图片，请切换支持图片的模型」。新增占位转换单测。
 
 - **交付物页 + 文件预览（学 Bunny 右栏）**：新增「交付物」页签列本会话工作区变更文件
   （即产出物），点击在「预览」页打开：Markdown 渲染且可编辑保存回工作区（confined

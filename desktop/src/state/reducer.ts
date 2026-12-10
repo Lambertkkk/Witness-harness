@@ -329,7 +329,13 @@ export function reducer(state: AppState, action: Action): AppState {
     case "terminal_created": {
       return {
         ...state,
-        activeTerminalId: state.activeTerminalId ?? action.terminalId,
+        // Newest terminal becomes active (panel "＋" lands on the new tab);
+        // output alone never steals activation (mirror/bash buffers use a
+        // synthetic id that must not become the rendered terminal).
+        activeTerminalId: action.terminalId,
+        terminalIds: state.terminalIds.includes(action.terminalId)
+          ? state.terminalIds
+          : [...state.terminalIds, action.terminalId],
         terminals:
           action.terminalId in state.terminals
             ? state.terminals
@@ -337,11 +343,30 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "terminal_closed": {
+      if (!state.terminalIds.includes(action.terminalId)) return state;
+      const terminalIds = state.terminalIds.filter((id) => id !== action.terminalId);
+      const { [action.terminalId]: _closed, ...terminals } = state.terminals;
+      return {
+        ...state,
+        terminalIds,
+        terminals,
+        activeTerminalId:
+          state.activeTerminalId === action.terminalId
+            ? (terminalIds.at(-1) ?? null)
+            : state.activeTerminalId,
+      };
+    }
+
+    case "terminal_activated": {
+      if (!state.terminalIds.includes(action.terminalId)) return state;
+      return { ...state, activeTerminalId: action.terminalId };
+    }
+
     case "terminal_output": {
       const buf = state.terminals[action.terminalId] ?? [];
       return {
         ...state,
-        activeTerminalId: state.activeTerminalId ?? action.terminalId,
         terminals: { ...state.terminals, [action.terminalId]: [...buf, action.data] },
       };
     }

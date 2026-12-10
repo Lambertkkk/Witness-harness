@@ -1,8 +1,9 @@
-// Generates build/icon.ico (and build/icon.png) for the Witness aperture logo.
+// Generates build/icon.ico (and build/icon.png) for the Witness orbit logo.
 // Pure Node (zlib only): rasterizes the same geometry as
-// src/ui/primitives/Logo.tsx (aperture variant) onto a near-black rounded
-// square, encodes a PNG, and wraps it in an ICO container (PNG-compressed
-// 256x256 entry, which Windows accepts).
+// src/ui/primitives/Logo.tsx (orbit variant: three broken ring arcs around
+// a filled centre dot) onto a near-black circular disc (transparent
+// corners), encodes a PNG, and wraps it in an ICO container
+// (PNG-compressed 256x256 entry, which Windows accepts).
 import { deflateSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,8 +11,10 @@ import { fileURLToPath } from "node:url";
 
 const SIZE = 256;
 const CENTER = SIZE / 2;
-const RADIUS = 100; // logo circle r=12.5 on a 32 grid, scaled x8
-const STROKE = 7; // logo strokeWidth=2, scaled (kept chunky for small sizes)
+const RADIUS = 92; // orbit ring r=11.5 on a 32 grid, scaled x8
+const DOT_RADIUS = 20.8; // centre dot r=2.6 on a 32 grid, scaled x8
+const DISC_RADIUS = 126; // circular icon disc on the 256 canvas (2px margin)
+const STROKE = 14; // logo strokeWidth=2 scaled x8 = 16; 14 keeps the arc gaps open at small sizes
 const BG = [13, 13, 13]; // --color-sidebar (#0d0d0d)
 const FG = [255, 255, 255]; // --color-primary (dark theme)
 
@@ -19,46 +22,46 @@ const FG = [255, 255, 255]; // --color-primary (dark theme)
 const sx = (v) => CENTER + (v - 16) * (SIZE / 32);
 const sy = sx;
 
-const HEX = [
-  [23.5, 16],
-  [19.75, 22.49],
-  [12.25, 22.49],
-  [8.5, 16],
-  [12.25, 9.51],
-  [19.75, 9.51],
-].map(([x, y]) => [sx(x), sy(y)]);
+// Orbit arcs on the 32 grid (Logo.tsx Orbit): [startDeg, endDeg] in screen
+// coordinates (atan2 with y down, clockwise positive) plus scaled endpoints
+// for the round caps at each arc end.
+const ARCS = [
+  { from: [-90, 10], a: [16, 4.5], b: [27.32, 18] },
+  { from: [30, 130], a: [25.96, 21.75], b: [8.61, 24.81] },
+  { from: [150, 250], a: [6.04, 21.75], b: [12.07, 5.19] },
+].map(({ from, a, b }) => ({
+  from,
+  a: [sx(a[0]), sy(a[1])],
+  b: [sx(b[0]), sy(b[1])],
+}));
 
-const BLADES = [
-  [23.5, 16, 22.25, 26.83],
-  [19.75, 22.49, 9.75, 26.83],
-  [12.25, 22.49, 3.5, 16],
-  [8.5, 16, 9.75, 5.17],
-  [12.25, 9.51, 22.25, 5.17],
-  [19.75, 9.51, 28.5, 16],
-].map(([a, b, c, d]) => [sx(a), sy(b), sx(c), sy(d)]);
-
-function distToSegment(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len2 = dx * dx + dy * dy || 1;
-  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  const cx = x1 + t * dx;
-  const cy = y1 + t * dy;
-  return Math.hypot(px - cx, py - cy);
+function angleInArc(deg, start, end) {
+  const norm = (v) => ((v % 360) + 360) % 360;
+  const s = norm(start);
+  const e = norm(end);
+  return s <= e ? deg >= s && deg <= e : deg >= s || deg <= e;
 }
 
 /** 0 = background, 1 = full logo stroke, with ~1px anti-aliasing. */
 function logoCoverage(x, y) {
-  const dCenter = Math.hypot(x - CENTER, y - CENTER);
-  let d = Math.abs(dCenter - RADIUS);
-  for (let i = 0; i < HEX.length; i++) {
-    const [x1, y1] = HEX[i];
-    const [x2, y2] = HEX[(i + 1) % HEX.length];
-    d = Math.min(d, distToSegment(x, y, x1, y1, x2, y2));
-  }
-  for (const [x1, y1, x2, y2] of BLADES) {
-    d = Math.min(d, distToSegment(x, y, x1, y1, x2, y2));
+  const dx = x - CENTER;
+  const dy = y - CENTER;
+  const dCenter = Math.hypot(dx, dy);
+  const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+  let d = Infinity;
+  // Filled centre dot.
+  if (dCenter <= DOT_RADIUS) d = 0;
+  for (const arc of ARCS) {
+    if (angleInArc(deg, arc.from[0], arc.from[1])) {
+      d = Math.min(d, Math.abs(dCenter - RADIUS));
+    } else {
+      // Round caps: nearest arc endpoint.
+      d = Math.min(
+        d,
+        Math.hypot(x - arc.a[0], y - arc.a[1]),
+        Math.hypot(x - arc.b[0], y - arc.b[1]),
+      );
+    }
   }
   const half = STROKE / 2;
   if (d < half - 0.5) return 1;
@@ -66,11 +69,8 @@ function logoCoverage(x, y) {
   return half + 0.5 - d;
 }
 
-function inRoundedSquare(x, y) {
-  const r = 48; // corner radius at 256px
-  const qx = Math.max(Math.abs(x - CENTER) - (CENTER - r), 0);
-  const qy = Math.max(Math.abs(y - CENTER) - (CENTER - r), 0);
-  return Math.hypot(qx, qy) <= r;
+function inDisc(x, y) {
+  return Math.hypot(x - CENTER, y - CENTER) <= DISC_RADIUS;
 }
 
 // ---- PNG encoding (truecolor+alpha, filter 0 rows) ----
@@ -143,8 +143,8 @@ const pixels = Buffer.alloc(SIZE * SIZE * 4);
 for (let y = 0; y < SIZE; y++) {
   for (let x = 0; x < SIZE; x++) {
     const i = (y * SIZE + x) * 4;
-    if (!inRoundedSquare(x + 0.5, y + 0.5)) {
-      pixels[i + 3] = 0; // transparent outside the rounded square
+    if (!inDisc(x + 0.5, y + 0.5)) {
+      pixels[i + 3] = 0; // transparent outside the disc
       continue;
     }
     const cov = logoCoverage(x + 0.5, y + 0.5);

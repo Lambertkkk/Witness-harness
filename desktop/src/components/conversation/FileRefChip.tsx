@@ -1,4 +1,4 @@
-import { File, FolderClosed } from "lucide-react";
+import { File, FolderClosed, Image as ImageIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { Tip } from "../ui/tooltip";
 
@@ -13,12 +13,12 @@ export function FileRefChip({
   className,
 }: {
   path: string;
-  kind?: "file" | "folder";
+  kind?: "file" | "folder" | "image";
   onOpen?: (path: string) => void;
   className?: string;
 }) {
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-  const Icon = kind === "folder" ? FolderClosed : File;
+  const Icon = kind === "folder" ? FolderClosed : kind === "image" ? ImageIcon : File;
 
   return (
     <Tip label={<span className="font-code">{path}</span>}>

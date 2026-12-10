@@ -83,10 +83,10 @@ function Shell() {
   });
   const [dockWidth, setDockWidth] = useState<number>(() => {
     try {
-      const v = Number(localStorage.getItem("witness:dock-width"));
-      return v >= 280 && v <= 760 ? v : 400;
+      const v = Number(localStorage.getItem("witness:dock-width:v2"));
+      return v >= 280 && v <= 760 ? v : 440;
     } catch {
-      return 400;
+      return 440;
     }
   });
   useEffect(() => {
@@ -96,7 +96,7 @@ function Shell() {
   }, [sidebarWidth]);
   useEffect(() => {
     try {
-      localStorage.setItem("witness:dock-width", String(dockWidth));
+      localStorage.setItem("witness:dock-width:v2", String(dockWidth));
     } catch {}
   }, [dockWidth]);
   // The right dock is on-demand (like MiniMax/Codex): the conversation
@@ -359,7 +359,7 @@ function Shell() {
             <Gutter
               ariaLabel="调整工作面板宽度"
               onResize={(dx) => setDockWidth((w) => Math.min(760, Math.max(280, w - dx)))}
-              onReset={() => setDockWidth(400)}
+              onReset={() => setDockWidth(440)}
             />
             <Column surface="dock" width={`${dockWidth}px`}>
               <WorkPanel

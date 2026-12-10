@@ -11,6 +11,8 @@ export interface ModelOption {
   label: string;
   hint: string;
   provider: string;
+  /** Image-input capability when known (composer intake + wire gating). */
+  supportsImages?: boolean;
 }
 
 export interface ProviderPreset {
@@ -25,8 +27,41 @@ export interface ProviderPreset {
   authAvailable?: boolean;
 }
 
-function models(provider: string, rows: Array<[string, string]>): ModelOption[] {
-  return rows.map(([id, hint]) => ({ id, label: id, hint, provider }));
+function models(
+  provider: string,
+  rows: Array<[string, string] | [string, string, boolean]>,
+): ModelOption[] {
+  return rows.map(([id, hint, supportsImages]) => ({
+    id,
+    label: id,
+    hint,
+    provider,
+    ...(supportsImages !== undefined ? { supportsImages } : {}),
+  }));
+}
+
+/**
+ * Image-input capability for the currently selected model, mirroring the
+ * server's resolution: plugin catalog declaration first, then builtin
+ * preset flags, then provider-family defaults. Undefined = unknown
+ * (Composer lets the attachment through; the wire layer decides).
+ */
+export function modelSupportsImages(
+  modelId: string,
+  providerId: string,
+  pluginPresets: ProviderPreset[],
+): boolean | undefined {
+  const plugin = pluginPresets.find((p) => p.id === providerId);
+  const pluginModel = plugin?.models.find((m) => m.id === modelId);
+  if (pluginModel?.supportsImages !== undefined) return pluginModel.supportsImages;
+  const preset = PROVIDERS_FRONTEND.find((p) => p.id === providerId);
+  const builtin = preset?.models.find((m) => m.id === modelId);
+  if (builtin?.supportsImages !== undefined) return builtin.supportsImages;
+  if (providerId === "deepseek" || providerId === "longcat") return false;
+  if (providerId === "openai") {
+    return /^gpt-(4o|4\.1|5|chatgpt)/i.test(modelId) || undefined;
+  }
+  return undefined;
 }
 
 export const PROVIDERS_FRONTEND: ProviderPreset[] = [
@@ -40,11 +75,11 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     // Wire id is deepseek-flash (the API rejects the display name);
     // deepseek-v4.1-flash is the user-facing label only.
     models: [
-      { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速", provider: "deepseek" },
+      { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速", provider: "deepseek", supportsImages: false },
       ...models("deepseek", [
-        ["deepseek-v4-pro", "更强推理"],
-        ["deepseek-reasoner", "思考模式"],
-        ["deepseek-chat", "V3.2 非思考"],
+        ["deepseek-v4-pro", "更强推理", false],
+        ["deepseek-reasoner", "思考模式", false],
+        ["deepseek-chat", "V3.2 非思考", false],
       ]),
     ],
   },
@@ -55,7 +90,7 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyEnv: "LONGCAT_API_KEY",
     keyHint: "ak_...",
     keyUrl: "https://longcat.chat/platform/api_keys",
-    models: models("longcat", [["LongCat-2.5", "长上下文"]]),
+    models: models("longcat", [["LongCat-2.5", "长上下文", false]]),
   },
   {
     id: "openai",
@@ -65,10 +100,10 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyHint: "sk-proj-...",
     keyUrl: "https://platform.openai.com/api-keys",
     models: models("openai", [
-      ["gpt-5", "旗舰"],
-      ["gpt-5-mini", "均衡"],
-      ["gpt-4.1", "稳定"],
-      ["gpt-4.1-mini", "快速"],
+      ["gpt-5", "旗舰", true],
+      ["gpt-5-mini", "均衡", true],
+      ["gpt-4.1", "稳定", true],
+      ["gpt-4.1-mini", "快速", true],
     ]),
   },
   {
@@ -79,10 +114,10 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyHint: "sk-or-...",
     keyUrl: "https://openrouter.ai/keys",
     models: models("openrouter", [
-      ["anthropic/claude-sonnet-4.5", "Claude"],
-      ["google/gemini-2.5-pro", "Gemini"],
-      ["openai/gpt-5-mini", "GPT-5 Mini"],
-      ["deepseek/deepseek-chat-v3.1", "DeepSeek"],
+      ["anthropic/claude-sonnet-4.5", "Claude", true],
+      ["google/gemini-2.5-pro", "Gemini", true],
+      ["openai/gpt-5-mini", "GPT-5 Mini", true],
+      ["deepseek/deepseek-chat-v3.1", "DeepSeek", false],
     ]),
   },
   {
@@ -93,9 +128,9 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyHint: "sk-...",
     keyUrl: "https://cloud.siliconflow.cn/account/ak",
     models: models("siliconflow", [
-      ["Qwen/Qwen2.5-Coder-32B-Instruct", "代码"],
-      ["Qwen/Qwen3-Coder-480B-A22B-Instruct", "代码旗舰"],
-      ["deepseek-ai/DeepSeek-V3", "DeepSeek V3"],
+      ["Qwen/Qwen2.5-Coder-32B-Instruct", "代码", false],
+      ["Qwen/Qwen3-Coder-480B-A22B-Instruct", "代码旗舰", false],
+      ["deepseek-ai/DeepSeek-V3", "DeepSeek V3", false],
     ]),
   },
   {
@@ -106,9 +141,9 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     keyHint: "ollama (可直接回车)",
     keyUrl: "http://127.0.0.1:11434",
     models: models("ollama", [
-      ["qwen2.5-coder:14b", "本地代码"],
-      ["qwen3-coder:30b", "本地代码"],
-      ["deepseek-r1:14b", "本地推理"],
+      ["qwen2.5-coder:14b", "本地代码", false],
+      ["qwen3-coder:30b", "本地代码", false],
+      ["deepseek-r1:14b", "本地推理", false],
     ]),
   },
   {

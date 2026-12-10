@@ -8,7 +8,11 @@
 // commander, zod, ...) are inlined, so the packaged server does not depend
 // on copying pnpm's symlink/junction layout (which silently produced empty
 // package dirs on Windows). node-pty is native and stays external: its real
-// directory is copied next to the bundle.
+// directory is copied to external/node-pty next to the bundle — NOT under a
+// literal node_modules/ name, because electron-builder silently drops
+// node_modules directories from extraResources (verified in the installed
+// app: resources/server had no node_modules at all, and the terminal died
+// with "Cannot find module 'node-pty'").
 //
 // Fallback (esbuild unavailable): copy the harness's built dist/ plus its
 // production node_modules (realpath-resolved, .pnpm store included minus
@@ -49,10 +53,12 @@ const copyEntry = (src, dst) => {
 };
 
 /**
- * Copy the native node-pty package (real dir) next to the bundle/dist and
- * VERIFY the copy: package.json + a native .node binary must be present.
- * A silent miss here surfaces only at runtime in the packaged app
- * ("Cannot find module 'node-pty'"), so packaging fails fast instead.
+ * Copy the native node-pty package (real dir) to external/node-pty next to
+ * the bundle/dist and VERIFY the copy: package.json + a native .node binary
+ * must be present. A silent miss here surfaces only at runtime in the
+ * packaged app ("Cannot find module 'node-pty'"), so packaging fails fast
+ * instead. The external/ name (not node_modules/) is load-bearing — see
+ * the header comment about electron-builder's default exclusions.
  */
 function stageNodePty() {
   const candidates = [
@@ -78,9 +84,34 @@ function stageNodePty() {
     );
     process.exit(1);
   }
-  mkdirSync(join(dest, "node_modules"), { recursive: true });
-  const dst = join(dest, "node_modules", "node-pty");
-  copyEntry(src, dst);
+  mkdirSync(join(dest, "external"), { recursive: true });
+  const dst = join(dest, "external", "node-pty");
+  // Runtime files only: package.json + lib/ (minus its own tests) +
+  // prebuilds/ + build/Release. Shipping src/*.test.ts would let the
+  // desktop's vitest collect node-pty's suites from build/ and break
+  // `pnpm verify`, and they are dead weight in the installer anyway.
+  mkdirSync(dst, { recursive: true });
+  cpSync(join(src, "package.json"), join(dst, "package.json"));
+  if (existsSync(join(src, "lib"))) {
+    cpSync(join(src, "lib"), join(dst, "lib"), {
+      recursive: true,
+      dereference: true,
+      filter: (p) => !/\.test\.(js|ts)$/.test(p),
+    });
+  }
+  if (existsSync(join(src, "prebuilds"))) {
+    cpSync(join(src, "prebuilds"), join(dst, "prebuilds"), {
+      recursive: true,
+      dereference: true,
+    });
+  }
+  if (existsSync(join(src, "build", "Release"))) {
+    mkdirSync(join(dst, "build"), { recursive: true });
+    cpSync(join(src, "build", "Release"), join(dst, "build", "Release"), {
+      recursive: true,
+      dereference: true,
+    });
+  }
   const nativeBins = [
     join(dst, "build", "Release", "pty.node"),
     join(dst, "prebuilds"),
@@ -174,6 +205,9 @@ function copyBuiltDist() {
       copyEntry(join(storeSrc, entry), join(storeDest, entry));
     }
   }
+  // Native PTY must also land in external/ (builder drops node_modules);
+  // the server's loader falls back to ../../external/node-pty.
+  stageNodePty();
   console.log("[stage-server] copied built dist + production node_modules (fallback)");
 }
 
@@ -192,7 +226,7 @@ if (existsSync(pluginsSrc)) {
 // Fail packaging (not the packaged app) when the staged server is incomplete.
 const required = [
   join(dest, "dist", "server", "cli.js"),
-  join(dest, "node_modules", "node-pty", "package.json"),
+  join(dest, "external", "node-pty", "package.json"),
 ];
 const missing = required.filter((p) => !existsSync(p));
 if (missing.length) {

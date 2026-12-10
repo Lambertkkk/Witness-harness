@@ -18,6 +18,7 @@ export function pluginProviderToPreset(p: PluginProviderInfo): ProviderPreset {
       label: m.label || m.id,
       hint: m.hint,
       provider: p.id,
+      ...(typeof m.supportsImages === "boolean" ? { supportsImages: m.supportsImages } : {}),
     })),
     ...(p.authAvailable ? { authAvailable: true } : {}),
   };

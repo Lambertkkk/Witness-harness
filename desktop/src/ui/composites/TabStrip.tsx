@@ -96,7 +96,7 @@ export function TabStrip<T extends string>({
             className={cn(
               "relative flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-chip)] px-1.5",
               "text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)]",
-              iconOnly && "h-7 w-8 justify-center px-0",
+              iconOnly && "h-7 w-7 justify-center px-0",
               "disabled:pointer-events-none disabled:opacity-45",
               selected
                 ? "bg-[var(--color-hover)] font-medium text-[var(--color-primary)]"

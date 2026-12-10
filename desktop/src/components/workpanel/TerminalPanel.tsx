@@ -1,8 +1,11 @@
+import { Plus, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Select as UiSelect } from "../ui/select";
 import { DockHead } from "./DockHead";
 import { useHarness } from "../../state/store";
 import { resolveTheme, type ThemeName } from "../../ui/tokens";
+import { cn } from "../../lib/cn";
+import { IconButton } from "../../ui/primitives/IconButton";
 
 let xtermCssInjected = false;
 
@@ -21,7 +24,7 @@ const SHELLS = [
  * it never synthesizes output.
  */
 export function TerminalPanel() {
-  const { state, adapter } = useHarness();
+  const { state, dispatch, adapter } = useHarness();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ write: (d: string) => void; dispose: () => void } | null>(
     null,
@@ -30,6 +33,7 @@ export function TerminalPanel() {
 
   const [shell, setShell] = useState("");
   const terminalId = state.activeTerminalId;
+  const terminalIds = state.terminalIds;
   const buffer = terminalId ? (state.terminals[terminalId] ?? []) : [];
   const theme = resolveTheme(state.theme as ThemeName);
 
@@ -154,7 +158,9 @@ export function TerminalPanel() {
   }, [buffer]);
 
   const statusText = !terminalId
-    ? "正在启动…"
+    ? terminalIds.length === 0
+      ? "未启动"
+      : "等待命令"
     : buffer.length === 0
       ? "等待命令"
       : "已连接";
@@ -168,21 +174,79 @@ export function TerminalPanel() {
           </span>
         }
         actions={
-          <UiSelect
-            className="h-6"
-            value={SHELLS.find((s) => s.value === shell)?.label ?? "自动"}
-            options={SHELLS.map((s) => s.label)}
-            ariaLabel="终端 Shell"
-            onChange={(label) => {
-              const v = SHELLS.find((s) => s.label === label)?.value ?? "";
-              setShell(v);
-              adapter.restartTerminal?.(v || undefined);
-            }}
-          />
+          <>
+            <IconButton
+              label="新建终端"
+              icon={Plus}
+              iconSize="sm"
+              onClick={() => {
+                void adapter.createTerminal?.(shell || undefined);
+              }}
+            />
+            <UiSelect
+              className="h-6"
+              value={SHELLS.find((s) => s.value === shell)?.label ?? "自动"}
+              options={SHELLS.map((s) => s.label)}
+              ariaLabel="终端 Shell"
+              onChange={(label) => {
+                const v = SHELLS.find((s) => s.label === label)?.value ?? "";
+                setShell(v);
+                adapter.restartTerminal?.(v || undefined, terminalId ?? undefined);
+              }}
+            />
+          </>
         }
       />
+      {terminalIds.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="终端标签"
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--color-line)] px-2 py-1.5"
+        >
+          {terminalIds.map((id, i) => {
+            const active = id === terminalId;
+            return (
+              <span
+                key={id}
+                className={cn(
+                  "flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-pill)] border pl-2 pr-1 text-[length:var(--font-size-caption)] transition-colors duration-[var(--dur-fast)]",
+                  active
+                    ? "border-[var(--color-line-strong)] bg-[var(--color-hover)] font-medium text-[var(--color-primary)]"
+                    : "border-[var(--color-line)] text-[var(--color-muted)] hover:text-[var(--color-secondary)]",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => dispatch({ type: "terminal_activated", terminalId: id })}
+                  className="flex items-center gap-1.5"
+                >
+                  <Terminal size={11} strokeWidth={1.5} aria-hidden />
+                  终端 {i + 1}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`关闭终端 ${i + 1}`}
+                  title="关闭终端"
+                  onClick={() => adapter.closeTerminal?.(id)}
+                  className="grid h-4 w-4 place-items-center rounded-full transition-colors hover:bg-[var(--color-active)] hover:text-[var(--color-danger)]"
+                >
+                  <X size={11} strokeWidth={1.5} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <div ref={hostRef} className="h-full w-full" />
+        {terminalIds.length === 0 ? (
+          <div className="grid h-full place-items-center px-4 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+            暂无终端，点击上方 + 新建
+          </div>
+        ) : (
+          <div ref={hostRef} className="h-full w-full" />
+        )}
       </div>
     </div>
   );
