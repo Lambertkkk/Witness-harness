@@ -161,7 +161,19 @@ export class DeepSeekAdapter {
           const base: Record<string, unknown> = {
             role: "tool",
             tool_call_id: m.tool_call_id as string,
-            content: m.content,
+            content: Array.isArray(m.content)
+              ? m.content.map((b) => {
+                  if (b.type === "image") {
+                    return this.cfg.supportsImages === false
+                      ? { type: "text", text: imageOmittedPlaceholder(b.data) }
+                      : {
+                          type: "image_url",
+                          image_url: { url: `data:${b.mimeType};base64,${b.data}` },
+                        };
+                  }
+                  return b;
+                })
+              : m.content,
           };
           if (name) base["name"] = name;
           return base as unknown as OpenAI.Chat.ChatCompletionToolMessageParam;

@@ -221,10 +221,11 @@ export class WorkbuddyAdapter extends DeepSeekAdapter {
     const wire: Message[] = messages.map((m) => {
       // Runtime messages may carry the OpenAI "developer" role even though
       // the internal Message union has already canonicalized it away.
-      const out = {
-        ...m,
-        role: (m.role as string) === "developer" ? "system" : m.role,
-      } as Message;
+      const role = (m.role as string) === "developer" ? "system" : m.role;
+      const out = { ...m, role } as Message;
+      // reasoning_content is a DeepSeek-wire requirement; the WorkBuddy
+      // gateway rejects unknown message fields, so it never goes out.
+      delete (out as { reasoning_content?: string }).reasoning_content;
       if (Array.isArray(out.content)) {
         out.content = out.content.map((b) => {
           if (b.type !== "image") return b;
@@ -236,6 +237,22 @@ export class WorkbuddyAdapter extends DeepSeekAdapter {
             image_url: { url: `data:${b.mimeType};base64,${b.data}` },
           } as unknown as typeof b;
         });
+      }
+      // Internal flat tool_calls -> OpenAI nested function shape.
+      if (role === "assistant") {
+        const rec = out as unknown as Record<string, unknown>;
+        const tcs = (
+          m as { tool_calls?: Array<{ id: string; name: string; arguments: string }> }
+        ).tool_calls;
+        if (tcs?.length) {
+          rec["tool_calls"] = tcs.map((tc) => ({
+            id: tc.id,
+            type: "function",
+            function: { name: tc.name, arguments: tc.arguments },
+          }));
+        } else {
+          delete rec["tool_calls"];
+        }
       }
       return out;
     });

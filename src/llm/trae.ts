@@ -32,6 +32,18 @@ function readJsonRecord(path: string): Record<string, unknown> | undefined {
 const ICUBE_DC_PREFIX = "iCubeAuthInfo://icube-dc:";
 
 /**
+ * UI effort → Trae wire level names (mirrors DSH's WIRE_EFFORT_MAP;
+ * measured published levels are light/high/extra_high — "max" is not
+ * published yet, so 极高 maps to extra_high, the strongest tier).
+ */
+const TRAE_EFFORT_MAP: Record<string, string> = {
+  low: "light",
+  medium: "medium",
+  high: "high",
+  max: "extra_high",
+};
+
+/**
  * Stable Trae request identity, read from the local Trae installs the same
  * way the desktop client derives it: desktop storage.json first
  * (telemetry.machineId + device-center entry), CLI home (~/.trae-cn
@@ -156,36 +168,37 @@ function toWireMessages(
   messages: Message[],
   supportsImages?: boolean,
 ): Record<string, unknown>[] {
+  // Whitelist-rebuild each message for the SOLO proto shape: internal
+  // flat tool_calls ({id,name,arguments}) become function_call nests,
+  // and reasoning_content (a DeepSeek-wire requirement) is dropped —
+  // forwarding either verbatim fails the gateway's Messages field
+  // parse (rpc code 7) on any multi-turn tool conversation.
   return messages.map((m) => {
-    const out: Record<string, unknown> = { ...m };
-    if (out["role"] === "developer") out["role"] = "system";
-    const content = out["content"];
-    if (typeof content === "string") {
-      out["content"] = [{ type: "text", text: content }];
-    } else if (Array.isArray(content)) {
-      out["content"] = content.map((b) => {
-        const block = b as Record<string, unknown>;
-        if (block["type"] === "image" && supportsImages === false) {
-          return {
-            type: "text",
-            text: imageOmittedPlaceholder(String(block["data"] ?? "")),
-          };
-        }
-        return block["type"] === "text" && typeof block["text"] === "string"
-          ? { type: "text", text: block["text"] }
-          : b;
-      });
+    const role = (m.role as string) === "developer" ? "system" : m.role;
+    const blocks =
+      typeof m.content === "string" || m.content === null || m.content === undefined
+        ? [{ type: "text", text: m.content ?? "" }]
+        : m.content.map((b) => {
+            if (b.type === "image" && supportsImages === false) {
+              return { type: "text", text: imageOmittedPlaceholder(b.data) };
+            }
+            return b;
+          });
+    const out: Record<string, unknown> = { role, content: blocks };
+    if (role === "tool") {
+      out["tool_call_id"] = (m as { tool_call_id?: string }).tool_call_id;
     }
-    if (out["role"] === "assistant" && Array.isArray(out["tool_calls"])) {
-      out["tool_calls"] = (out["tool_calls"] as Array<Record<string, unknown>>).map((call) => {
-        const next = { ...call };
-        const fn = next["function"];
-        if (typeof fn === "object" && fn !== null) {
-          next["function_call"] = fn;
-          delete next["function"];
-        }
-        return next;
-      });
+    if (role === "assistant") {
+      const tcs = (
+        m as { tool_calls?: Array<{ id: string; name: string; arguments: string }> }
+      ).tool_calls;
+      if (tcs?.length) {
+        out["tool_calls"] = tcs.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function_call: { name: tc.name, arguments: tc.arguments },
+        }));
+      }
     }
     return out;
   });
@@ -331,8 +344,17 @@ export class TraeAdapter extends DeepSeekAdapter {
             })),
           }
         : {}),
-      ...(overrides?.reasoningEffort
-        ? { reasoning_effort: overrides.reasoningEffort }
+      // Trae's wire vocabulary is its own (verified in DSH's plugin:
+      // low→light, high→high, xhigh→extra_high; "max" is not yet a
+      // published level, so the UI's 极高 maps to extra_high, the
+      // strongest published tier — sending raw "low"/"max" made the
+      // gateway silently fall back to its default).
+      ...(overrides?.reasoningEffort && overrides.reasoningEffort !== "none"
+        ? {
+            reasoning_effort:
+              TRAE_EFFORT_MAP[overrides.reasoningEffort] ??
+              overrides.reasoningEffort,
+          }
         : {}),
     };
 

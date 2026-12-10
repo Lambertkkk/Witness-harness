@@ -4,9 +4,16 @@ import { buildBashTool } from "./bash.js";
 import { buildRunScriptTool } from "./runscript.js";
 import { buildTodoTool } from "./todo.js";
 import { buildWebTools } from "./web.js";
+import { buildBrowserTools, type BrowserControlFn } from "./browser.js";
+import { buildComputerTools } from "./computer.js";
 
 export type ToolBuildOptions = {
   onTodos?: (todos: { content: string; status: string }[]) => void;
+  /** Desktop embedded-browser channel; absent outside the desktop app. */
+  browserControl?: BrowserControlFn;
+  /** Register computer-use tools (Windows desktop sessions only — the
+   *  CLI/TUI toolset stays free of screen/mouse surface by default). */
+  computer?: boolean;
 };
 
 /** Hardcoded tools (ADR 0002 / D9). No registry, no plugins.
@@ -20,6 +27,10 @@ export function buildTools(
     buildBashTool(cfg), // 7
     buildRunScriptTool(cfg), // P1 PTC
     buildTodoTool(opts.onTodos),
+    // Embedded-browser control (desktop only; see tools/browser.ts).
+    ...(opts.browserControl ? buildBrowserTools(opts.browserControl) : []),
+    // Computer use (Windows desktop sessions opt in explicitly).
+    ...(opts.computer ? buildComputerTools(cfg) : []),
     // ADR 0016: client-side web tools are registered when the mode is "tools",
     // OR when it is "builtin" but thinking is OFF (server web tools require
     // thinking mode, so we fall back to the client tools instead of leaving the

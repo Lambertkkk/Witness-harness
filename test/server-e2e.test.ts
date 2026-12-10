@@ -26,7 +26,9 @@ import { JsonLineWriter, type RpcMessage } from "../src/server/protocol.js";
 
 let port = 0;
 let server: Server;
-let scenario: "bash_with_approval" | "simple" = "simple";
+let scenario: "bash_with_approval" | "simple" | "write_file" = "simple";
+/** System prompts seen by the mock LLM, in request order. */
+const systemsSeen: string[] = [];
 let dir = "";
 
 function chunk(delta: Record<string, unknown>, finish: string | null = null): string {
@@ -56,8 +58,10 @@ beforeAll(async () => {
     req.on("data", (c) => parts.push(c));
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(parts).toString("utf8")) as {
-        messages?: { role: string }[];
+        messages?: { role: string; content?: unknown }[];
       };
+      const sys = body.messages?.find((m) => m.role === "system");
+      if (sys && typeof sys.content === "string") systemsSeen.push(sys.content);
       const last = body.messages?.[body.messages.length - 1];
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
@@ -66,6 +70,15 @@ beforeAll(async () => {
       if (scenario === "simple") {
         res.write(chunk({ content: "完成。" }));
         res.write(chunk({}, "stop"));
+      } else if (scenario === "write_file" && last?.role !== "tool") {
+        res.write(
+          toolChunk(
+            "call_write",
+            "write_file",
+            JSON.stringify({ path: "e2e-out.md", content: "# 标题\n正文内容" }),
+          ),
+        );
+        res.write(chunk({}, "tool_calls"));
       } else if (last?.role === "tool") {
         res.write(chunk({ content: "命令已执行。" }));
         res.write(chunk({}, "stop"));
@@ -345,6 +358,187 @@ describe("AcpAdapter E2E over mock LLM", () => {
       (m) => "id" in m && m.id === 2,
     ) as { result: { sessions: Array<{ id: string; title?: string }> } };
     expect(listRes.result.sessions.find((s) => s.id === sessionId)?.title).toBe("完成");
+  });
+
+  it("renames a live session and forks it into an independent copy", async () => {
+    scenario = "simple";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "你好世界" },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+
+    // Rename (live path): thread/title append + session_title notify.
+    await first.adapter.handle({
+      id: 4,
+      method: "witness/sessions/rename",
+      params: { sessionId, title: "我的会话" },
+    });
+    const renameRes = first.outbound.find(
+      (m) => "id" in m && m.id === 4,
+    ) as { result: { ok: boolean } };
+    expect(renameRes.result.ok).toBe(true);
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("我的会话"),
+      ),
+    );
+
+    // Fork: new independent session carrying the full history.
+    await first.adapter.handle({
+      id: 5,
+      method: "witness/sessions/fork",
+      params: { sessionId },
+    });
+    const forkRes = first.outbound.find(
+      (m) => "id" in m && m.id === 5,
+    ) as { result: { ok: boolean; sessionId: string; title: string } };
+    expect(forkRes.result.ok).toBe(true);
+    const forkId = forkRes.result.sessionId;
+    expect(forkId).not.toBe(sessionId);
+    expect(forkRes.result.title).toBe("我的会话（分叉）");
+
+    // Both sessions list on a fresh adapter; the fork renames/replays.
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({ id: 2, method: "session/list", params: {} });
+    const listRes = second.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessions: Array<{ id: string; title?: string }> } };
+    expect(listRes.result.sessions.find((s) => s.id === sessionId)?.title).toBe("我的会话");
+    expect(listRes.result.sessions.find((s) => s.id === forkId)?.title).toBe("我的会话（分叉）");
+
+    await second.adapter.handle({
+      id: 3,
+      method: "session/resume",
+      params: { sessionId: forkId },
+    });
+    const updates = second.outbound
+      .filter((m) => "method" in m && m.method === "session/update")
+      .map((m) => JSON.stringify(m))
+      .join("\n");
+    expect(updates).toContain("你好世界");
+    expect(updates).toContain("完成。");
+  });
+
+  it("replay rebuilds files_created so deliverable cards survive re-entry", async () => {
+    scenario = "write_file";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "写个文件" },
+    });
+    // write_file may need an approval round-trip first.
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          (m.method === "session/request_permission" ||
+            JSON.stringify(m).includes("agent_end")),
+      ),
+    );
+    const permReq = first.outbound.find(
+      (m) => "method" in m && m.method === "session/request_permission",
+    ) as { id: string | number } | undefined;
+    if (permReq) {
+      await first.adapter.handle({ id: permReq.id, result: { decision: "accept" } });
+    }
+    await waitFor(() => existsSync(join(dir, "e2e-out.md")));
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    const liveText = first.outbound.map((m) => JSON.stringify(m)).join("\n");
+    expect(liveText).toContain("files_created");
+
+    // Fresh adapter = re-entering the session: replay must rebuild it.
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId },
+    });
+    const replayText = second.outbound.map((m) => JSON.stringify(m)).join("\n");
+    expect(replayText).toContain("files_created");
+    expect(replayText).toContain("e2e-out.md");
+  });
+
+  it("expert mode adds the expert prompt section; minimal does not", async () => {
+    scenario = "simple";
+    const { adapter, outbound } = makeAdapter(cfg());
+    await adapter.handle({ id: 1, method: "initialize", params: {} });
+    await adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+
+    const markExpert = systemsSeen.length;
+    await adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "你好", mode: "expert" },
+    });
+    await waitFor(() =>
+      outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+    const expertSystems = systemsSeen.slice(markExpert);
+    expect(expertSystems.some((s) => s.includes("专家模式（严谨执行准则）"))).toBe(true);
+    expect(expertSystems.some((s) => s.includes("外科手术式修改"))).toBe(true);
+
+    const markMinimal = systemsSeen.length;
+    await adapter.handle({
+      id: 4,
+      method: "session/prompt",
+      params: { sessionId, text: "再来", mode: "minimal" },
+    });
+    await waitFor(
+      () =>
+        outbound.filter(
+          (m) =>
+            "method" in m &&
+            m.method === "session/update" &&
+            JSON.stringify(m).includes("agent_end"),
+        ).length >= 2,
+    );
+    const minimalSystems = systemsSeen.slice(markMinimal);
+    expect(minimalSystems.length).toBeGreaterThan(0);
+    expect(minimalSystems.some((s) => s.includes("专家模式（严谨执行准则）"))).toBe(false);
   });
 
   it("applies per-prompt model and permission from the client", async () => {

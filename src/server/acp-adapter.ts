@@ -27,6 +27,7 @@ import {
   listMcpServers,
   listPluginsWithDiscovery,
   removeMcpServer,
+  setPluginEnabled,
 } from "./extensions.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -179,8 +180,16 @@ export class AcpAdapter {
     }
   }
 
-  private handleResponse(msg: { id: RpcId; result?: unknown }): void {
+  private handleResponse(msg: { id: RpcId; result?: unknown; error?: { message?: string } }): void {
     const id = String(msg.id);
+    if (id.startsWith("browser-")) {
+      const result =
+        msg.result ?? (msg.error ? { error: msg.error.message ?? "browser control failed" } : {});
+      for (const s of this.sessions.values()) {
+        if (s.resolveBrowserResult(id, result)) return;
+      }
+      return;
+    }
     if (!id.startsWith("approval-")) return;
     const r = (msg.result ?? {}) as { decision?: string; feedback?: string };
     const decision = r.decision;
@@ -246,6 +255,7 @@ export class AcpAdapter {
           baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
           reasoningEffort:
             typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+          mode: typeof p.mode === "string" ? p.mode : undefined,
         });
         this.sessions.set(session.id, session);
         return {
@@ -307,6 +317,7 @@ export class AcpAdapter {
               tokensIn: s.tokensIn,
               tokensOut: s.tokensOut,
               tokensCached: s.tokensCached,
+              file: s.file,
             }));
         } catch {
           persisted = [];
@@ -323,7 +334,7 @@ export class AcpAdapter {
         const attachments = resolvePromptAttachments(
           Array.isArray(p.attachments) ? (p.attachments as unknown[]) : undefined,
         );
-        // Per-prompt model/provider/key/endpoint/reasoning selection.
+        // Per-prompt model/provider/key/endpoint/reasoning/mode selection.
         session.applyModelSelection({
           model: typeof p.model === "string" ? p.model : undefined,
           provider: typeof p.provider === "string" ? p.provider : undefined,
@@ -331,6 +342,7 @@ export class AcpAdapter {
           baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
           reasoningEffort:
             typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+          mode: typeof p.mode === "string" ? p.mode : undefined,
         });
         if (typeof p.permission === "string") {
           const perm = PERMISSION_MAP[p.permission];
@@ -425,6 +437,13 @@ export class AcpAdapter {
         const cfg = loadConfig(this.configOverrides);
         return { plugins: await listPluginsWithDiscovery(cfg) };
       }
+      case "witness/plugins/set-enabled": {
+        this.requireInit();
+        const name = String(p.name ?? "");
+        if (!name) throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "name required");
+        const disabled = setPluginEnabled(name, p.enabled !== false);
+        return { ok: true, disabled };
+      }
       case "witness/sessions/archive": {
         this.requireInit();
         const id = String(p.sessionId ?? p.id ?? "");
@@ -447,6 +466,66 @@ export class AcpAdapter {
           archived,
         } as never);
         return { ok: true };
+      }
+      case "witness/sessions/rename": {
+        this.requireInit();
+        const id = String(p.sessionId ?? p.id ?? "");
+        const title = String(p.title ?? "").trim();
+        if (!id || !title) {
+          throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId and title required");
+        }
+        const live = this.sessions.get(id);
+        if (live) {
+          live.rename(title);
+          return { ok: true };
+        }
+        const cfg = loadConfig(this.configOverrides);
+        const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
+        if (!persisted) return { ok: false };
+        const session = Session.resume(
+          { ...cfg, sessionsDir: dirname(persisted.file) },
+          persisted.file,
+        );
+        session.append({
+          type: "thread/title",
+          title,
+        } as never);
+        return { ok: true };
+      }
+      case "witness/sessions/fork": {
+        this.requireInit();
+        const id = String(p.sessionId ?? p.id ?? "");
+        if (!id) throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId required");
+        const cfg = loadConfig(this.configOverrides);
+        const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
+        if (!persisted) return { ok: false };
+        const sessionsDir = dirname(persisted.file);
+        const source = Session.resume({ ...cfg, sessionsDir }, persisted.file);
+        const meta = source.all.find((e) => e.type === "thread/meta") as
+          | { cwd?: string; provider?: Config["provider"]; model?: string; contextWindow?: number }
+          | undefined;
+        const forked = Session.create({
+          ...cfg,
+          sessionsDir,
+          cwd: meta?.cwd ?? cfg.cwd,
+          provider: meta?.provider ?? cfg.provider,
+          model: meta?.model ?? cfg.model,
+          contextWindow: meta?.contextWindow ?? cfg.contextWindow,
+        });
+        for (const ev of source.all) {
+          if (ev.type === "thread/meta") continue;
+          const { seq: _seq, ...rest } = ev as unknown as Record<string, unknown>;
+          forked.append(rest as never);
+        }
+        const base =
+          persisted.title?.trim() ||
+          persisted.firstPrompt?.trim().slice(0, 60) ||
+          "未命名会话";
+        const title = `${base}（分叉）`;
+        forked.append({ type: "thread/title", title } as never);
+        // A fork starts unarchived even when the source was archived.
+        forked.append({ type: "thread/archive", archived: false } as never);
+        return { ok: true, sessionId: forked.id, title };
       }
       case "witness/files/list": {
         this.requireInit();

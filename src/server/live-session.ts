@@ -78,6 +78,35 @@ type PendingApproval = {
  * One live witness session: owns a Session + AgentLoop, maps RunInput hooks to
  * protocol notifications/requests, and serializes concurrent prompts.
  */
+/**
+ * Which file a replayed tool call created, parsed from its result
+ * text (write_file: 「已写入 <rel>（N 字符）」; computer_screenshot:
+ * 「截图已保存到 <abs>…」). Mirrors the live onFileCreated sources;
+ * bash-created files were never tracked live either.
+ */
+function replayCreatedPath(
+  name: string,
+  argsJson: string,
+  summary: string,
+  ok: boolean,
+): string | undefined {
+  if (!ok) return undefined;
+  if (name === "write_file") {
+    const fromSummary = /^已写入\s+(.+?)（/m.exec(summary)?.[1]?.trim();
+    if (fromSummary) return fromSummary;
+    try {
+      const a = JSON.parse(argsJson || "{}") as { path?: unknown };
+      return typeof a.path === "string" && a.path ? a.path : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (name === "computer_screenshot") {
+    return /保存到\s+([^\s（]+)/.exec(summary)?.[1];
+  }
+  return undefined;
+}
+
 export class LiveSession {
   readonly id: string;
   private session: Session;
@@ -89,6 +118,10 @@ export class LiveSession {
   private running = false;
   private controller?: AbortController;
   private pendingApprovals = new Map<string, PendingApproval>();
+  private pendingBrowser = new Map<
+    string,
+    { resolve: (v: unknown) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   private approvalPolicy?: ApprovalPolicy;
   private steerQueue: string[] = [];
   private followQueue: string[] = [];
@@ -246,7 +279,12 @@ export class LiveSession {
       this.session,
       this.extraTools,
       this.promptSections,
-      { adapter: this.adapter },
+      {
+        adapter: this.adapter,
+        browserControl: (op, args) => this.controlBrowser(op, args),
+        computer: true,
+        expert: this.expertMode,
+      },
     );
 
     // First-ever user turn in this session → title it afterwards (below).
@@ -276,6 +314,7 @@ export class LiveSession {
       this.running = false;
       this.controller = undefined;
       this.rejectAllApprovals("run ended before approval");
+      this.rejectAllBrowser("run ended before browser control completed");
     }
   }
 
@@ -353,6 +392,7 @@ export class LiveSession {
   cancel(): void {
     this.controller?.abort();
     this.rejectAllApprovals("cancelled");
+    this.rejectAllBrowser("cancelled");
     this.notify("session/update", {
       update: { type: "turn_end", turnId: "", reason: "aborted" },
     });
@@ -411,6 +451,46 @@ export class LiveSession {
       p.resolve({ decision: "decline", feedback: reason });
     }
     this.pendingApprovals.clear();
+  }
+
+  /**
+   * Drive the desktop's embedded browser: send a witness/browser/control
+   * request to the client (renderer forwards it to the Electron main
+   * process view) and resolve with its result. 30s timeout so a missing
+   * bridge degrades to an error result instead of hanging the turn.
+   */
+  private controlBrowser(op: string, args?: Record<string, unknown>): Promise<unknown> {
+    const id = `browser-${randomUUID()}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingBrowser.delete(id);
+        resolve({ error: "browser control timed out (桌面端未响应)" });
+      }, 30_000);
+      this.pendingBrowser.set(id, { resolve, timer });
+      this.writer.send({
+        id,
+        method: "witness/browser/control",
+        params: { sessionId: this.id, op, args: args ?? {} },
+      });
+    });
+  }
+
+  /** Route a browser-control response from AcpAdapter; true when claimed. */
+  resolveBrowserResult(id: string, result: unknown): boolean {
+    const p = this.pendingBrowser.get(id);
+    if (!p) return false;
+    clearTimeout(p.timer);
+    this.pendingBrowser.delete(id);
+    p.resolve(result);
+    return true;
+  }
+
+  private rejectAllBrowser(reason: string): void {
+    for (const [id, p] of this.pendingBrowser) {
+      clearTimeout(p.timer);
+      p.resolve({ error: reason });
+    }
+    this.pendingBrowser.clear();
   }
 
   /**
@@ -475,15 +555,26 @@ export class LiveSession {
             update: { type: "tool_start", callId: tc.id, name: tc.name, args: tc.arguments },
           });
           const summary = toolResults.get(String(tc.id)) ?? "";
+          const ok = !/(^|\n)\s*(Error|error)[:\s]/.test(summary);
           this.notify("session/update", {
             update: {
               type: "tool_end",
               callId: tc.id,
-              ok: !/(^|\n)\s*(Error|error)[:\s]/.test(summary),
+              ok,
               summary: summary.slice(0, 2000),
               durationMs: 0,
             },
           });
+          // Rebuild the end-of-turn deliverable card the live run
+          // emitted from onFileCreated (per-run, never persisted):
+          // write_file reports its relative path in the result text,
+          // computer_screenshot reports the saved absolute path.
+          const createdPath = replayCreatedPath(tc.name, tc.arguments, summary, ok);
+          if (createdPath) {
+            this.notify("session/update", {
+              update: { type: "files_created", paths: [createdPath] },
+            });
+          }
         }
       }
     }
@@ -519,7 +610,12 @@ export class LiveSession {
     apiKey?: string;
     baseURL?: string;
     reasoningEffort?: string;
+    /** Prompt mode: "minimal" (default, unchanged) or "expert"
+     *  (adds the expert prompt section; nothing else changes). */
+    mode?: string;
   }): void {
+    if (sel.mode === "expert") this.expertMode = true;
+    else if (sel.mode === "minimal") this.expertMode = false;
     let cfg = this.cfg;
     const prov = sel.provider;
     // Plugin-registered providers (and the generic "custom" endpoint) are
@@ -556,11 +652,25 @@ export class LiveSession {
         model: sel.model,
         apiKey: pluginKey,
       });
-    } else if (prov && prov in PROVIDERS && prov !== cfg.provider) {
+      this.endpointCustom = true;
+    } else if (
+      prov &&
+      prov in PROVIDERS &&
+      (prov !== cfg.provider || this.endpointCustom)
+    ) {
       this.pluginCredential = undefined;
       this.pluginProviderId = undefined;
       this.pluginSupportsImages = undefined;
-      cfg = switchProvider(cfg, prov as Provider, sel.model);
+      // switchProvider short-circuits same-provider switches (keeps the
+      // current endpoint/key by design); force a full preset reset by
+      // switching away from a placeholder provider first.
+      const placeholder: Provider = prov === "deepseek" ? "longcat" : "deepseek";
+      cfg = switchProvider(
+        { ...cfg, provider: placeholder },
+        prov as Provider,
+        sel.model,
+      );
+      this.endpointCustom = false;
       if (sel.apiKey) cfg = { ...cfg, apiKey: sel.apiKey };
       if (sel.baseURL) {
         cfg = applyProfile(cfg, {
@@ -570,6 +680,7 @@ export class LiveSession {
           model: cfg.model,
           apiKey: cfg.apiKey,
         });
+        this.endpointCustom = true;
       }
     } else {
       if (prov) {
@@ -594,6 +705,7 @@ export class LiveSession {
           model: cfg.model,
           apiKey: cfg.apiKey,
         });
+        this.endpointCustom = true;
       }
     }
     if (
@@ -611,9 +723,17 @@ export class LiveSession {
   }
 
   private archivedFlag = false;
+  /** Expert prompt mode for this session (default minimal). */
+  private expertMode = false;
   /** Local-login credential (WorkBuddy vault) for token renewal, when the
    *  active provider is a plugin with an auth file source. */
   private pluginCredential?: PluginCredential;
+  /** True while cfg.baseURL came from a plugin/custom selection rather
+   *  than the builtin preset of cfg.provider. Plugin applies keep
+   *  cfg.provider unchanged, so without this flag switching BACK to
+   *  that builtin provider looks "same provider" and never resets the
+   *  endpoint (observed live: DeepSeek selected, Trae gateway still used). */
+  private endpointCustom = false;
   private pluginProviderId?: string;
   private pluginSupportsImages?: boolean;
   private usageIn = 0;
@@ -622,6 +742,16 @@ export class LiveSession {
   private usageBaseIn = 0;
   private usageBaseOut = 0;
   private usageBaseCached = 0;
+
+  /** Persist a user rename (thread/title event; last one wins) and
+   *  notify the client so the sidebar row updates live. */
+  rename(title: string): void {
+    this.session.append({
+      type: "thread/title",
+      title,
+    } as Omit<Event, "seq"> as Event);
+    this.notify("session/update", { update: { type: "session_title", title } });
+  }
 
   /** Persist an archive toggle (thread/archive event; last one wins). */
   archive(archived: boolean): void {

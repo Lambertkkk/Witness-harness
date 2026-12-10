@@ -10,5 +10,12 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 40_000,
     hookTimeout: 40_000,
+    exclude: [
+      "**/node_modules/**",
+      "**/dist/**",
+      // Vendored desktop suites that need the desktop package's own
+      // node_modules (react) — covered by witness-desktop's pnpm verify.
+      "desktop/src/adapters/real/RealAdapter.test.ts",
+    ],
   },
 });

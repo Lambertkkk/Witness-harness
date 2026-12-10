@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import type {
   Config,
   ContentBlock,
+  ImageBlock,
   Event,
   StreamEvent,
   Message,
@@ -19,6 +20,7 @@ import { buildSystemPrompt } from "./prompt.js";
 import { ContextManager, LoopDetector } from "./compression.js";
 import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
+import type { BrowserControlFn } from "../tools/browser.js";
 import { buildExploreSubagentTool } from "../tools/subagent.js";
 import { makeToolContext, finalizeResult, confinePath } from "../tools/helpers.js";
 import { redactSecrets } from "../tools/env.js";
@@ -199,6 +201,13 @@ export class AgentLoop {
       tools?: ToolDef[];
       maxSteps?: number;
       allowAutoContinue?: boolean;
+      /** Desktop embedded-browser channel (browser_* tools). */
+      browserControl?: BrowserControlFn;
+      /** Register computer-use tools (desktop sessions). */
+      computer?: boolean;
+      /** Expert mode: append the expert prompt section (prompt-only
+       *  difference from minimal mode; tools/permissions unchanged). */
+      expert?: boolean;
     } = {},
   ) {
     this.maxSteps = opts.maxSteps ?? MAX_STEPS;
@@ -224,6 +233,8 @@ export class AgentLoop {
       : [
           ...buildTools(cfg, {
             onTodos: (t) => this.currentInput?.onTodos?.(t),
+            browserControl: opts.browserControl,
+            computer: opts.computer,
           }),
           // ADR 0015: only the TOP-level agent may dispatch sub-agents
           // (allowSubagent defaults to true). Child loops pass false -> no recursion.
@@ -233,7 +244,7 @@ export class AgentLoop {
           ...extraTools,
         ];
     this.systemPrompt =
-      buildSystemPrompt(cfg, this.tools) +
+      buildSystemPrompt(cfg, this.tools, { expert: opts.expert }) +
       (extraPromptSections.length
         ? "\n\n" + extraPromptSections.join("\n\n")
         : "");
@@ -859,6 +870,7 @@ export class AgentLoop {
             callId: r.callId,
             ok: r.ok,
             content: r.content,
+            ...(r.images?.length ? { images: r.images } : {}),
             ...(r.meta ? { meta: r.meta } : {}),
           } as Omit<Event, "seq"> as Event);
         }
@@ -906,6 +918,7 @@ export class AgentLoop {
       callId: CallId;
       ok: boolean;
       content: string;
+      images?: ImageBlock[];
       meta?: Record<string, unknown>;
       loopDetected?: boolean;
     }[]
@@ -915,6 +928,7 @@ export class AgentLoop {
       callId: CallId;
       ok: boolean;
       content: string;
+      images?: ImageBlock[];
       meta?: Record<string, unknown>;
       loopDetected?: boolean;
     }[] = [];
@@ -1141,6 +1155,7 @@ export class AgentLoop {
         callId,
         ok,
         content,
+        ...(res.images?.length ? { images: res.images } : {}),
         ...(Object.keys(meta).length ? { meta } : {}),
         loopDetected,
       };

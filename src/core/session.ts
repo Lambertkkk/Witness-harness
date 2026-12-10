@@ -179,7 +179,7 @@ export class Session {
             if (IS_TURN_EVENT.test(line)) {
               turnCount++;
             }
-            if (!title && IS_TITLE_EVENT.test(line)) {
+            if (IS_TITLE_EVENT.test(line)) {
               try {
                 const e = JSON.parse(line);
                 if (e.type === "thread/title" && typeof e.title === "string") {
@@ -475,7 +475,10 @@ export class Session {
           out.push({
             role: "tool",
             tool_call_id: e.callId,
-            content: e.content,
+            content:
+              e.images?.length
+                ? [{ type: "text", text: e.content }, ...e.images]
+                : e.content,
           });
           break;
       }

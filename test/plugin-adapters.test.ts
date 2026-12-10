@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../src/core/types.js";
 import { readPluginCredential } from "../src/server/extensions.js";
+import { buildBrowserTools } from "../src/tools/browser.js";
 import { TraeAdapter } from "../src/llm/trae.js";
 import { WorkbuddyAdapter } from "../src/llm/workbuddy.js";
 
@@ -298,6 +299,113 @@ describe("TraeAdapter", () => {
       "solo_work_remote",
     ]);
   });
+
+  it("maps UI reasoning levels to Trae wire names (low→light, max→extra_high)", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"好","tool_calls":null}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "glm-5.2",
+      }),
+    );
+    await drain(
+      adapter.stream([{ role: "user", content: "hi" }], [], new AbortController().signal, {
+        reasoningEffort: "low",
+      }),
+    );
+    await drain(
+      adapter.stream([{ role: "user", content: "hi" }], [], new AbortController().signal, {
+        reasoningEffort: "max",
+      }),
+    );
+    expect(bodies[0]?.["reasoning_effort"]).toBe("light");
+    expect(bodies[1]?.["reasoning_effort"]).toBe("extra_high");
+  });
+});
+
+describe("multi-turn tool history wire shape", () => {
+  const history = [
+    { role: "system", content: "You are helpful." },
+    { role: "user", content: "看一下页面" },
+    {
+      role: "assistant",
+      content: null,
+      reasoning_content: "secret reasoning",
+      tool_calls: [
+        { id: "c1", name: "browser_navigate", arguments: '{"url":"https://example.com"}' },
+      ],
+    },
+    { role: "tool", tool_call_id: "c1", content: "当前页面：Example" },
+  ] as never[];
+
+  it("Trae: flat tool calls become function_call nests and reasoning_content is stripped", async () => {
+    let sentBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        sentBody = JSON.parse(init.body) as Record<string, unknown>;
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"收到","tool_calls":null}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "glm-5.2",
+      }),
+    );
+    const done = await drain(adapter.stream(history, [], new AbortController().signal));
+    expect(done.content).toBe("收到");
+    const msgs = sentBody?.["messages"] as Array<Record<string, unknown>>;
+    const assistant = msgs.find((m) => m["role"] === "assistant")!;
+    expect(assistant["reasoning_content"]).toBeUndefined();
+    const tcs = assistant["tool_calls"] as Array<Record<string, unknown>>;
+    expect(tcs[0]?.["id"]).toBe("c1");
+    expect((tcs[0]?.["function_call"] as Record<string, unknown>)?.["name"]).toBe(
+      "browser_navigate",
+    );
+    const tool = msgs.find((m) => m["role"] === "tool")!;
+    expect(tool["tool_call_id"]).toBe("c1");
+  });
+
+  it("Workbuddy: flat tool calls become nested function calls and reasoning_content is stripped", async () => {
+    let sentBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        sentBody = JSON.parse(init.body) as Record<string, unknown>;
+        return sse("收到");
+      }),
+    );
+    const adapter = new WorkbuddyAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ sub: "u-1", exp: Math.floor(Date.now() / 1000) + 3600 }),
+      }),
+    );
+    const done = await drain(adapter.stream(history, [], new AbortController().signal));
+    expect(done.content).toBe("收到");
+    const msgs = sentBody?.["messages"] as Array<Record<string, unknown>>;
+    const assistant = msgs.find((m) => m["role"] === "assistant")!;
+    expect(assistant["reasoning_content"]).toBeUndefined();
+    const tcs = assistant["tool_calls"] as Array<Record<string, unknown>>;
+    expect((tcs[0]?.["function"] as Record<string, unknown>)?.["name"]).toBe(
+      "browser_navigate",
+    );
+  });
 });
 
 describe("readPluginCredential (multi-account files)", () => {
@@ -333,5 +441,64 @@ describe("readPluginCredential (multi-account files)", () => {
     } finally {
       rmSync(file, { force: true });
     }
+  });
+});
+
+describe("browser tools", () => {
+  it("routes navigate/snapshot/eval/screenshot through the control channel exactly once each", async () => {
+    const ops: Array<{ op: string; args?: Record<string, unknown> }> = [];
+    const control = async (op: string, args?: Record<string, unknown>) => {
+      ops.push({ op, args });
+      if (op === "navigate" || op === "back") {
+        return { url: "https://example.com/", title: "Example", loading: false };
+      }
+      if (op === "snapshot") {
+        return {
+          url: "https://example.com/",
+          title: "Example",
+          text: "正文内容",
+          elements: [{ i: 0, tag: "a", text: "链接", href: "https://example.com/x" }],
+        };
+      }
+      if (op === "eval") return { result: "clicked" };
+      if (op === "screenshot") return { path: "C:\\shots\\browser-1.png" };
+      return {};
+    };
+    const tools = buildBrowserTools(control);
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const ctx = undefined as never;
+
+    const nav = await byName.get("browser_navigate")!.execute({ url: "example.com" }, ctx);
+    expect(nav.content).toContain("Example");
+    expect(nav.content).toContain("https://example.com/");
+
+    const snap = await byName.get("browser_snapshot")!.execute({}, ctx);
+    expect(snap.content).toContain("正文内容");
+    expect(snap.content).toContain("[0]");
+
+    const ev = await byName.get("browser_eval")!.execute({ code: "1+1" }, ctx);
+    expect(ev.content).toBe("clicked");
+
+    const shot = await byName.get("browser_screenshot")!.execute({}, ctx);
+    expect(shot.content).toContain("browser-1.png");
+
+    const hist = await byName.get("browser_history")!.execute({ action: "back" }, ctx);
+    expect(hist.content).toContain("https://example.com/");
+
+    expect(ops.map((o) => o.op)).toEqual([
+      "navigate",
+      "snapshot",
+      "eval",
+      "screenshot",
+      "back",
+    ]);
+  });
+
+  it("surfaces control errors as error results instead of throwing", async () => {
+    const tools = buildBrowserTools(async () => ({ error: "browser control timed out" }));
+    const tool = tools.find((t) => t.name === "browser_navigate")!;
+    const res = await tool.execute({ url: "example.com" }, undefined as never);
+    expect(res.isError).toBe(true);
+    expect(res.content).toContain("timed out");
   });
 });

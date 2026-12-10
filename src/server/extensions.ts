@@ -21,7 +21,7 @@ import { McpClient } from "../core/mcp.js";
 import { fetchModels } from "../core/models.js";
 import { traeIdentityHeaders } from "../llm/trae.js";
 
-export type McpSource = "workspace" | "user" | "workbuddy" | "codebuddy";
+export type McpSource = "workspace" | "user" | "workbuddy" | "codebuddy" | "bundled";
 
 export interface McpServerSummary {
   name: string;
@@ -86,6 +86,55 @@ function readMcpFile(file: string): { entries: McpConfigEntry[]; error?: string 
   }
 }
 
+/**
+ * Bundled plugins that ship an MCP server: directories under the
+ * bundled plugins root whose plugin.json declares
+ * `mcp: { serverName, script }`. The desktop panel lists them as
+ * installable (one click writes the workspace config); they are NOT
+ * auto-connected — only workspace config drives tool execution, same
+ * as the other non-workspace sources. Dir override via
+ * WITNESS_BUNDLED_PLUGINS_DIR (tests / alternate layouts).
+ */
+function bundledPluginMcpEntries(): McpConfigEntry[] {
+  const override = process.env.WITNESS_BUNDLED_PLUGINS_DIR;
+  const roots = override
+    ? [override]
+    : [join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins")];
+  const disabled = disabledPluginNames();
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const entries: McpConfigEntry[] = [];
+    for (const sub of readdirSync(root, { withFileTypes: true })) {
+      if (!sub.isDirectory()) continue;
+      const dir = join(root, sub.name);
+      const manifestPath = join(dir, "plugin.json");
+      if (!existsSync(manifestPath)) continue;
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+          name?: unknown;
+          mcp?: { serverName?: unknown; script?: unknown };
+        };
+        const script = typeof manifest.mcp?.script === "string" ? manifest.mcp.script : "";
+        if (!script) continue;
+        const scriptPath = join(dir, script);
+        if (!existsSync(scriptPath)) continue;
+        const serverName =
+          typeof manifest.mcp?.serverName === "string" && manifest.mcp.serverName
+            ? manifest.mcp.serverName
+            : typeof manifest.name === "string" && manifest.name
+              ? manifest.name
+              : sub.name;
+        if (disabled.has(serverName.trim().toLowerCase())) continue;
+        entries.push({ name: serverName, command: "node", args: [scriptPath] });
+      } catch {
+        /* malformed manifest: skip like other discovery paths */
+      }
+    }
+    if (entries.length > 0) return entries;
+  }
+  return [];
+}
+
 function summarizeEntry(entry: McpConfigEntry, source: McpSource): McpServerSummary {
   const env =
     typeof entry.env === "object" && entry.env !== null
@@ -127,6 +176,12 @@ export async function listMcpServers(
       const summary = summarizeEntry(entry, source);
       if (!byName.has(summary.name)) byName.set(summary.name, summary);
     }
+  }
+  // Bundled plugin MCP servers last: a workspace entry of the same
+  // name (installed from here) wins and hides the bundled row.
+  for (const entry of bundledPluginMcpEntries()) {
+    const summary = summarizeEntry(entry, "bundled");
+    if (!byName.has(summary.name)) byName.set(summary.name, summary);
   }
   const servers = [...byName.values()];
   const result: McpListResult = {
@@ -446,6 +501,46 @@ export interface PluginSummary {
   path: string;
   source: "workspace" | "user" | "bundled";
   provider?: PluginProvider;
+  /** False when the user disabled this plugin in the panel: it stays
+   *  listed (so it can be re-enabled) but its provider models and
+   *  bundled MCP entry are not surfaced. */
+  enabled: boolean;
+}
+
+/** Persisted enable/disable state (~/.witness/plugins-state.json). */
+function pluginsStateFile(): string {
+  return (
+    process.env.WITNESS_PLUGINS_STATE_FILE ??
+    join(homedir(), ".witness", "plugins-state.json")
+  );
+}
+
+export function disabledPluginNames(): Set<string> {
+  try {
+    const raw = JSON.parse(readFileSync(pluginsStateFile(), "utf8")) as {
+      disabled?: unknown;
+    };
+    if (!Array.isArray(raw.disabled)) return new Set();
+    return new Set(
+      raw.disabled
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function setPluginEnabled(name: string, enabled: boolean): string[] {
+  const key = name.trim().toLowerCase();
+  const disabled = disabledPluginNames();
+  if (enabled) disabled.delete(key);
+  else if (key) disabled.add(key);
+  const file = pluginsStateFile();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ disabled: [...disabled] }, null, 2) + "\n", "utf8");
+  return [...disabled];
 }
 
 function parsePluginProvider(raw: unknown): PluginProvider | undefined {
@@ -526,6 +621,7 @@ function scanPluginDir(root: string, source: PluginSummary["source"]): PluginSum
           typeof manifest.description === "string" ? manifest.description : "",
         path: pluginDir,
         source,
+        enabled: true,
         ...(provider ? { provider } : {}),
       });
     } catch {
@@ -536,6 +632,7 @@ function scanPluginDir(root: string, source: PluginSummary["source"]): PluginSum
         description: "plugin.json 解析失败",
         path: pluginDir,
         source,
+        enabled: true,
       });
     }
   }
@@ -793,6 +890,7 @@ export async function listPluginsWithDiscovery(cfg: Config): Promise<PluginSumma
   const list = listPlugins(cfg);
   await Promise.all(
     list.map(async (p) => {
+      if (!p.enabled) return;
       const provider = p.provider;
       if (!provider?.auth) return;
       const token = readPluginToken(provider.auth);
@@ -861,5 +959,8 @@ export function listPlugins(cfg: Config): PluginSummary[] {
   for (const p of bundled) byName.set(p.name, p);
   for (const p of user) byName.set(p.name, p);
   for (const p of workspace) byName.set(p.name, p);
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const disabled = disabledPluginNames();
+  return [...byName.values()]
+    .map((p) => ({ ...p, enabled: !disabled.has(p.name.trim().toLowerCase()) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

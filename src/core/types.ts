@@ -43,7 +43,7 @@ export type Message =
       reasoning_content?: string;
       tool_calls?: ToolCall[];
     }
-  | { role: "tool"; tool_call_id: CallId; content: string };
+  | { role: "tool"; tool_call_id: CallId; content: string | ContentBlock[] };
 
 // ---------- Event log (append-only, one JSON object per JSONL line) ----------
 
@@ -130,6 +130,9 @@ export type Event =
       callId: CallId;
       ok: boolean;
       content: string;
+      /** Image blocks produced by the tool (e.g. computer screenshots),
+       *  replayed to the model as content blocks on later requests. */
+      images?: ImageBlock[];
       meta?: Record<string, unknown>;
     }
   | {
@@ -292,6 +295,10 @@ export type StreamEvent =
 export type ToolResult = {
   /** Model-facing text. */
   content: string;
+  /** Optional image blocks (e.g. screenshots) reaching the model next
+   *  request when its modality supports images; omitted-placeholder
+   *  text substitutes on text-only models. Persisted on the result event. */
+  images?: ImageBlock[];
   /** Optional structured detail, never sent to the model. */
   details?: Record<string, unknown>;
   /** Tool failed (distinct from an exception). */
