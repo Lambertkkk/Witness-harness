@@ -1,7 +1,27 @@
+import { createHash } from "node:crypto";
 import OpenAI from "openai";
 import type { Config, Message, ToolDef } from "../core/types.js";
 import { requireApiKey } from "../core/config.js";
 import { withIdleTimeout, StreamIdleTimeoutError } from "./stream-watchdog.js";
+
+/**
+ * Text placeholder substituted for an image block when the model is
+ * known to be text-only (DSH's wire convention). The 8-hex sha256
+ * prefix identifies the attachment without leaking its bytes into logs
+ * or prompts the model would otherwise try to decode as text.
+ */
+export function imageOmittedPlaceholder(dataBase64: string): string {
+  let digest = "";
+  try {
+    digest = createHash("sha256")
+      .update(Buffer.from(dataBase64, "base64"))
+      .digest("hex")
+      .slice(0, 8);
+  } catch {
+    digest = "";
+  }
+  return `[image omitted because this model accepts text only; attachment sha256:${digest}]`;
+}
 
 export type LLMChunk =
   | { type: "text"; delta: string }
@@ -120,6 +140,9 @@ export class DeepSeekAdapter {
                     return { type: "file", file_id: b.file_id };
                   }
                   if (b.type === "image") {
+                    if (this.cfg.supportsImages === false) {
+                      return { type: "text", text: imageOmittedPlaceholder(b.data) };
+                    }
                     return {
                       type: "image_url",
                       image_url: { url: `data:${b.mimeType};base64,${b.data}` },

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../core/config.js";
-import type { Config, PermissionMode } from "../core/types.js";
+import type { Config, ContentBlock, PermissionMode } from "../core/types.js";
 import {
   isRequest,
   JsonLineWriter,
@@ -28,9 +28,9 @@ import {
   listPluginsWithDiscovery,
   removeMcpServer,
 } from "./extensions.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, extname, join } from "node:path";
 import { execFile } from "node:child_process";
 
 const PROTOCOL_VERSION = 1;
@@ -41,6 +41,57 @@ const PERMISSION_MAP: Record<string, PermissionMode> = {
   agent: "workspace-write",
   full: "danger-full-access",
 };
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MAX_ATTACHMENT_IMAGES = 4;
+const MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Turn desktop attachment descriptors into image content blocks.
+ * The desktop sends {kind:"image", path} for picked/dropped/pasted
+ * images (actual bytes stay on this machine); the server reads them
+ * here. Pre-built {type:"image",data,mimeType} blocks pass through.
+ * Non-image attachments are referenced by path in the prompt text and
+ * read by the model through its file tools, so they are not blocks.
+ * Oversized/unsupported files are dropped silently — the path text in
+ * the prompt still tells the model where they are.
+ */
+function resolvePromptAttachments(raw: unknown[] | undefined): ContentBlock[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const blocks: ContentBlock[] = [];
+  for (const item of raw) {
+    if (blocks.length >= MAX_ATTACHMENT_IMAGES) break;
+    if (typeof item !== "object" || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      rec["type"] === "image" &&
+      typeof rec["data"] === "string" &&
+      typeof rec["mimeType"] === "string"
+    ) {
+      blocks.push({ type: "image", data: rec["data"], mimeType: rec["mimeType"] });
+      continue;
+    }
+    if (rec["kind"] !== "image" || typeof rec["path"] !== "string") continue;
+    const filePath = rec["path"];
+    const mimeType = IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()];
+    if (!mimeType) continue;
+    try {
+      const stat = statSync(filePath);
+      if (!stat.isFile() || stat.size > MAX_ATTACHMENT_IMAGE_BYTES) continue;
+      const data = readFileSync(filePath).toString("base64");
+      blocks.push({ type: "image", data, mimeType });
+    } catch {
+      /* unreadable path: the prompt text still names it */
+    }
+  }
+  return blocks.length ? blocks : undefined;
+}
 
 /** The server side of a small ACP-shaped protocol. */
 export class AcpAdapter {
@@ -269,9 +320,9 @@ export class AcpAdapter {
         if (!text.trim()) {
           throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "text required");
         }
-        const attachments = Array.isArray(p.attachments)
-          ? (p.attachments as never[])
-          : undefined;
+        const attachments = resolvePromptAttachments(
+          Array.isArray(p.attachments) ? (p.attachments as unknown[]) : undefined,
+        );
         // Per-prompt model/provider/key/endpoint/reasoning selection.
         session.applyModelSelection({
           model: typeof p.model === "string" ? p.model : undefined,

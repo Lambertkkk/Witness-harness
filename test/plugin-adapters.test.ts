@@ -1,0 +1,337 @@
+/**
+ * Plugin wire adapters (WorkBuddy / Trae): contract tests against a stubbed
+ * fetch — header identity, body shape, session-dead token renewal with
+ * vault write-back, and Trae function fallback. No real network.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Config } from "../src/core/types.js";
+import { readPluginCredential } from "../src/server/extensions.js";
+import { TraeAdapter } from "../src/llm/trae.js";
+import { WorkbuddyAdapter } from "../src/llm/workbuddy.js";
+
+function fakeJwt(claims: Record<string, unknown>): string {
+  const enc = (o: unknown) =>
+    Buffer.from(JSON.stringify(o), "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${enc({ alg: "none" })}.${enc(claims)}.sig`;
+}
+
+function makeCfg(over: Partial<Config>): Config {
+  return {
+    apiKey: "tok",
+    baseURL: "https://copilot.tencent.com/v2",
+    model: "hy4",
+    streamIdleTimeoutMs: 5000,
+    ...over,
+  } as unknown as Config;
+}
+
+function sse(text: string): Response {
+  const chunk = `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: null }] })}\n\ndata: [DONE]\n\n`;
+  return new Response(chunk, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+async function drain(
+  gen: AsyncGenerator<unknown, { content: string | null }, void>,
+): Promise<{ content: string | null }> {
+  let r = await gen.next();
+  while (!r.done) r = await gen.next();
+  return r.value as { content: string | null };
+}
+
+interface Captured {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("WorkbuddyAdapter", () => {
+  it("sends the DSH chat contract: identity headers, conversation triple, system head", async () => {
+    const token = fakeJwt({ sub: "u-123", exp: Math.floor(Date.now() / 1000) + 3600 });
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        return sse("你好");
+      }),
+    );
+    const adapter = new WorkbuddyAdapter(makeCfg({ apiKey: token }));
+    const done = await drain(
+      adapter.stream(
+        [{ role: "user", content: "你好" }],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("你好");
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.url).toBe("https://copilot.tencent.com/v2/chat/completions");
+    expect(call.headers["Authorization"]).toBe(`Bearer ${token}`);
+    expect(call.headers["X-User-Id"]).toBe("u-123");
+    expect(call.headers["X-Product"]).toBe("SaaS");
+    expect(call.headers["User-Agent"]).toContain("CodeBuddy");
+    expect(call.headers["X-Conversation-ID"]).toBeTypeOf("string");
+    expect(call.headers["X-Conversation-Request-ID"]).toBeTypeOf("string");
+    expect(call.headers["X-Conversation-Message-ID"]).toBeTypeOf("string");
+    expect(call.body["stream"]).toBe(true);
+    expect(call.body["stream_options"]).toBeUndefined();
+    expect(call.body["thinking"]).toBeUndefined();
+    const messages = call.body["messages"] as Array<Record<string, unknown>>;
+    expect(messages[0]?.["role"]).toBe("system");
+    expect(messages[1]?.["role"]).toBe("user");
+  });
+
+  it("refreshes once on a session-dead 401, retries, and persists rotated tokens to the vault", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-vault-"));
+    const vault = join(dir, "account.json");
+    const oldToken = fakeJwt({ sub: "u-9", exp: Math.floor(Date.now() / 1000) + 3600 });
+    const newToken = fakeJwt({ sub: "u-9", exp: Math.floor(Date.now() / 1000) + 7200 });
+    writeFileSync(
+      vault,
+      JSON.stringify({ auth: { accessToken: oldToken, refreshToken: "r-old" } }),
+      "utf8",
+    );
+    const calls: Captured[] = [];
+    let chatAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body?: string }) => {
+        const u = String(url);
+        calls.push({
+          url: u,
+          headers: init.headers,
+          body: init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+        });
+        if (u.includes("/v2/plugin/auth/token/refresh")) {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: { accessToken: newToken, refreshToken: "r-new", expiresIn: 3600 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        chatAttempts += 1;
+        if (chatAttempts === 1) {
+          return new Response("Offline user session not found", { status: 401 });
+        }
+        return sse("续期成功");
+      }),
+    );
+    try {
+      const adapter = new WorkbuddyAdapter(makeCfg({ apiKey: oldToken }), {
+        refreshToken: "r-old",
+        authFile: vault,
+        accessField: "auth.accessToken",
+        refreshField: "auth.refreshToken",
+      });
+      const done = await drain(
+        adapter.stream(
+          [{ role: "user", content: "hi" }],
+          [],
+          new AbortController().signal,
+        ),
+      );
+      expect(done.content).toBe("续期成功");
+      expect(chatAttempts).toBe(2);
+      const refreshCall = calls.find((c) => c.url.includes("/token/refresh"))!;
+      expect(refreshCall.headers["X-Refresh-Token"]).toBe("r-old");
+      expect(refreshCall.headers["Authorization"]).toBeUndefined();
+      const chatCalls = calls.filter((c) => c.url.includes("/chat/completions"));
+      expect(chatCalls[1]?.headers["Authorization"]).toBe(`Bearer ${newToken}`);
+      const persisted = JSON.parse(readFileSync(vault, "utf8")) as {
+        auth: { accessToken: string; refreshToken: string };
+      };
+      expect(persisted.auth.accessToken).toBe(newToken);
+      expect(persisted.auth.refreshToken).toBe("r-new");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces image blocks with the omitted placeholder for text-only models", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        return sse("收到");
+      }),
+    );
+    const adapter = new WorkbuddyAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ sub: "u-1", exp: Math.floor(Date.now() / 1000) + 3600 }),
+        supportsImages: false,
+      }),
+    );
+    const done = await drain(
+      adapter.stream(
+        [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image",
+                data: Buffer.from("fake-png-bytes").toString("base64"),
+                mimeType: "image/png",
+              },
+              { type: "text", text: "看图" },
+            ],
+          },
+        ],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("收到");
+    const bodyJson = JSON.stringify(calls[0]?.body);
+    expect(bodyJson).toContain("[image omitted because this model accepts text only");
+    expect(bodyJson).not.toContain("data:image/png");
+    expect(bodyJson).not.toContain("ZmFrZS1wbmc=");
+  });
+});
+
+describe("TraeAdapter", () => {
+  it("falls back from solo_work_lite to solo_work_remote on a pre-stream rejection", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        if (calls.length === 1) {
+          return new Response("4001 config not callable under this function", {
+            status: 400,
+          });
+        }
+        return sse("trae ok");
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "doubao-seed-1-6",
+      }),
+    );
+    const done = await drain(
+      adapter.stream(
+        [{ role: "user", content: "hi" }],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("trae ok");
+    expect(calls.map((c) => c.body["function"])).toEqual([
+      "solo_work_lite",
+      "solo_work_remote",
+    ]);
+    expect(calls[0]?.url).toContain("/api/agent/v3/llm_utils_chat");
+    expect(calls[0]?.headers["Authorization"]).toMatch(/^Cloud-IDE-JWT /);
+  });
+
+  it("handles named SSE events: pre-stream error falls back to solo_work_remote, output events stream text", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        if (calls.length === 1) {
+          return new Response(
+            'id:1\nevent:error\ndata:{"code":4001,"message":"param invalid"}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"收","reasoning_content":"想","tool_calls":null}\n\nid:2\nevent:output\ndata:{"response":"到","reasoning_content":"","tool_calls":null}\n\nid:3\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "glm-5.2",
+      }),
+    );
+    const done = await drain(
+      adapter.stream(
+        [{ role: "user", content: "hi" }],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("收到");
+    expect(calls.map((c) => c.body["function"])).toEqual([
+      "solo_work_lite",
+      "solo_work_remote",
+    ]);
+  });
+});
+
+describe("readPluginCredential (multi-account files)", () => {
+  it("picks the unexpired credential instead of blindly taking credentials[0]", () => {
+    const file = join(homedir(), ".wb-test-auth.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        credentials: [
+          { accessToken: "expired", refreshToken: "r1", expiresAtMs: 1000 },
+          {
+            accessToken: "valid",
+            expiresAtMs: 4102444800000,
+            host: "https://api.trae.cn",
+            edition: "solo",
+            userId: "u-1",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    try {
+      const cred = readPluginCredential({
+        file: "~/.wb-test-auth.json",
+        format: "json",
+        field: "credentials.0.accessToken",
+        refreshField: "credentials.0.refreshToken",
+      });
+      expect(cred?.accessToken).toBe("valid");
+      expect(cred?.credentialIndex).toBe(1);
+      expect(cred?.edition).toBe("solo");
+      expect(cred?.host).toBe("https://api.trae.cn");
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+});

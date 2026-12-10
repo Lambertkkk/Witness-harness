@@ -12,6 +12,27 @@ import type { JsonLineWriter } from "./protocol.js";
  */
 const nodeRequire = createRequire(import.meta.url);
 
+/**
+ * Load node-pty. Dev/vitest resolve the bare name from node_modules.
+ * The packaged app cannot ship a literal `node_modules` directory:
+ * electron-builder silently drops it from extraResources, so staging
+ * places the package at `<serverRoot>/external/node-pty` and the bundle
+ * (dist/server/cli.js, two levels below the server root) reaches it via
+ * the relative path. The original bare-name error is rethrown when both
+ * fail, preserving its require stack for diagnostics.
+ */
+function loadNodePty(): typeof import("node-pty") {
+  try {
+    return nodeRequire("node-pty") as typeof import("node-pty");
+  } catch (bareErr) {
+    try {
+      return nodeRequire("../../external/node-pty") as typeof import("node-pty");
+    } catch {
+      throw bareErr;
+    }
+  }
+}
+
 export type TerminalOptions = {
   cwd?: string;
   cols?: number;
@@ -48,7 +69,7 @@ export class TerminalService {
   create(opts: TerminalOptions = {}): { terminalId: string } {
     // Loaded lazily so a missing native build turns into a clear protocol
     // error instead of taking the whole server down at import time.
-    const pty = nodeRequire("node-pty") as typeof import("node-pty");
+    const pty = loadNodePty();
 
     const isWindows = process.platform === "win32";
     // Client-supplied shells are allowlisted by basename — a terminal is a

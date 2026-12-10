@@ -16,10 +16,16 @@ import { applyProfile, PROVIDERS, switchProvider } from "../core/config.js";
 import type { Provider } from "../core/types.js";
 import { DeepSeekAdapter } from "../llm/deepseek.js";
 import { TraeAdapter } from "../llm/trae.js";
+import { WorkbuddyAdapter } from "../llm/workbuddy.js";
 import { buildSymbolMap } from "../core/symbols.js";
 import { normalizeModelId } from "../core/models.js";
 import type { ApprovalPolicy } from "./approval-policy.js";
-import { listPlugins, readPluginToken } from "./extensions.js";
+import {
+  listPlugins,
+  pluginModelSupportsImages,
+  readPluginCredential,
+  type PluginCredential,
+} from "./extensions.js";
 import type { JsonLineWriter } from "./protocol.js";
 
 /** First line of model output, unquoted and length-capped, as a title. */
@@ -162,13 +168,77 @@ export class LiveSession {
       ]);
       this.cfg = { ...this.cfg, symbolMap: scanned };
     }
-    if (!this.adapter || this.adapter.cfg.apiKey !== this.cfg.apiKey) {
-      // Trae's llm_utils_chat protocol needs its own wire translation;
-      // everything else (incl. WorkBuddy's OpenAI-compatible gateway)
-      // goes through the standard adapter.
-      this.adapter = this.cfg.baseURL.includes("trae.cn")
-        ? new TraeAdapter(this.cfg)
-        : new DeepSeekAdapter(this.cfg);
+    // Wire-protocol adapters by endpoint host: Trae's llm_utils_chat and
+    // WorkBuddy's chat contract both need their own translation; matching
+    // is by hostname (trae-api-cn.mchost.guru does NOT contain "trae.cn",
+    // which is why Trae chat never reached TraeAdapter before).
+    let hostname = "";
+    try {
+      hostname = new URL(this.cfg.baseURL).hostname.toLowerCase();
+    } catch {
+      hostname = "";
+    }
+    const wantTrae = hostname.includes("trae");
+    const wantWorkbuddy =
+      !wantTrae &&
+      (!!this.pluginCredential ||
+        hostname.includes("copilot.tencent.com") ||
+        hostname.includes("tencentbuddy") ||
+        hostname.includes("workbuddy"));
+    // Image capability for this model: catalog-declared when known,
+    // Trae models are multimodal by roster, DeepSeek/LongCat chat
+    // models are text-only, OpenAI by family; otherwise undefined
+    // (pass images through and let the gateway decide).
+    const supportsImages = ((): boolean | undefined => {
+      if (wantTrae) return pluginModelSupportsImages("trae", this.cfg.model) ?? true;
+      if (this.pluginCredential) {
+        return (
+          pluginModelSupportsImages(this.pluginProviderId ?? "", this.cfg.model) ??
+          this.pluginSupportsImages
+        );
+      }
+      if (wantWorkbuddy) return pluginModelSupportsImages("workbuddy", this.cfg.model);
+      if (this.cfg.provider === "deepseek" || this.cfg.provider === "longcat") return false;
+      if (this.cfg.provider === "openai") {
+        return /^gpt-(4o|4\.1|5|chatgpt)/i.test(this.cfg.model) || undefined;
+      }
+      return undefined;
+    })();
+    if (this.cfg.supportsImages !== supportsImages) {
+      this.cfg = { ...this.cfg, supportsImages };
+    }
+    const wantKind = wantTrae ? "trae" : wantWorkbuddy ? "workbuddy" : "standard";
+    const haveKind =
+      this.adapter instanceof TraeAdapter
+        ? "trae"
+        : this.adapter instanceof WorkbuddyAdapter
+          ? "workbuddy"
+          : "standard";
+    if (
+      !this.adapter ||
+      this.adapter.cfg.apiKey !== this.cfg.apiKey ||
+      this.adapter.cfg.baseURL !== this.cfg.baseURL ||
+      this.adapter.cfg.model !== this.cfg.model ||
+      this.adapter.cfg.supportsImages !== this.cfg.supportsImages ||
+      haveKind !== wantKind
+    ) {
+      this.adapter = wantTrae
+        ? new TraeAdapter(this.cfg, {
+            refreshToken: this.pluginCredential?.refreshToken,
+            authFile: this.pluginCredential?.filePath,
+            credentialIndex: this.pluginCredential?.credentialIndex,
+            host: this.pluginCredential?.host,
+            edition: this.pluginCredential?.edition,
+            userId: this.pluginCredential?.userId,
+          })
+        : wantWorkbuddy
+          ? new WorkbuddyAdapter(this.cfg, {
+              refreshToken: this.pluginCredential?.refreshToken,
+              authFile: this.pluginCredential?.filePath,
+              accessField: this.pluginCredential?.auth?.field,
+              refreshField: this.pluginCredential?.auth?.refreshField,
+            })
+          : new DeepSeekAdapter(this.cfg);
     }
 
     const loop = new AgentLoop(
@@ -462,10 +532,21 @@ export class LiveSession {
       // WorkBuddy vault) instead of a pasted API key. The token is read
       // server-side at apply time and never leaves this process.
       let pluginKey = sel.apiKey;
-      if (!pluginKey && prov && prov !== "custom") {
+      this.pluginCredential = undefined;
+      this.pluginProviderId = undefined;
+      this.pluginSupportsImages = undefined;
+      if (prov && prov !== "custom") {
         const plugin = listPlugins(this.cfg).find((p) => p.provider?.id === prov);
         if (plugin?.provider?.auth) {
-          pluginKey = readPluginToken(plugin.provider.auth) ?? pluginKey;
+          const credential = readPluginCredential(plugin.provider.auth);
+          if (credential) {
+            this.pluginCredential = credential;
+            this.pluginProviderId = prov;
+            this.pluginSupportsImages = plugin.provider.models.find(
+              (m) => m.id === sel.model,
+            )?.supportsImages;
+            pluginKey = pluginKey || credential.accessToken;
+          }
         }
       }
       cfg = applyProfile(cfg, {
@@ -476,6 +557,9 @@ export class LiveSession {
         apiKey: pluginKey,
       });
     } else if (prov && prov in PROVIDERS && prov !== cfg.provider) {
+      this.pluginCredential = undefined;
+      this.pluginProviderId = undefined;
+      this.pluginSupportsImages = undefined;
       cfg = switchProvider(cfg, prov as Provider, sel.model);
       if (sel.apiKey) cfg = { ...cfg, apiKey: sel.apiKey };
       if (sel.baseURL) {
@@ -488,6 +572,11 @@ export class LiveSession {
         });
       }
     } else {
+      if (prov) {
+        this.pluginCredential = undefined;
+        this.pluginProviderId = undefined;
+        this.pluginSupportsImages = undefined;
+      }
       // Same-provider model pick: canonicalize friendly/display DeepSeek ids
       // (deepseek-v4.1-flash → deepseek-flash) unless a custom endpoint
       // override means the id must go to the wire verbatim.
@@ -522,6 +611,11 @@ export class LiveSession {
   }
 
   private archivedFlag = false;
+  /** Local-login credential (WorkBuddy vault) for token renewal, when the
+   *  active provider is a plugin with an auth file source. */
+  private pluginCredential?: PluginCredential;
+  private pluginProviderId?: string;
+  private pluginSupportsImages?: boolean;
   private usageIn = 0;
   private usageOut = 0;
   private usageCached = 0;

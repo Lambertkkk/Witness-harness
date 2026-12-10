@@ -225,6 +225,8 @@ export interface PluginProviderModel {
   id: string;
   label: string;
   hint: string;
+  /** Image-input capability when the catalog declares it. */
+  supportsImages?: boolean;
 }
 
 /**
@@ -242,6 +244,8 @@ export interface PluginProviderAuth {
   format: "raw" | "json";
   /** Dotted JSON path for format=json (default "accessToken"). */
   field?: string;
+  /** Dotted JSON path of the refresh token (format=json), for renewal. */
+  refreshField?: string;
 }
 
 export interface PluginProvider {
@@ -267,7 +271,16 @@ function parsePluginAuth(raw: unknown): PluginProviderAuth | undefined {
   const format = a.format === "json" ? "json" : "raw";
   const field =
     typeof a.field === "string" && /^[A-Za-z0-9_.]+$/.test(a.field) ? a.field : undefined;
-  return { file, format, ...(field ? { field } : {}) };
+  const refreshField =
+    typeof a.refreshField === "string" && /^[A-Za-z0-9_.]+$/.test(a.refreshField)
+      ? a.refreshField
+      : undefined;
+  return {
+    file,
+    format,
+    ...(field ? { field } : {}),
+    ...(refreshField ? { refreshField } : {}),
+  };
 }
 
 /** Resolve an auth.file spec to an existing absolute path, if any. */
@@ -291,30 +304,138 @@ export function resolveAuthFile(file: string): string | undefined {
   }
 }
 
+function getDotted(root: unknown, dottedPath: string): unknown {
+  let cur: unknown = root;
+  for (const key of dottedPath.split(".")) {
+    if (Array.isArray(cur) && /^\d+$/.test(key)) {
+      cur = cur[Number(key)];
+      continue;
+    }
+    if (typeof cur !== "object" || cur === null) return undefined;
+    cur = (cur as Record<string, unknown>)[key];
+  }
+  return cur;
+}
+
 /**
- * Read a plugin provider's local login token (server-side only; never
- * logged or returned to clients). Returns undefined when unavailable.
+ * A plugin provider's local login credential (server-side only; never
+ * logged or returned to clients). `filePath`/`auth` let token-renewing
+ * adapters write refreshed tokens back to the same login file.
  */
-export function readPluginToken(auth: PluginProviderAuth): string | undefined {
+export interface PluginCredential {
+  accessToken: string;
+  refreshToken?: string;
+  filePath?: string;
+  auth?: PluginProviderAuth;
+  /** Index into a `credentials[]` array document, when selection picked one. */
+  credentialIndex?: number;
+  host?: string;
+  userId?: string;
+  edition?: string;
+  expiresAtMs?: number;
+}
+
+function credentialExpiryMs(rec: Record<string, unknown>): number {
+  const v = rec["expiresAtMs"] ?? rec["expiredAt"] ?? rec["expiresAt"];
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+    return v > 1e11 ? v : v * 1000;
+  }
+  if (typeof v === "string") {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : 0;
+  }
+  return 0;
+}
+
+export function readPluginCredential(auth: PluginProviderAuth): PluginCredential | undefined {
   try {
     const path = resolveAuthFile(auth.file);
     if (!path) return undefined;
     const raw = readFileSync(path, "utf8").trim();
     if (!raw) return undefined;
-    if (auth.format === "raw") return raw.slice(0, 8192);
-    let cur: unknown = JSON.parse(raw);
-    for (const key of (auth.field ?? "accessToken").split(".")) {
-      if (Array.isArray(cur) && /^\d+$/.test(key)) {
-        cur = cur[Number(key)];
-        continue;
-      }
-      if (typeof cur !== "object" || cur === null) return undefined;
-      cur = (cur as Record<string, unknown>)[key];
+    if (auth.format === "raw") {
+      return { accessToken: raw.slice(0, 8192), filePath: path, auth };
     }
-    return typeof cur === "string" && cur ? cur.slice(0, 8192) : undefined;
+    const doc: unknown = JSON.parse(raw);
+    const fieldPath = auth.field ?? "accessToken";
+    const parts = fieldPath.split(".");
+    const docRecord = doc as Record<string, unknown>;
+    // Multi-account documents ({credentials:[…]}): the declared index is
+    // often stale (the first entry is frequently an expired sign-in,
+    // observed live on Trae: credentials[0] expired while [2] was still
+    // valid). Pick the record with the latest expiry instead — the same
+    // incumbent rule DSH's credential store uses — preferring one that
+    // carries a refresh token on ties.
+    if (
+      parts[0] === "credentials" &&
+      /^\d+$/.test(parts[1] ?? "") &&
+      Array.isArray(docRecord["credentials"])
+    ) {
+      const arr = docRecord["credentials"] as unknown[];
+      let bestIdx = -1;
+      let bestExp = -1;
+      let bestHasRefresh = false;
+      arr.forEach((entry, i) => {
+        if (typeof entry !== "object" || entry === null) return;
+        const rec = entry as Record<string, unknown>;
+        const hasTok =
+          typeof rec["accessToken"] === "string" && rec["accessToken"] !== "";
+        if (!hasTok) return;
+        const exp = credentialExpiryMs(rec);
+        const hasRefresh = typeof rec["refreshToken"] === "string" && rec["refreshToken"] !== "";
+        if (exp > bestExp || (exp === bestExp && hasRefresh && !bestHasRefresh)) {
+          bestIdx = i;
+          bestExp = exp;
+          bestHasRefresh = hasRefresh;
+        }
+      });
+      if (bestIdx >= 0) {
+        const rec = arr[bestIdx] as Record<string, unknown>;
+        const rest = parts.slice(2).join(".");
+        const access = rest ? getDotted(rec, rest) : rec["accessToken"];
+        if (typeof access === "string" && access) {
+          const refreshRest = auth.refreshField
+            ? auth.refreshField.replace(/^credentials\.\d+\./, "")
+            : undefined;
+          const refresh = refreshRest ? getDotted(rec, refreshRest) : undefined;
+          const str = (k: string) =>
+            typeof rec[k] === "string" && rec[k] ? (rec[k] as string) : undefined;
+          return {
+            accessToken: access.slice(0, 8192),
+            ...(typeof refresh === "string" && refresh
+              ? { refreshToken: refresh.slice(0, 8192) }
+              : {}),
+            filePath: path,
+            auth,
+            credentialIndex: bestIdx,
+            host: str("host"),
+            userId: str("userId"),
+            edition: str("edition"),
+            ...(bestExp > 0 ? { expiresAtMs: bestExp } : {}),
+          };
+        }
+      }
+    }
+    const access = getDotted(doc, fieldPath);
+    if (typeof access !== "string" || !access) return undefined;
+    const refresh = auth.refreshField ? getDotted(doc, auth.refreshField) : undefined;
+    return {
+      accessToken: access.slice(0, 8192),
+      ...(typeof refresh === "string" && refresh ? { refreshToken: refresh.slice(0, 8192) } : {}),
+      filePath: path,
+      auth,
+    };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Read a plugin provider's local login token (server-side only; never
+ * logged or returned to clients). Returns undefined when unavailable.
+ */
+export function readPluginToken(auth: PluginProviderAuth): string | undefined {
+  return readPluginCredential(auth)?.accessToken;
 }
 
 export interface PluginSummary {
@@ -350,6 +471,9 @@ function parsePluginProvider(raw: unknown): PluginProvider | undefined {
           id: mid,
           label: str(m.label, mid),
           hint: str(m.hint, ""),
+          ...(typeof m.supportsImages === "boolean"
+            ? { supportsImages: m.supportsImages }
+            : {}),
         });
       }
     }
@@ -419,6 +543,23 @@ function scanPluginDir(root: string, source: PluginSummary["source"]): PluginSum
 }
 
 const discoveryCache = new Map<string, { at: number; models: PluginProviderModel[] }>();
+
+/**
+ * Image-input capability for a plugin model, from the live discovery
+ * cache first, then the manifest's declared fallback list. Undefined
+ * when neither source declares it (callers pass images through).
+ */
+export function pluginModelSupportsImages(
+  providerId: string,
+  modelId: string,
+): boolean | undefined {
+  for (const [key, entry] of discoveryCache) {
+    if (!key.startsWith(`${providerId}@`)) continue;
+    const hit = entry.models.find((m) => m.id === modelId);
+    if (hit) return hit.supportsImages;
+  }
+  return undefined;
+}
 
 async function fetchJson(url: string, token: string, init?: RequestInit): Promise<unknown> {
   const res = await fetch(url, {
@@ -528,6 +669,19 @@ async function discoverTraeModels(baseURL: string, token: string): Promise<Plugi
       const config = asRecord(raw);
       const id = typeof config?.["config_name"] === "string" ? config["config_name"] : "";
       if (!id || byId.has(id)) continue;
+      // The directory also lists internal rows (sub-agents, custom-model
+      // placeholders, invisible configs) that llm_utils_chat cannot call;
+      // keep the roster to real chat models like DSH's demotion pass.
+      if (
+        config?.["is_invisible_to_user"] === true ||
+        id.startsWith("custom_model_") ||
+        ["summary", "sagitta", "aquila"].includes(id) ||
+        /subagent|search_agent|file_search|explore_|browser_use|title_generation|input_optimization/.test(
+          id,
+        )
+      ) {
+        continue;
+      }
       const display = asRecord(config?.["display_config"]);
       const name =
         typeof display?.["display_name"] === "string" && display["display_name"] !== "-"
@@ -544,7 +698,18 @@ async function discoverTraeModels(baseURL: string, token: string): Promise<Plugi
           /* hint is decorative */
         }
       }
-      byId.set(id, { id, label: name, hint });
+      const multimodal =
+        typeof display?.["multimodal"] === "boolean"
+          ? display["multimodal"]
+          : typeof config?.["multimodal"] === "boolean"
+            ? config["multimodal"]
+            : undefined;
+      byId.set(id, {
+        id,
+        label: name,
+        hint,
+        ...(multimodal !== undefined ? { supportsImages: multimodal } : {}),
+      });
     }
   }
   if (!byId.size && firstError) {
@@ -594,7 +759,14 @@ async function discoverWorkbuddyModels(baseURL: string, token: string): Promise<
             ? (asRecord(credits) as Record<string, unknown>)["rate"] as number
             : undefined;
     if (typeof rate === "number" && rate > 0) hint = `${rate}x`;
-    byId.set(id, { id, label: name, hint });
+    byId.set(id, {
+      id,
+      label: name,
+      hint,
+      ...(typeof m?.["supportsImages"] === "boolean"
+        ? { supportsImages: m["supportsImages"] }
+        : {}),
+    });
   }
   // Prefer the cli agent roster order when the document carries one.
   const agents = Array.isArray(doc?.["agents"]) ? doc["agents"] : [];

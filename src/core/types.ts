@@ -359,6 +359,13 @@ export type Config = {
   supportsReasoningEffort: boolean;
   /** Whether this provider has Search/Fetch endpoints (LongCat does not). */
   supportsWebTools: boolean;
+  /**
+   * Whether the model accepts image input. Resolved per session by the
+   * server (catalog capability); undefined = unknown (pass images
+   * through). False = image blocks are replaced with an "[image
+   * omitted …]" text placeholder on the wire, mirroring DSH.
+   */
+  supportsImages?: boolean;
   permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;

@@ -7,11 +7,16 @@
  * Modeled on the wire behavior of DSH's dsh-connect-trae plugin.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, homedir, hostname, release } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config, Message, ToolDef } from "../core/types.js";
-import { DeepSeekAdapter, type LLMChunk, type LLMDone } from "./deepseek.js";
+import {
+  DeepSeekAdapter,
+  imageOmittedPlaceholder,
+  type LLMChunk,
+  type LLMDone,
+} from "./deepseek.js";
 
 function readJsonRecord(path: string): Record<string, unknown> | undefined {
   try {
@@ -147,7 +152,10 @@ export function traeIdentityHeaders(): Record<string, string> {
   };
 }
 
-function toWireMessages(messages: Message[]): Record<string, unknown>[] {
+function toWireMessages(
+  messages: Message[],
+  supportsImages?: boolean,
+): Record<string, unknown>[] {
   return messages.map((m) => {
     const out: Record<string, unknown> = { ...m };
     if (out["role"] === "developer") out["role"] = "system";
@@ -157,6 +165,12 @@ function toWireMessages(messages: Message[]): Record<string, unknown>[] {
     } else if (Array.isArray(content)) {
       out["content"] = content.map((b) => {
         const block = b as Record<string, unknown>;
+        if (block["type"] === "image" && supportsImages === false) {
+          return {
+            type: "text",
+            text: imageOmittedPlaceholder(String(block["data"] ?? "")),
+          };
+        }
         return block["type"] === "text" && typeof block["text"] === "string"
           ? { type: "text", text: block["text"] }
           : b;
@@ -177,9 +191,115 @@ function toWireMessages(messages: Message[]): Record<string, unknown>[] {
   });
 }
 
+export interface TraeCredentialSource {
+  refreshToken?: string;
+  /** DSH own-auth file to persist rotated tokens into (credentials[]). */
+  authFile?: string;
+  credentialIndex?: number;
+  host?: string;
+  edition?: string;
+  userId?: string;
+}
+
+const TRAE_DESKTOP_CLIENT_ID = "ono9krqynydwx5";
+const TRAE_SOLO_CLIENT_ID = "en1oxy7wnw8j9n";
+
 export class TraeAdapter extends DeepSeekAdapter {
-  constructor(cfg: Config) {
+  private accessToken: string;
+  private refreshAttempted = false;
+
+  constructor(
+    cfg: Config,
+    private source: TraeCredentialSource = {},
+  ) {
     super(cfg);
+    this.accessToken = cfg.apiKey;
+  }
+
+  private tokenExpMs(): number | undefined {
+    try {
+      const part = this.accessToken.split(".")[1] ?? "";
+      const claims = JSON.parse(
+        Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+      ) as Record<string, unknown>;
+      const exp = claims["exp"];
+      return typeof exp === "number" && Number.isFinite(exp) ? exp * 1000 : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private persistTraeCredential(refreshToken?: string, expiresAtMs?: number): void {
+    const { authFile, credentialIndex } = this.source;
+    if (!authFile || credentialIndex === undefined) return;
+    try {
+      const doc = JSON.parse(readFileSync(authFile, "utf8")) as Record<string, unknown>;
+      const arr = doc["credentials"];
+      if (!Array.isArray(arr)) return;
+      const rec = arr[credentialIndex] as Record<string, unknown> | undefined;
+      if (!rec || typeof rec !== "object") return;
+      rec["accessToken"] = this.accessToken;
+      if (refreshToken) rec["refreshToken"] = refreshToken;
+      if (expiresAtMs !== undefined) rec["expiresAtMs"] = expiresAtMs;
+      writeFileSync(authFile, JSON.stringify(doc, null, 2) + "\n", "utf8");
+    } catch {
+      /* persistence is best-effort */
+    }
+  }
+
+  /**
+   * Exchange the refresh token for a fresh access token (legacy contract:
+   * no device proof — the fallback DSH keeps for installs without a
+   * device keypair, verified to answer 200 per edition ClientID).
+   */
+  private async refreshTraeToken(): Promise<boolean> {
+    if (!this.source.refreshToken) return false;
+    const host = (this.source.host || "https://api.trae.cn").replace(/\/+$/, "");
+    const edition = this.source.edition ?? "";
+    const clientId =
+      edition === "solo" || edition === "solo-sg"
+        ? TRAE_SOLO_CLIENT_ID
+        : TRAE_DESKTOP_CLIENT_ID;
+    try {
+      const res = await fetch(`${host}/cloudide/api/v3/trae/oauth/ExchangeToken`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ClientID: clientId,
+          ClientSecret: "-",
+          RefreshToken: this.source.refreshToken,
+          UserID: this.source.userId ?? "",
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) return false;
+      const payload = (await res.json()) as Record<string, unknown>;
+      const result = (payload["Result"] ?? payload) as Record<string, unknown>;
+      const token = typeof result["Token"] === "string" ? result["Token"] : "";
+      if (!token) return false;
+      this.accessToken = token;
+      const newRefresh =
+        typeof result["RefreshToken"] === "string" && result["RefreshToken"]
+          ? (result["RefreshToken"] as string)
+          : undefined;
+      if (newRefresh) this.source.refreshToken = newRefresh;
+      const expiry = result["TokenExpireAt"];
+      const expiresAtMs =
+        typeof expiry === "number"
+          ? expiry > 1e11
+            ? expiry
+            : expiry * 1000
+          : typeof expiry === "string"
+            ? Date.parse(expiry)
+            : NaN;
+      this.persistTraeCredential(
+        newRefresh,
+        Number.isFinite(expiresAtMs) ? expiresAtMs : undefined,
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   override async *stream(
@@ -193,7 +313,7 @@ export class TraeAdapter extends DeepSeekAdapter {
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const base = this.cfg.baseURL.replace(/\/+$/, "");
     const body: Record<string, unknown> = {
-      messages: toWireMessages(messages),
+      messages: toWireMessages(messages, this.cfg.supportsImages),
       model: this.cfg.model,
       config_name: this.cfg.model,
       function: "solo_work_lite",
@@ -220,9 +340,17 @@ export class TraeAdapter extends DeepSeekAdapter {
       Math.floor(Math.random() * 16).toString(16),
     ).join("");
     const requestId = randomUUID();
+    // Proactive renewal when the access token is about to expire.
+    if (this.source.refreshToken) {
+      const expMs = this.tokenExpMs();
+      if (expMs === undefined || expMs <= Date.now() + 60_000) {
+        this.refreshAttempted = true;
+        await this.refreshTraeToken();
+      }
+    }
     let uid = "";
     try {
-      const part = this.cfg.apiKey.split(".")[1] ?? "";
+      const part = this.accessToken.split(".")[1] ?? "";
       const claims = JSON.parse(
         Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
       ) as Record<string, unknown>;
@@ -235,113 +363,305 @@ export class TraeAdapter extends DeepSeekAdapter {
     } catch {
       uid = "";
     }
-    const res = await fetch(`${base}/api/agent/v3/llm_utils_chat`, {
-      method: "POST",
-      headers: {
-        // Trae CN gateway auth scheme (mirrors the desktop client's own
-        // requests): Cloud-IDE-JWT bearer + ide token + channel headers.
-        Authorization: `Cloud-IDE-JWT ${this.cfg.apiKey}`,
-        "X-Ide-Token": this.cfg.apiKey,
-        "X-Cloudide-Token": this.cfg.apiKey,
-        ...(uid ? { "x-uid": uid } : {}),
-        "x-request-id": requestId,
-        "x-trae-request-id": requestId,
-        "x-plugin-channel": "icube-ai",
-        "x-app-id": "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8",
-        "User-Agent": "Trae/1.0.0",
-        "x-custom-trace-id": traceId,
-        "x-flow-traceparent": `04-${traceId}-${traceId.slice(0, 16)}-01`,
-        "request-traffic-type": "prod",
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-        ...traeIdentityHeaders(),
-      },
-      body: JSON.stringify(body),
-      signal,
+    const identity = traeIdentityHeaders();
+    // Built per attempt so a refreshed access token is picked up.
+    const makeHeaders = (): Record<string, string> => ({
+      // Trae CN gateway auth scheme (mirrors the desktop client's own
+      // requests): Cloud-IDE-JWT bearer + ide token + channel headers.
+      Authorization: `Cloud-IDE-JWT ${this.accessToken}`,
+      "X-Ide-Token": this.accessToken,
+      "X-Cloudide-Token": this.accessToken,
+      ...(uid ? { "x-uid": uid } : {}),
+      "x-request-id": requestId,
+      "x-trae-request-id": requestId,
+      "x-plugin-channel": "icube-ai",
+      "x-app-id": "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8",
+      "User-Agent": identity["x-app-version"]
+        ? `Trae/${identity["x-app-version"]}`
+        : "Trae/1.0.0",
+      "x-custom-trace-id": traceId,
+      "x-flow-traceparent": `04-${traceId}-${traceId.slice(0, 16)}-01`,
+      "request-traffic-type": "prod",
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      ...identity,
     });
-    if (!res.ok || !res.body) {
-      const text = res.body ? (await res.text()).slice(0, 400) : "";
-      throw new Error(`Trae llm_utils_chat HTTP ${res.status}: ${text}`);
-    }
+    // The gateway speaks named SSE events, not OpenAI chunks:
+    // metadata/timing_cost (diagnostics), output {response,
+    // reasoning_content, tool_calls}, token_usage, error {code,message}
+    // (HTTP 200 with an in-stream failure — e.g. 4001 for a model that
+    // is not callable under the asked function), and done
+    // {finish_reason}. attemptStream parses that shape (with the old
+    // OpenAI choices shape as a fallback) and tags failures that happen
+    // before the first real delta as PreStreamError so the caller can
+    // retry under the next SOLO function without duplicating output.
+    class PreStreamError extends Error {}
+    const attemptStream = async function* (
+      res: Response,
+    ): AsyncGenerator<LLMChunk, LLMDone, void> {
+      let content = "";
+      let reasoning = "";
+      const toolMap = new Map<number, { id: string; name: string; arguments: string }>();
+      let finishReason: string | null = null;
+      let usage: LLMDone["usage"];
+      let streamError: string | undefined;
+      let started = false;
+      const pending: LLMChunk[] = [];
 
-    let content = "";
-    let reasoning = "";
-    const toolMap = new Map<number, { id: string; name: string; arguments: string }>();
-    let finishReason: string | null = null;
-    let usage: LLMDone["usage"];
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    const handleLine = (line: string): LLMChunk[] => {
-      if (!line.startsWith("data:")) return [];
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") return [];
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(data) as Record<string, unknown>;
-      } catch {
-        return [];
-      }
-      const out: LLMChunk[] = [];
-      if (typeof parsed["usage"] === "object" && parsed["usage"] !== null) {
-        usage = parsed["usage"] as LLMDone["usage"];
-      }
-      const choices = Array.isArray(parsed["choices"]) ? parsed["choices"] : [];
-      for (const raw of choices) {
-        const choice = raw as Record<string, unknown>;
-        const delta = (choice["delta"] ?? {}) as Record<string, unknown>;
-        if (typeof delta["content"] === "string" && delta["content"]) {
-          content += delta["content"];
-          out.push({ type: "text", delta: delta["content"] });
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let currentEvent = "";
+      const handleLine = (line: string): LLMChunk[] => {
+        if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim();
+          return [];
         }
-        if (typeof delta["reasoning_content"] === "string" && delta["reasoning_content"]) {
-          reasoning += delta["reasoning_content"];
-          out.push({ type: "reasoning", delta: delta["reasoning_content"] });
+        if (!line.startsWith("data:")) return [];
+        const data = line.slice(5).trim();
+        const ev = currentEvent;
+        currentEvent = "";
+        if (!data || data === "[DONE]") return [];
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          return [];
         }
-        if (Array.isArray(delta["tool_calls"])) {
-          for (const rawCall of delta["tool_calls"] as Array<Record<string, unknown>>) {
-            const index = typeof rawCall["index"] === "number" ? rawCall["index"] : toolMap.size;
-            const fn = (rawCall["function"] ?? {}) as Record<string, unknown>;
-            const existing = toolMap.get(index) ?? { id: "", name: "", arguments: "" };
-            if (typeof rawCall["id"] === "string") existing.id = rawCall["id"];
-            if (typeof fn["name"] === "string") existing.name += fn["name"];
-            if (typeof fn["arguments"] === "string") existing.arguments += fn["arguments"];
-            toolMap.set(index, existing);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          return []; // progress_notice and friends carry bare strings
+        }
+        const rec = parsed as Record<string, unknown>;
+        const code =
+          typeof rec["code"] === "number"
+            ? rec["code"]
+            : typeof rec["code"] === "string" && /^\d+$/.test(rec["code"])
+              ? Number(rec["code"])
+              : undefined;
+        if (ev === "error" || (code !== undefined && code >= 4000)) {
+          streamError = `Trae ${code ?? ""}: ${String(rec["message"] ?? "stream error")}`.trim();
+          return [];
+        }
+        if (ev === "token_usage") {
+          usage = {
+            prompt_tokens: typeof rec["prompt_tokens"] === "number" ? rec["prompt_tokens"] : 0,
+            completion_tokens:
+              typeof rec["completion_tokens"] === "number" ? rec["completion_tokens"] : 0,
+            prompt_tokens_details: {
+              cached_tokens:
+                typeof (rec["prompt_tokens_details"] as Record<string, unknown> | undefined)?.[
+                  "cached_tokens"
+                ] === "number"
+                  ? ((rec["prompt_tokens_details"] as Record<string, unknown>)[
+                      "cached_tokens"
+                    ] as number)
+                  : 0,
+            },
+          } as LLMDone["usage"];
+          return [];
+        }
+        if (
+          ev === "done" ||
+          (typeof rec["finish_reason"] === "string" && rec["response"] === undefined)
+        ) {
+          if (typeof rec["finish_reason"] === "string") {
+            finishReason = rec["finish_reason"];
+          }
+          return [];
+        }
+        const out: LLMChunk[] = [];
+        if (
+          ev === "output" ||
+          rec["response"] !== undefined ||
+          rec["reasoning_content"] !== undefined
+        ) {
+          if (typeof rec["response"] === "string" && rec["response"]) {
+            content += rec["response"];
+            out.push({ type: "text", delta: rec["response"] });
+          }
+          if (
+            typeof rec["reasoning_content"] === "string" &&
+            rec["reasoning_content"]
+          ) {
+            reasoning += rec["reasoning_content"];
+            out.push({ type: "reasoning", delta: rec["reasoning_content"] });
+          }
+          if (Array.isArray(rec["tool_calls"])) {
+            for (const rawCall of rec["tool_calls"] as Array<Record<string, unknown>>) {
+              const index =
+                typeof rawCall["index"] === "number" ? rawCall["index"] : toolMap.size;
+              const fn = ((rawCall["function_call"] ??
+                rawCall["function"] ??
+                {}) as Record<string, unknown>);
+              const existing = toolMap.get(index) ?? { id: "", name: "", arguments: "" };
+              if (typeof rawCall["id"] === "string") existing.id = rawCall["id"];
+              if (typeof fn["name"] === "string" && fn["name"]) existing.name = fn["name"];
+              if (typeof fn["arguments"] === "string") existing.arguments += fn["arguments"];
+              toolMap.set(index, existing);
+            }
+          }
+          return out;
+        }
+        // Legacy OpenAI-shaped chunk fallback.
+        if (typeof rec["usage"] === "object" && rec["usage"] !== null) {
+          usage = rec["usage"] as LLMDone["usage"];
+        }
+        const choices = Array.isArray(rec["choices"]) ? rec["choices"] : [];
+        for (const raw of choices) {
+          const choice = raw as Record<string, unknown>;
+          const delta = (choice["delta"] ?? {}) as Record<string, unknown>;
+          if (typeof delta["content"] === "string" && delta["content"]) {
+            content += delta["content"];
+            out.push({ type: "text", delta: delta["content"] });
+          }
+          if (typeof delta["reasoning_content"] === "string" && delta["reasoning_content"]) {
+            reasoning += delta["reasoning_content"];
+            out.push({ type: "reasoning", delta: delta["reasoning_content"] });
+          }
+          if (Array.isArray(delta["tool_calls"])) {
+            for (const rawCall of delta["tool_calls"] as Array<Record<string, unknown>>) {
+              const index =
+                typeof rawCall["index"] === "number" ? rawCall["index"] : toolMap.size;
+              const fn = (rawCall["function"] ?? {}) as Record<string, unknown>;
+              const existing = toolMap.get(index) ?? { id: "", name: "", arguments: "" };
+              if (typeof rawCall["id"] === "string") existing.id = rawCall["id"];
+              if (typeof fn["name"] === "string") existing.name += fn["name"];
+              if (typeof fn["arguments"] === "string") existing.arguments += fn["arguments"];
+              toolMap.set(index, existing);
+            }
+          }
+          if (typeof choice["finish_reason"] === "string") {
+            finishReason = choice["finish_reason"];
           }
         }
-        if (typeof choice["finish_reason"] === "string") {
-          finishReason = choice["finish_reason"];
+        return out;
+      };
+
+      const drainLines = (flush: boolean): void => {
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          pending.push(...handleLine(line));
+          if (streamError && !started) return;
         }
+        if (flush && buf.trim()) {
+          pending.push(...handleLine(buf.trim()));
+          buf = "";
+        }
+      };
+
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          drainLines(false);
+          if (streamError && !started) {
+            await reader.cancel().catch(() => {});
+            throw new PreStreamError(streamError);
+          }
+          if (pending.length) {
+            started = true;
+            yield pending.splice(0, pending.length)[0]!;
+            // Flush the rest individually below via the queue loop.
+            for (const c of pending.splice(0, pending.length)) yield c;
+          }
+        }
+        drainLines(true);
+        if (streamError && !started) throw new PreStreamError(streamError);
+        if (pending.length) {
+          started = true;
+          for (const c of pending.splice(0, pending.length)) yield c;
+        }
+      } finally {
+        reader.releaseLock();
       }
-      return out;
+      if (streamError) throw new Error(streamError);
+
+      const toolCalls = [...toolMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, v]) => v)
+        .filter((c) => c.name);
+      return {
+        content: content || null,
+        reasoningContent: reasoning || undefined,
+        toolCalls,
+        finishReason,
+        ...(usage ? { usage } : {}),
+      };
     };
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        for (const chunk of handleLine(line)) yield chunk;
+    // A model may only be callable under one SOLO function (lite vs
+    // remote rosters differ); a pre-stream rejection (HTTP error or an
+    // in-stream SSE error before any delta) is safe to retry under the
+    // next function — nothing was generated or billed. A 401 first
+    // triggers one token refresh and retries the same function.
+    const functions = ["solo_work_lite", "solo_work_remote"];
+    let lastStatus = 0;
+    let lastText = "";
+    let lastTransport: unknown;
+    let fnIdx = 0;
+    let doneValue: LLMDone | undefined;
+    while (fnIdx < functions.length && !doneValue) {
+      const fnName = functions[fnIdx]!;
+      let attempt: Response;
+      try {
+        attempt = await fetch(`${base}/api/agent/v3/llm_utils_chat`, {
+          method: "POST",
+          headers: makeHeaders(),
+          body: JSON.stringify({ ...body, function: fnName }),
+          signal,
+        });
+      } catch (err) {
+        if (signal.aborted) throw err;
+        lastTransport = err;
+        console.error(
+          `[trae] llm_utils_chat function=${fnName} transport error: ${String(err).slice(0, 160)}`,
+        );
+        fnIdx++;
+        continue;
+      }
+      if (!attempt.ok || !attempt.body) {
+        lastStatus = attempt.status;
+        lastText = attempt.body ? (await attempt.text()).slice(0, 400) : "";
+        if (
+          lastStatus === 401 &&
+          !this.refreshAttempted &&
+          this.source.refreshToken &&
+          (await this.refreshTraeToken())
+        ) {
+          this.refreshAttempted = true;
+          continue; // retry the same function with the fresh token
+        }
+        if (lastStatus === 401) this.refreshAttempted = true;
+        console.error(
+          `[trae] llm_utils_chat function=${fnName} HTTP ${lastStatus}: ${lastText.slice(0, 120)}`,
+        );
+        fnIdx++;
+        continue;
+      }
+      try {
+        doneValue = yield* attemptStream(attempt);
+      } catch (err) {
+        if (err instanceof PreStreamError && fnIdx < functions.length - 1) {
+          console.error(
+            `[trae] llm_utils_chat function=${fnName} pre-stream error: ${err.message} — trying next function`,
+          );
+          fnIdx++;
+          continue;
+        }
+        throw err;
       }
     }
-    if (buf.trim()) {
-      for (const chunk of handleLine(buf.trim())) yield chunk;
+    if (!doneValue) {
+      if (lastStatus > 0) {
+        throw new Error(`Trae llm_utils_chat HTTP ${lastStatus}: ${lastText}`);
+      }
+      throw new Error(
+        `Trae llm_utils_chat transport error: ${lastTransport instanceof Error ? lastTransport.message : String(lastTransport)}`,
+      );
     }
-
-    const toolCalls = [...toolMap.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([, v]) => v)
-      .filter((c) => c.name);
-    return {
-      content: content || null,
-      reasoningContent: reasoning || undefined,
-      toolCalls,
-      finishReason,
-      ...(usage ? { usage } : {}),
-    };
+    return doneValue;
   }
 }
