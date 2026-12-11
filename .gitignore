@@ -20,3 +20,9 @@ _err.txt
 plugins/
 desktop/plugins/
 
+
+desktop/build/whisper/
+desktop/build/server/
+desktop/dist/
+desktop/release/
+
