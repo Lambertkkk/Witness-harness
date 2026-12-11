@@ -1,19 +1,23 @@
 import { useState } from "react";
 import type { FileAttachment } from "../../types/harness";
 
-/** Queued attachment chips shared by the dock composer and the Welcome composer. */
+/** Queued attachment chips shared by the dock composer and the Welcome composer.
+ *  `cwd` resolves workspace-relative @-mention paths for thumbnails
+ *  (picker/drag/paste paths arrive absolute and pass through). */
 export function AttachmentChips({
   attachments,
   onRemove,
+  cwd,
 }: {
   attachments: FileAttachment[];
   onRemove: (path: string) => void;
+  cwd?: string;
 }) {
   if (!attachments.length) return null;
   return (
     <div className="flex flex-wrap gap-1 px-2.5 pt-2">
       {attachments.map((a) => (
-        <AttachmentChip key={a.path} attachment={a} onRemove={() => onRemove(a.path)} />
+        <AttachmentChip key={a.path} attachment={a} cwd={cwd} onRemove={() => onRemove(a.path)} />
       ))}
     </div>
   );
@@ -31,16 +35,28 @@ function toFileUrl(path: string): string {
   return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
 }
 
+function isAbsolutePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\") || p.startsWith("/");
+}
+
 function AttachmentChip({
   attachment,
+  cwd,
   onRemove,
 }: {
   attachment: FileAttachment;
+  cwd?: string;
   onRemove: () => void;
 }) {
   const isImage = IMAGE_EXT.test(attachment.path);
   const [thumbFailed, setThumbFailed] = useState(false);
   const showThumb = isImage && !thumbFailed;
+  const thumbSrc =
+    isAbsolutePath(attachment.path) || /^file:\/\//i.test(attachment.path)
+      ? toFileUrl(attachment.path)
+      : cwd
+        ? toFileUrl(`${cwd.replace(/[\\/]+$/, "")}/${attachment.path}`)
+        : toFileUrl(attachment.path);
 
   return (
     <span
@@ -49,9 +65,9 @@ function AttachmentChip({
     >
       {showThumb ? (
         <img
-          src={toFileUrl(attachment.path)}
+          src={thumbSrc}
           alt=""
-          className="h-6 w-6 shrink-0 rounded-[var(--radius-chip)] border border-[var(--color-line)] object-cover"
+          className="h-10 w-10 shrink-0 rounded-[var(--radius-chip)] border border-[var(--color-line)] object-cover"
           onError={() => setThumbFailed(true)}
         />
       ) : null}

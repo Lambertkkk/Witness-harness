@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld("witness", {
   pickFile: (kind) => ipcRenderer.invoke("app:pick-file", kind),
   /** Local dictation (whisper.cpp in main). */
   voiceTranscribe: (args) => ipcRenderer.invoke("voice:transcribe", args),
-  voiceDownloadModel: () => ipcRenderer.invoke("voice:download-model"),
+  voiceDownloadModel: (args) => ipcRenderer.invoke("voice:download-model", args ?? {}),
   voiceStatus: (args) => ipcRenderer.invoke("voice:status", args ?? {}),
   onVoiceModelProgress: (cb) => {
     const listener = (_event, p) => cb(p);
@@ -34,8 +34,17 @@ contextBridge.exposeInMainWorld("witness", {
   /** Real filesystem path for a dropped/picked File (File.path is deprecated). */
   getPathForFile: (file) => webUtils.getPathForFile(file),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),
-  setTitleBarTheme: (light, dockOpen) =>
-    ipcRenderer.send("app:titlebar-theme", light, dockOpen),
+  windowControls: {
+    minimize: () => ipcRenderer.invoke("window:minimize"),
+    toggleMaximize: () => ipcRenderer.invoke("window:toggle-maximize"),
+    close: () => ipcRenderer.invoke("window:close"),
+    isMaximized: () => ipcRenderer.invoke("window:is-maximized"),
+    onMaximizeChange: (cb) => {
+      const listener = (_event, state) => cb(state);
+      ipcRenderer.on("window:maximize-changed", listener);
+      return () => ipcRenderer.removeListener("window:maximize-changed", listener);
+    },
+  },
   onServerStderr: (cb) => {
     const listener = (_event, line) => cb(line);
     ipcRenderer.on("server:stderr", listener);

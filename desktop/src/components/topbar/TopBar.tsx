@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
-import { Command, GitBranch, PanelLeftOpen, PanelRight } from "lucide-react";
+import { GitBranch, PanelLeftOpen, PanelRight } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { usePluginProviders } from "../../lib/pluginProviders";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { useHarness } from "../../state/store";
-import { basename, formatTokens } from "../../lib/format";
-import { modLabel } from "../../hooks/useKeyboard";
+import { basename } from "../../lib/format";
 import { ColumnHead } from "../layout/Column";
+import { CaptionButtons } from "./CaptionButtons";
 import { ModelPicker, PermissionPicker } from "./ModelPicker";
-import { UsageRing } from "./UsageMeter";
 
 /** 1px × 20px divider between control groups (v3 §3). */
 function GroupDivider() {
@@ -16,11 +15,9 @@ function GroupDivider() {
 }
 
 export function TopBar({
-  onOpenPalette,
   dockOpen,
   onToggleDock,
 }: {
-  onOpenPalette: () => void;
   dockOpen?: boolean;
   onToggleDock?: () => void;
 }) {
@@ -149,18 +146,6 @@ export function TopBar({
       <div className="no-drag flex shrink-0 items-center gap-2 whitespace-nowrap">
         {!empty && <GroupDivider />}
 
-        {(session?.tokensIn ?? 0) + (session?.tokensOut ?? 0) > 0 && (
-          <>
-            <UsageRing tokensIn={session?.tokensIn ?? 0} tokensOut={session?.tokensOut ?? 0} />
-            <span
-              className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
-              title="本会话累计 tokens（最新上下文 + 累计输出）"
-            >
-              {formatTokens((session?.tokensIn ?? 0) + (session?.tokensOut ?? 0))} tok
-            </span>
-          </>
-        )}
-
         {onToggleDock && !empty && (
           <IconButton
             label={dockOpen ? "关闭工作面板" : "打开工作面板"}
@@ -172,16 +157,16 @@ export function TopBar({
           />
         )}
 
-        <button
-          type="button"
-          onClick={onOpenPalette}
-          aria-label="打开命令面板"
-          className="flex h-6 items-center gap-1.5 rounded-[var(--radius-chip)] border border-[var(--color-line)] px-1.5 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:border-[var(--color-line-strong)] hover:text-[var(--color-secondary)]"
-        >
-          <Command size={12} strokeWidth={1.5} />
-          <span>{modLabel}K</span>
-        </button>
       </div>
+
+      {/* Self-drawn window captions sit at the window's top-right
+          corner — here while the dock is closed; the dock head hosts
+          them while it is open. */}
+      {!dockOpen && (
+        <div className="ml-auto flex shrink-0 items-stretch self-stretch">
+          <CaptionButtons />
+        </div>
+      )}
     </ColumnHead>
   );
 }

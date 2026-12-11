@@ -905,6 +905,109 @@ P1-1 审批策略、P1-3 批注回注、P1-7 全文搜索、P2 打包等）。
   bundled 来源扫描内置插件清单，MCP 面板「内置插件」行可
   一键安装到工作区 .harness/mcp.json（下一轮会话生效）。
   协议+假二进制任务全流程、真实 status 探针（1.19.6）均验证。
+  瑞士/工业与预览对齐（col-head/composer-shell/composer-send/
+  side-nav-row/session-row 挂点 + globals 主题规则）；插件面板
+  卡片化（类型图标块、版本徽标、简介 clamp、路径复制行、开关
+  内收不再贴边）；对话字体设置修复（md 显式规则防紧凑密度
+  吞档、预览 Markdown 跟随 prose）；顶栏 token 环移除；默认
+  模型语义改为上次选定优先；插件发现 stale-while-error +
+  桌面端空结果保护。117MB 不带插件打包。
+  瑞士/工业视觉对齐预览：补元素级处理（col-head/composer-shell/
+  composer-send/side-nav-row/session-row 挂点 + globals 主题规则：
+  瑞士黑规则线+红底线+黑填充选中、工业硬偏移影子+方角发送键、
+  图纸点阵）。插件改为纯本地加载：stage-server 不再拷贝 plugins/
+  进包（117MB），trae/workbuddy/opencode/ppt-master 清单装入
+  ~/.witness/plugins，服务端 MCP 入口增加用户插件目录扫描；
+  打包产物实测四插件经 user 源全部发现。顶栏 token 环删除；
+  新会话改用上次选定模型（默认模型仅作设置展示/引导）；
+  插件发现 stale-while-error + 桌面端空结果不覆盖缓存长重试。
+  主题扩至六档：原深色/原浅色/纸白之外新增瑞士红、石墨线、
+  工业灰（小红书调研的 flat 直角细线语言：无渐变无模糊，
+  1px 规则线分层）；token 三处定义同步扩展并重新生成 CSS。
+  设置→外观改为六宫格色卡选择（嵌套 data-theme 取变量_real
+  色样，不写字面色值）；命令面板主题循环六档；标题栏/Toaster
+  按深浅分档映射（graphite 按深色）。61 测全过。
+  安装快捷方式修复：electron-builder 自带快捷方式创建在本项目
+  静默安装下不执行（assisted 与 oneClick 均验证无 .lnk，安装
+  日志无记录）。改 nsis.oneClick=true 并加自定义
+  scripts/installer-shortcuts.nsh（customInstall 建桌面+开始
+  菜单快捷方式、customUnInstall 清理）；验收：删 .lnk 后静默
+  重装，安装器自建两处快捷方式且指向正确 exe。
+  主题定稿三档上线：原深色/原浅色原值不动，新增纸白色
+  （token-values 新增 paper 调色板全套 + build-tokens 生成
+  [data-theme=paper] 块）；设置→外观三段切换（深色/浅色/纸白），
+  命令面板主题切换改为三档循环，标题栏覆盖跟随
+  （非深色按浅色处理），Toaster 同步映射。macOS/WinUI 实验版
+  按用户决定不进 app。桌面 61 测 + tokens 测试全过。
+  语音准实时 interim：录音中每 2.5s 对已录全量音频本地转写、
+  结果实时拼进输入框（Composer/Welcome 同步），停录以最终转写
+  覆盖；90s 后停增量防 O(n²)；失败静默跳过。非流式模型真流式，
+  是本地 chunked whisper（Electron 无谷歌语音服务，控制台 SSL
+  报错与本管线无关）。桌面 61 测全过。
+  语音模型可选规格：设置新增「模型规格」基础版 ggml-base（148MB，
+  已有默认）/ 小型版 ggml-small（488MB，实测 SHA-256 1be3a9b2…，
+  长句更准但转写约慢 3 倍；两规格繁体输出均有，t2s 转换层保留）。
+  下载/状态/转写三路按所选规格解析文件，未下载时回退 base 不卡
+  录音。本机已预装 ggml-small 到 userData/models，切过去即用。
+  桌面 61 测全过。
+  语音输入语言修复：不再强制 -l zh；设置「通用→语音输入」新增
+  识别语言（自动/中文/English，默认自动按段检测，英文原样出
+  英文）；检测为 zh/yue 的结果经 OpenCC 词表（electron/t2s，
+  短语优先+单字兜底）繁→简转换。活体：英文样本自动检测 en
+  正常转写；中文合成语音原始繁体「關於…演示文稿」转换后
+  「关于…演示文稿」。桌面 61 测全过。
+  插件模型选择器启动竞态修复：usePluginProviders 只拉一次
+  witness/plugins/list，若撞上服务端初始化前（被拒）或发现超时
+  （默认 15s），空结果会把本地缓存覆盖成空且永不重试，选择器
+  只剩内置组、顶栏显示未配置模型。现 RPC 超时放宽 45s、空结果
+  不覆盖缓存并退避重试 4 次；另补 llm-harness/plugins 下 trae/
+  workbuddy 清单镜像（此前只在打包拷贝里有，开发布局发现不到）。
+  打包服务端 RPC 实测四插件与模型齐全。
+  技能选用分层（对齐 Claude Code/Codex/OpenCode 主流形态）：
+  供给侧=插件面板启停（不变，唯一开关）；消费侧新增输入框
+  `$技能名` 提及（Codex 式，与 @文件、/命令 不冲突）——服务端
+  witness/skills/list 供菜单、session/prompt.skills 强注入本轮
+  「必须先读 SKILL.md」段，禁用/未知技能服务端静默丢弃；
+  模型隐式目录注入保持打底。三层分工：插件管装没装、$管这轮
+  用不用、目录管模型自己能不能想到。MCP 维持面板配置+连上即
+  常驻工具表（同 Claude/Codex）。服务端构建探针 + 12 例
+  extensions 测试、桌面 61 例全过。
+  PPT Master 技能包内置（hugohe3/ppt-master v6.11.0，MIT，整目录
+  含 LICENSE/SPONSORS 与模板，随插件经 stage-server 进包）：
+  extensions 新增 bundled skill 解析（打包 plugins/ → 开发
+  desktop/plugins → 全局 ~/.witness-harness/skills 三级回退），
+  LiveSession 每轮注入启用技能目录（名称+绝对 SKILL_DIR，模型
+  按需读 SKILL.md）；与插件开关共用 ~/.witness/plugins-state.json
+  ——Plugins 面板关「ppt-master」即停注入、开即恢复，下一轮生效。
+  本机已全局安装同一份到 ~/.witness-harness/skills/ppt-master，
+  Python 依赖补齐（pptx/Pillow/yaml/XlsxWriter/requests/openpyxl/
+  numpy 原有，补 beautifulsoup4/markdownify/mammoth/ebooklib）。
+  attribution_guard 活体通过；服务端 extensions 测试 11 例、
+  桌面 61 例全过。生成质量门禁（spec_lock/质检报告）按上游
+  工作流由模型执行。技能包约 38 MB，安装包随之增大。
+  Trae 4001 回退：某模型未发布对应推理档位时网关预流报
+  Trae 图片 4001 真根因（活体探针订正）：llm_utils_chat 对内嵌
+  数据 URI 在任何形态/任何 SOLO 通道都参数无效（4001），只接受
+  可下载 URL（Trae IDE 先上传 TOS）；DSH 插件同样未接上传管线、
+  靠宿主占位符降级。现 Trae 适配器图片一律转 DSH 占位符文本，
+  截图进历史不再毒死后续轮；推理档位被拒时去掉重发 +
+  图片降级重试安全网保留。远程 URL 形态已探针确认可过参数
+  校验，TOS 上传管线留待后续。服务端 504 测全过。
+  4001（截图证据），现按 DSH solo-bridge 同款策略去掉
+  reasoning_effort 同函数重试一次，并以模块级
+  `<model>:<档位>` 记忆此后不再发送（HTTP 400/422 与预流错误
+  两条路径都覆盖）。图片预览内嵌：服务端文件类型新增
+  `image`（png/jpg/gif/webp/avif/bmp/ico/svg），预览面板
+  file:// 内嵌渲染、点击在系统应用打开，binary 兜底同样识别；
+  此前 JPG 交付物只能落「无法内嵌预览」空态。桌面 61 测 +
+  服务端 501 测全过。
+  会话置顶持久化+直达按钮：此前 pin 仅内存态、重启即丢且入口
+  只在悬停菜单里；现 pin 集落 localStorage（witness:pinned-
+  sessions，store 副作用写入、session_created 时恢复），行内
+  新增图钉直达钮（悬停可见、已置顶常显）。
+  会话行运行态显示：运行中加转圈图标（活动会话显示逐秒走字
+  的已运行时间、后台运行显示「运行中」），不再是裸时钟数字；
+  计时改为行内 1s 定时器（长工具调用无事件时不再冻结）。
   模型选择器去掉误导性 default 后缀（指默认模型、与推理强度
   无关，常被误读为推理档位没生效；实测选择/持久化/服务端
   请求体均正常）。

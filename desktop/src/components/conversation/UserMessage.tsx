@@ -14,7 +14,7 @@ export function UserMessage({
     <div className="group/msg flex flex-col items-end gap-0.5">
       {/* Same Block skin as every other content type — no special card. */}
       <Block className="max-w-xl">
-        <p className="m-0 whitespace-pre-wrap break-words text-[length:var(--font-size-section)] text-[var(--color-primary)]">
+        <p className="m-0 whitespace-pre-wrap break-words text-[length:var(--font-size-prose)] leading-[var(--line-height-prose)] text-[var(--color-primary)]">
           {node.text}
         </p>
         {node.attachments.length > 0 && (

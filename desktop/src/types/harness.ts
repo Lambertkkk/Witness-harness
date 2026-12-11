@@ -182,8 +182,18 @@ export interface PluginSummary {
   path: string;
   source: "workspace" | "user" | "bundled";
   provider?: PluginProviderInfo;
+  /** Skill payload declared by the manifest (`skill: { dir }`). */
+  skill?: { dir: string };
   /** False when disabled in the Plugins panel (models not surfaced). */
   enabled?: boolean;
+}
+
+/** One discovered skill package with its panel enable state. */
+export interface SkillSummary {
+  name: string;
+  description: string;
+  dir: string;
+  enabled: boolean;
 }
 
 /** One MCP server configured in .harness/mcp.json (env values never shown). */
@@ -209,7 +219,7 @@ export interface McpListResult {
 
 /** Result of a confined workspace file read (preview panel). */
 export interface FileReadResult {
-  kind: "text" | "pdf" | "docx" | "binary";
+  kind: "text" | "pdf" | "docx" | "image" | "binary";
   absPath: string;
   size: number;
   content?: string;
@@ -373,8 +383,18 @@ export interface AppState {
   statusFilter: SessionStatus | null;
   projectFilter: string | null;
   /** UI prefs. */
-  theme: "dark" | "light";
+  theme:
+    | "dark"
+    | "light"
+    | "paper"
+    | "swiss"
+    | "graphite"
+    | "industry"
+    | "grid"
+    | "codex";
   density: "compact" | "comfortable";
+  /** Conversation prose size: sm 16px / md 18px (default) / lg 20px. */
+  proseSize: "sm" | "md" | "lg";
   uiFont: string;
   codeFont: string;
   /** Selected model id (see lib/models MODELS); sent with each prompt. */
@@ -431,6 +451,7 @@ export const EMPTY_STATE: AppState = {
   projectFilter: null,
   theme: "light",
   density: "comfortable",
+  proseSize: "md",
   uiFont: "Inter",
   codeFont: "JetBrains Mono",
   modelId: DEFAULT_MODEL_ID,

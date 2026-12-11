@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle } from "lucide-react";
+import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle, ShieldCheck } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
@@ -34,7 +34,7 @@ export function Conversation() {
   };
 
   return (
-    <div className="relative min-h-0 flex-1 bg-[var(--color-canvas)]">
+    <div className="canvas-dots relative min-h-0 flex-1 bg-[var(--color-canvas)]">
       <div
         ref={ref}
         onScroll={onScroll}
@@ -110,6 +110,9 @@ function categoryOf(node: ConversationNode): ActivityCat {
 function groupSummary(run: ConversationNode[]): string {
   const counts = new Map<string, number>();
   for (const node of run) {
+    // Notices ride along inside the run (approval auto-allows) but
+    // never count as activity steps themselves.
+    if (node.kind !== "tool" && node.kind !== "reasoning") continue;
     const { verb, noun, measure } = categoryOf(node);
     const key = `${verb}|${noun}|${measure}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -154,7 +157,7 @@ function ActivityGroup({
     // 12px gap: activity sits *inside* the turn's prose flow, so the
     // prose above and below it should stay close (user-turn boundaries
     // keep the full gap).
-    <div className="-my-1.5">
+    <div className="-my-0.5">
       <button
         type="button"
         onClick={() => setOverride(!open)}
@@ -166,7 +169,7 @@ function ActivityGroup({
         ) : (
           <FirstIcon size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-muted)]" aria-hidden />
         )}
-        <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+        <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-body)] text-[var(--color-secondary)]">
           {groupSummary(run)}
           {failed > 0 && (
             <span className="text-[var(--color-del)]">，失败 {failed} 次</span>
@@ -176,13 +179,13 @@ function ActivityGroup({
           size={12}
           strokeWidth={1.5}
           className={cn(
-            "shrink-0 rotate-90 text-[var(--color-muted)] transition-transform duration-[var(--dur-fast)]",
-            !open && "-rotate-90",
+            "shrink-0 text-[var(--color-muted)] transition-transform duration-[var(--dur-fast)]",
+            open && "rotate-90",
           )}
         />
       </button>
       {open && (
-        <div className="mb-0.5 ml-2 flex flex-col gap-0.5 border-l border-[var(--color-line)] pl-2">
+        <div className="mb-0.5 ml-2 flex flex-col gap-1 border-l border-[var(--color-line)] pl-2">
           {run.map((node, i) => {
             const next = run[i + 1];
             const reasoningDurationMs =
@@ -234,7 +237,7 @@ function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
   const turnStartAt = turnNodes[0]?.at;
 
   return (
-    <div className="-my-1.5 flex items-center gap-1.5 px-1.5 py-1 text-[length:var(--font-size-meta)]">
+    <div className="-my-0.5 flex items-center gap-1.5 px-1.5 py-1 text-[length:var(--font-size-body)]">
       {runningTool && runningTool.kind === "tool" ? (
         <>
           <LoaderCircle size={14} strokeWidth={1.5} className="shrink-0 animate-spin text-[var(--color-accent)]" aria-hidden />
@@ -276,11 +279,32 @@ function renderItems(
     const node = nodes[i];
     if (node.kind === "tool" || node.kind === "reasoning") {
       const run: ConversationNode[] = [];
-      while (i < nodes.length && (nodes[i].kind === "tool" || nodes[i].kind === "reasoning")) {
-        run.push(nodes[i]);
-        i++;
+      let activityCount = 0;
+      while (i < nodes.length) {
+        const nd = nodes[i];
+        if (nd.kind === "tool" || nd.kind === "reasoning") {
+          run.push(nd);
+          activityCount++;
+          i++;
+          continue;
+        }
+        // Approval auto-allow notices sit between steps (approve →
+        // run → approve → run…). Absorb mid-run notices into the
+        // group instead of letting each one split the run into its
+        // own one-step summary row.
+        if (
+          nd.kind === "notice" &&
+          activityCount > 0 &&
+          i + 1 < nodes.length &&
+          (nodes[i + 1].kind === "tool" || nodes[i + 1].kind === "reasoning")
+        ) {
+          run.push(nd);
+          i++;
+          continue;
+        }
+        break;
       }
-      if (run.length >= 2) {
+      if (activityCount >= 2) {
         items.push(<ActivityGroup key={run[0].key} run={run} onRetry={retryLast} />);
         continue;
       }
@@ -342,17 +366,21 @@ function NodeView({
     case "files":
       return <FilesCard node={node} />;
     case "notice":
+      // Left-aligned meta row with icon, aligned to the activity rows
+      // above it (centered captions floated mid-column and read as
+      // stray text between steps).
       return (
-        <p
+        <div
           className={cn(
-            "m-0 text-center text-[length:var(--font-size-meta)]",
+            "flex items-center gap-1.5 px-1.5 text-[length:var(--font-size-body)]",
             node.level === "warn"
               ? "text-[var(--color-warning)]"
               : "text-[var(--color-muted)]",
           )}
         >
-          {node.message}
-        </p>
+          <ShieldCheck size={14} strokeWidth={1.5} className="shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{node.message}</span>
+        </div>
       );
     case "error":
       return <ErrorCard node={node} onRetry={onRetry} />;

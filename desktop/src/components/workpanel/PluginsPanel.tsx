@@ -1,4 +1,16 @@
-import { Puzzle, RefreshCw } from "lucide-react";
+import {
+  Bot,
+  Cloud,
+  Copy,
+  Presentation,
+  Puzzle,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Terminal,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useHarness } from "../../state/store";
@@ -18,11 +30,25 @@ import type { PluginSummary } from "../../types/harness";
  * locally) and hides its bundled MCP entry; the row stays listed so
  * it can be turned back on.
  */
+/** Semantic per-plugin glyphs (name first, then kind fallback) —
+ *  generic puzzle/sparkle tiles read as noise at dock size. */
+function pluginIcon(p: PluginSummary): LucideIcon {
+  const n = p.name.toLowerCase();
+  if (n.includes("trae")) return Cloud;
+  if (n.includes("workbuddy") || n.includes("codebuddy")) return Bot;
+  if (n.includes("opencode")) return Terminal;
+  if (n.includes("ppt")) return Presentation;
+  if (p.provider) return Cloud;
+  if (p.skill) return Sparkles;
+  return Puzzle;
+}
+
 export function PluginsPanel() {
   const { adapter } = useHarness();
   const [plugins, setPlugins] = useState<PluginSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const [query, setQuery] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -59,13 +85,22 @@ export function PluginsPanel() {
   };
 
   const enabledCount = plugins?.filter((p) => p.enabled !== false).length;
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? (plugins ?? []).filter((p) =>
+        [p.name, p.description, p.path, p.provider?.label ?? ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      )
+    : (plugins ?? []);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <DockHead
         meta={
           plugins ? (
-            <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            <span className="shrink-0 rounded-full border border-[var(--color-line)] px-2 py-0.5 text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
               {enabledCount}/{plugins.length} 已启用
             </span>
           ) : undefined
@@ -79,6 +114,35 @@ export function PluginsPanel() {
           />
         }
       />
+
+      <div className="px-3 pb-1 pt-2.5">
+        <div className="relative">
+          <Search
+            size={13}
+            strokeWidth={1.5}
+            aria-hidden
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+          />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索插件…"
+            aria-label="搜索插件"
+            spellCheck={false}
+            className="h-8 w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] pl-8 pr-7 text-[length:var(--font-size-body)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              onClick={() => setQuery("")}
+              className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded-full text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)]"
+            >
+              <X size={12} strokeWidth={1.5} />
+            </button>
+          )}
+        </div>
+      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
@@ -96,31 +160,70 @@ export function PluginsPanel() {
             text="未发现插件。将插件目录放入 .harness/plugins/<名称>/，内含 plugin.json（name / version / description），刷新即可在此看到。"
           />
         ) : (
-          <>
-            {plugins.map((p) => {
+          <div className="flex flex-col gap-2.5 p-3">
+            {filtered.length === 0 && (
+              <PlainNote text={`没有匹配「${query.trim()}」的插件`} />
+            )}
+            {filtered.map((p) => {
               const enabled = p.enabled !== false;
+              const KindIcon = pluginIcon(p);
+              const kindLabel = p.provider ? "模型服务商" : p.skill ? "技能" : "工具插件";
+              const metaLine = p.provider
+                ? enabled
+                  ? `${kindLabel} · ${p.provider.models.length} 个模型${
+                      p.provider.authAvailable ? " · 本地登录态可用" : " · 需在设置里配置"
+                    }`
+                  : "已停用 — 模型不在选择器中显示"
+                : p.skill
+                  ? enabled
+                    ? "技能包 · 模型按需自动执行其工作流"
+                    : "已停用 — 技能目录不再注入会话"
+                  : enabled
+                    ? "工具插件 · 在 MCP 面板安装到工作区"
+                    : "已停用";
               return (
                 <div
                   key={`${p.source}:${p.path}`}
-                  className="border-b border-[var(--color-line)] px-2.5 py-2.5 transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+                  className={cn(
+                    "rounded-[var(--radius-block)] border border-[var(--color-line)] px-3 py-2.5 transition-colors duration-[var(--dur-fast)] hover:border-[var(--color-line-strong)] hover:bg-[var(--color-hover)]",
+                    !enabled && "opacity-70",
+                  )}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2.5">
                     <span
+                      aria-hidden
                       className={cn(
-                        "min-w-0 truncate text-[length:var(--font-size-body)] font-medium",
+                        "grid h-9 w-9 shrink-0 place-items-center rounded-[var(--radius-control)] border",
                         enabled
-                          ? "text-[var(--color-primary)]"
-                          : "text-[var(--color-muted)]",
+                          ? "border-[var(--color-line-strong)] bg-[var(--color-elevated)] text-[var(--color-primary)]"
+                          : "border-[var(--color-line)] bg-transparent text-[var(--color-muted)]",
                       )}
                     >
-                      {p.name}
+                      <KindIcon size={18} strokeWidth={1.5} />
                     </span>
-                    {p.version && (
-                      <span className="shrink-0 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-                        v{p.version}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "min-w-0 truncate text-[length:var(--font-size-body)] font-medium",
+                            enabled
+                              ? "text-[var(--color-primary)]"
+                              : "text-[var(--color-muted)]",
+                          )}
+                        >
+                          {p.name}
+                        </span>
+                        {p.version && (
+                          <span className="shrink-0 rounded-[var(--radius-tiny)] border border-[var(--color-line)] px-1 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                            v{p.version}
+                          </span>
+                        )}
                       </span>
-                    )}
-                    <span className="ml-auto shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                      <span className="mt-0.5 block truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                        {metaLine}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                       {p.source === "workspace" ? "工作区" : p.source === "bundled" ? "内置" : "用户"}
                     </span>
                     <PluginSwitch
@@ -131,8 +234,9 @@ export function PluginsPanel() {
                   </div>
                   {p.description && (
                     <p
+                      title={p.description}
                       className={cn(
-                        "m-0 mt-1 text-[length:var(--font-size-meta)] leading-relaxed",
+                        "m-0 mt-1.5 line-clamp-2 text-[length:var(--font-size-meta)] leading-relaxed",
                         enabled
                           ? "text-[var(--color-secondary)]"
                           : "text-[var(--color-muted)]",
@@ -141,37 +245,33 @@ export function PluginsPanel() {
                       {p.description}
                     </p>
                   )}
-                  {p.provider && (
-                    <p className="m-0 mt-1 text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
-                      {enabled ? (
-                        <>
-                          模型服务商「{p.provider.label}」· {p.provider.models.length} 个模型
-                          <span className="text-[var(--color-muted)]">
-                            {" "}
-                            · 在设置里配置 Key 后可用
-                          </span>
-                        </>
-                      ) : (
-                        <span className="text-[var(--color-muted)]">
-                          已停用 — 模型不在选择器中显示
-                        </span>
-                      )}
-                    </p>
-                  )}
-                  <p
-                    className="m-0 mt-1 truncate font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
-                    title={p.path}
-                  >
-                    {p.path}
-                  </p>
+                  <div className="mt-2 flex items-center gap-1 border-t border-[var(--color-line)] pt-1.5">
+                    <span
+                      className="min-w-0 flex-1 truncate font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
+                      title={p.path}
+                    >
+                      {p.path}
+                    </span>
+                    <IconButton
+                      label="复制插件路径"
+                      icon={Copy}
+                      iconSize="sm"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(p.path)
+                          .then(() => toast.success("路径已复制"))
+                          .catch(() => toast.error("复制失败"));
+                      }}
+                    />
+                  </div>
                 </div>
               );
             })}
-            <p className="m-0 px-2.5 py-2 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
+            <p className="m-0 px-1 pt-1 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
               开关随时生效：停用后其模型不再进入选择器（已打开的会话下一轮起同样有效），
               重新启用即恢复；状态保存在 ~/.witness/plugins-state.json。
             </p>
-          </>
+          </div>
         )}
       </div>
     </div>

@@ -15,7 +15,7 @@ export function AssistantMessage({
     <div className="group/msg flex w-full max-w-3xl flex-col gap-0.5">
       {/* Assistant prose is bare text on the canvas — no card, no border.
           User messages keep the block skin; that asymmetry is the hierarchy. */}
-      <div className="text-[length:var(--font-size-section)] leading-relaxed text-[var(--color-primary)]">
+      <div className="text-[length:var(--font-size-prose)] leading-[var(--line-height-prose)] text-[var(--color-primary)]">
         <MarkdownView text={node.text} />
         {node.streaming && (
           <span

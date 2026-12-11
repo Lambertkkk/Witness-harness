@@ -13,7 +13,8 @@ import { formatTokens } from "../../lib/format";
 /**
  * File preview surface: Markdown renders (and can be edited + saved back
  * through the confined workspace write), plain text/code shows as mono
- * text, PDFs embed via file://, and Office/binary files open externally.
+ * text, PDFs embed via file://, images render inline, and Office/binary
+ * files open externally.
  */
 
 function toFileUrl(absPath: string): string {
@@ -37,6 +38,7 @@ function extOf(p: string): string {
 }
 
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]);
 
 export function PreviewPanel({
   path,
@@ -112,6 +114,9 @@ export function PreviewPanel({
 
   const ext = path ? extOf(path) : "";
   const isMarkdown = MARKDOWN_EXTS.has(ext);
+  // `image` kind from the server; the ext check covers binary-kind
+  // fallback so JPG/PNG deliverables always preview inline.
+  const isImage = IMAGE_EXTS.has(ext) && data?.kind !== "text";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -165,7 +170,7 @@ export function PreviewPanel({
         {!path ? (
           <EmptyState
             icon={FileText}
-            text="从「文件」或「交付物」中选择一个文件，在这里预览。Markdown 可直接编辑保存，PDF 内嵌阅读，Word 等在系统应用中打开。"
+            text="从「文件」或「交付物」中选择一个文件，在这里预览。Markdown 可直接编辑保存，PDF 与图片内嵌查看，Word 等在系统应用中打开。"
           />
         ) : loading ? (
           <p className="m-0 px-3 py-6 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
@@ -186,6 +191,16 @@ export function PreviewPanel({
             spellCheck={false}
             className="min-h-0 flex-1 resize-none bg-transparent px-3 py-2.5 font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-primary)] focus:outline-none"
           />
+        ) : isImage ? (
+          <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-3">
+            <img
+              src={toFileUrl(data.absPath)}
+              alt={baseName(path)}
+              title="点击在系统应用中打开"
+              onClick={() => void openExternal()}
+              className="h-auto max-w-full cursor-pointer object-contain"
+            />
+          </div>
         ) : data.kind === "pdf" ? (
           <iframe
             src={toFileUrl(data.absPath)}
@@ -209,7 +224,7 @@ export function PreviewPanel({
               </p>
             )}
             {isMarkdown ? (
-              <div className="px-4 py-3 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-primary)]">
+              <div className="px-4 py-3 text-[length:var(--font-size-prose)] leading-[var(--line-height-prose)] text-[var(--color-primary)]">
                 <MarkdownView text={data.content ?? ""} />
               </div>
             ) : (

@@ -258,15 +258,12 @@ function createWindow() {
     height: 900,
     minWidth: 1000,
     minHeight: 640,
-    // Self-drawn titlebar: hide the OS frame chrome but keep resize + shadow.
-    titleBarStyle: "hidden",
+    // Fully self-drawn chrome: frameless window, renderer draws its
+    // own caption buttons (TopBar / dock head) so they follow the
+    // theme exactly. The OS titleBarOverlay painted a visible patch
+    // whose color never matched the themed surfaces.
+    frame: false,
     trafficLightPosition: { x: 12, y: 12 },
-    // Windows caption buttons (min/max/close) drawn over the web content.
-    // Height matches the renderer's 44px column-head row; the renderer
-    // reserves the same width at the top-right in Electron (see TopBar).
-    ...(process.platform === "win32"
-      ? { titleBarOverlay: { color: "#e8e8e8", symbolColor: "#171717", height: 44 } }
-      : {}),
     // No native File/Edit/View menu: the app has its own 38px titlebar and
     // stacking both would show two chrome rows (v2 §1).
     autoHideMenuBar: true,
@@ -288,6 +285,16 @@ function createWindow() {
     /* session API unavailable in this build */
   }
   const createdWindow = win;
+  const sendMaximizeState = () => {
+    if (!createdWindow.isDestroyed()) {
+      createdWindow.webContents.send(
+        "window:maximize-changed",
+        createdWindow.isMaximized(),
+      );
+    }
+  };
+  createdWindow.on("maximize", sendMaximizeState);
+  createdWindow.on("unmaximize", sendMaximizeState);
   createdWindow.on("closed", () => {
     destroyBrowserView();
     if (win === createdWindow) win = null;
@@ -592,16 +599,37 @@ ipcMain.handle("app:pick-file", async (_event, kind) => {
  * model download). The Web Speech API cannot be used here: Electron's
  * Chromium has no Google speech service key, so recognition always
  * fails with a network error (electron#46143). ---- */
-const VOICE_MODEL_URLS = [
-  "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-];
-const VOICE_MODEL_SIZE = 147951465;
-const VOICE_MODEL_SHA256 =
-  "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
+// base (148MB, fast) vs small (488MB, ~3x slower but more accurate
+// on long/noisy clips; zh output is Traditional at both sizes, the
+// t2s conversion below handles that). Sizes/hashes measured from the
+// canonical hf-mirror artifacts.
+const VOICE_MODELS = {
+  base: {
+    file: "ggml-base.bin",
+    size: 147951465,
+    sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+  },
+  small: {
+    file: "ggml-small.bin",
+    size: 487601967,
+    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+  },
+};
+function voiceModelSpec(key) {
+  return VOICE_MODELS[key] === undefined ? VOICE_MODELS.base : VOICE_MODELS[key];
+}
+function voiceModelUrls(spec) {
+  return [
+    `https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/${spec.file}`,
+    `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${spec.file}`,
+  ];
+}
+function voiceModelPathFor(key) {
+  return path.join(app.getPath("userData"), "models", voiceModelSpec(key).file);
+}
 
 function voiceDefaultModelPath() {
-  return path.join(app.getPath("userData"), "models", "ggml-base.bin");
+  return voiceModelPathFor("base");
 }
 
 function resolveVoiceBin(custom) {
@@ -617,15 +645,31 @@ function resolveVoiceBin(custom) {
   return candidates.find((c) => existsSync(c)) ?? candidates[0] ?? "whisper-cli.exe";
 }
 
-function resolveVoiceModel(custom) {
+function resolveVoiceModel(custom, sizeKey) {
   if (typeof custom === "string" && custom.trim()) return custom.trim();
   if (process.env.WHISPER_MODEL) return process.env.WHISPER_MODEL;
+  // Selected size wins when downloaded; otherwise fall back to base
+  // so dictation keeps working before the big download finishes.
+  const wanted = voiceModelPathFor(sizeKey);
+  if (existsSync(wanted)) return wanted;
   return voiceDefaultModelPath();
 }
 
-function runWhisper(bin, model, wavPath) {
+const { toSimplified } = (() => {
+  try {
+    return require("./t2s.cjs");
+  } catch {
+    return { toSimplified: (t) => t };
+  }
+})();
+
+function runWhisper(bin, model, wavPath, language) {
+  // "auto" lets whisper detect per clip (English clips transcribe as
+  // English instead of forced-Chinese gibberish). Chinese output
+  // skews Traditional, so zh/yue results are converted to Simplified.
+  const lang = language === "zh" || language === "en" ? language : "auto";
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-m", model, "-f", wavPath, "-l", "zh", "-nt", "-p", "1"], {
+    const child = spawn(bin, ["-m", model, "-f", wavPath, "-l", lang, "-nt", "-p", "1"], {
       windowsHide: true,
     });
     let out = "";
@@ -656,11 +700,17 @@ function runWhisper(bin, model, wavPath) {
         );
         return;
       }
-      const text = out
+      const rawText = out
         .split(/\r?\n/)
         .map((l) => l.replace(/^\[[^\]]*\]\s*/, "").trim())
         .filter(Boolean)
         .join(" ");
+      const detected = (
+        err.match(/auto-detected language:\s*([a-z\-]+)/i)?.[1] ?? ""
+      ).toLowerCase();
+      const effective = lang === "auto" ? detected : lang;
+      const text =
+        effective === "zh" || effective === "yue" ? toSimplified(rawText) : rawText;
       resolve(text);
     });
   });
@@ -668,12 +718,19 @@ function runWhisper(bin, model, wavPath) {
 
 ipcMain.handle("voice:status", (_event, args) => {
   const binPath = resolveVoiceBin(args?.binPath);
-  const modelPath = resolveVoiceModel(args?.modelPath);
+  const modelPath = resolveVoiceModel(args?.modelPath, args?.modelSize);
+  const wantedPath = voiceModelPathFor(args?.modelSize);
   return {
     binPath,
     binFound: existsSync(binPath),
     modelPath,
-    modelFound: existsSync(modelPath),
+    // Found = the *selected size's* file is present (fallback to base
+    // still transcribes, but the settings download row tracks the
+    // chosen size honestly).
+    modelFound:
+      typeof args?.modelPath === "string" && args.modelPath.trim()
+        ? existsSync(modelPath)
+        : existsSync(wantedPath),
     defaultModelPath: voiceDefaultModelPath(),
   };
 });
@@ -685,7 +742,7 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
       "未找到 whisper-cli，请在「设置 → 通用 → 语音输入」里选择其路径",
     );
   }
-  const model = resolveVoiceModel(args?.modelPath);
+  const model = resolveVoiceModel(args?.modelPath, args?.modelSize);
   if (!existsSync(model)) {
     throw new Error(
       "未找到语音模型，请在「设置 → 通用 → 语音输入」里下载模型",
@@ -698,7 +755,7 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
   const wavPath = path.join(dir, `rec-${Date.now()}.wav`);
   writeFileSync(wavPath, data);
   try {
-    return { text: await runWhisper(bin, model, wavPath) };
+    return { text: await runWhisper(bin, model, wavPath, args?.language) };
   } finally {
     try {
       unlinkSync(wavPath);
@@ -747,15 +804,16 @@ function downloadToFile(url, dest, redirects = 0) {
   });
 }
 
-ipcMain.handle("voice:download-model", async () => {
-  const dest = voiceDefaultModelPath();
-  if (existsSync(dest) && statSync(dest).size === VOICE_MODEL_SIZE) {
-    return { path: dest, size: VOICE_MODEL_SIZE, exists: true };
+ipcMain.handle("voice:download-model", async (_event, args) => {
+  const spec = voiceModelSpec(args?.model);
+  const dest = voiceModelPathFor(args?.model);
+  if (existsSync(dest) && statSync(dest).size === spec.size) {
+    return { path: dest, size: spec.size, exists: true };
   }
   mkdirSync(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp`;
   let lastErr = null;
-  for (const url of VOICE_MODEL_URLS) {
+  for (const url of voiceModelUrls(spec)) {
     try {
       await downloadToFile(url, tmp);
       lastErr = null;
@@ -773,7 +831,7 @@ ipcMain.handle("voice:download-model", async () => {
     throw lastErr;
   }
   const size = statSync(tmp).size;
-  if (size !== VOICE_MODEL_SIZE) {
+  if (size !== spec.size) {
     try {
       unlinkSync(tmp);
     } catch {
@@ -782,7 +840,7 @@ ipcMain.handle("voice:download-model", async () => {
     throw new Error(`模型下载不完整（${size} bytes），请重试`);
   }
   const hash = crypto.createHash("sha256").update(readFileSync(tmp)).digest("hex");
-  if (hash !== VOICE_MODEL_SHA256) {
+  if (hash !== spec.sha256) {
     try {
       unlinkSync(tmp);
     } catch {
@@ -794,9 +852,45 @@ ipcMain.handle("voice:download-model", async () => {
   return { path: dest, size };
 });
 
+/* Shortcut self-heal: electron-builder's NSIS shortcut creation (and
+ * our custom .nsh macro) proved unreliable for silent upgrades — the
+ * .lnk keeps vanishing on reinstall. The app guarantees its own
+ * desktop + start-menu shortcuts exist on every packaged launch. */
+function ensureAppShortcuts() {
+  if (!app.isPackaged) return;
+  const exe = process.execPath;
+  const startMenuDir = path.join(
+    app.getPath("appData"),
+    "Microsoft",
+    "Windows",
+    "Start Menu",
+    "Programs",
+  );
+  const targets = [
+    path.join(app.getPath("desktop"), "Witness.lnk"),
+    path.join(startMenuDir, "Witness.lnk"),
+  ];
+  for (const lnk of targets) {
+    try {
+      if (!existsSync(lnk)) {
+        mkdirSync(path.dirname(lnk), { recursive: true });
+        shell.writeShortcutLink(lnk, "create", {
+          target: exe,
+          workingDirectory: path.dirname(exe),
+          icon: exe,
+          description: "Witness",
+        });
+      }
+    } catch {
+      /* best effort — a missing shortcut must never block startup */
+    }
+  }
+}
+
 app.whenReady().then(() => {
   // Remove the default application menu entirely so only our titlebar shows.
   Menu.setApplicationMenu(null);
+  ensureAppShortcuts();
   createWindow();
   startHarnessServer();
   app.on("activate", () => {
@@ -817,18 +911,21 @@ ipcMain.handle("app:pick-directory", async () => {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
-/** Renderer theme → Windows caption-button overlay colors follow it. */
-ipcMain.on("app:titlebar-theme", (_event, light, dockOpen) => {
-  if (!win || win.isDestroyed() || process.platform !== "win32") return;
-  // The overlay sits over the top-right column head: dock surface when the
-  // dock is open, canvas surface when it is not — no visible seam block.
-  const color = light ? (dockOpen ? "#e8e8e8" : "#efefef") : dockOpen ? "#131313" : "#202020";
-  win.setTitleBarOverlay({
-    color,
-    symbolColor: light ? "#171717" : "#ffffff",
-    height: 44,
-  });
+/** Self-drawn caption buttons (frameless window): window controls for
+ *  the renderer's CaptionButtons component. */
+ipcMain.handle("window:minimize", () => {
+  win?.minimize();
 });
+ipcMain.handle("window:toggle-maximize", () => {
+  if (!win || win.isDestroyed()) return false;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+  return win.isMaximized();
+});
+ipcMain.handle("window:close", () => {
+  win?.close();
+});
+ipcMain.handle("window:is-maximized", () => win?.isMaximized() ?? false);
 
 /** Open a local file with the OS default application (preview panel). */
 ipcMain.handle("app:open-path", async (_event, target) => {

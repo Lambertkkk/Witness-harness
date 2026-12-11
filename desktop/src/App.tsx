@@ -157,12 +157,25 @@ function Shell() {
       setDockOpen(true);
     }
   };
+  // Sidebar entries toggle: clicking the already-open panel closes
+  // the dock (same for the bottom terminal placement).
   const handleOpenPanel = (id: PanelId) => {
-    if (id === "terminal") openTerminal();
-    else {
-      setPanel(id);
-      setDockOpen(true);
+    if (id === "terminal") {
+      if (terminalPlacement === "bottom") {
+        setBottomTerminalOpen((o) => !o);
+      } else if (dockOpen && panel === "terminal") {
+        setDockOpen(false);
+      } else {
+        openTerminal();
+      }
+      return;
     }
+    if (dockOpen && panel === id) {
+      setDockOpen(false);
+      return;
+    }
+    setPanel(id);
+    setDockOpen(true);
   };
   const handlePanelChange = (id: PanelId) => {
     if (id === "terminal" && terminalPlacement === "bottom") {
@@ -188,12 +201,6 @@ function Shell() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-
-  // Windows caption-button overlay follows theme + dock state so the
-  // top-right block never shows a mismatched seam.
-  useEffect(() => {
-    window.witness?.setTitleBarTheme?.(state.theme === "light", dockOpen);
-  }, [state.theme, dockOpen]);
 
   // Model picker asks for settings via a window event (it has no router
   // access to this dialog's state).
@@ -241,6 +248,11 @@ function Shell() {
     // re-setting state cleared the UI into "connecting" forever with
     // nothing coming back — the old bug.
     dispatch({ type: "ui/reset" });
+    // A fresh conversation starts with a clean workspace: collapse
+    // the right dock (and bottom terminal) instead of carrying the
+    // previous session's panels over.
+    setDockOpen(false);
+    setBottomTerminalOpen(false);
     adapter.newSession?.();
   };
 
@@ -303,10 +315,31 @@ function Shell() {
       },
       {
         id: "toggle-theme",
-        label: state.theme === "dark" ? "切换到浅色" : "切换到深色",
+        label: {
+          dark: "切换到浅色",
+          light: "切换到纸白",
+          paper: "切换到瑞士红",
+          swiss: "切换到石墨线",
+          graphite: "切换到工业灰",
+          industry: "切换到图纸",
+          grid: "切换到 Codex",
+          codex: "切换到深色",
+        }[state.theme],
         group: "视图",
         run: () =>
-          dispatch({ type: "ui/set_theme", theme: state.theme === "dark" ? "light" : "dark" }),
+          dispatch({
+            type: "ui/set_theme",
+            theme: {
+              dark: "light",
+              light: "paper",
+              paper: "swiss",
+              swiss: "graphite",
+              graphite: "industry",
+              industry: "grid",
+              grid: "codex",
+              codex: "dark",
+            }[state.theme] as typeof state.theme,
+          }),
       },
       {
         id: "toggle-density",
@@ -474,7 +507,6 @@ function Shell() {
 
         <Column surface="canvas" className="min-w-0">
           <TopBar
-            onOpenPalette={() => setPaletteOpen(true)}
             dockOpen={dockOpen}
             onToggleDock={() => setDockOpen((o) => !o)}
           />
@@ -590,6 +622,7 @@ function Shell() {
               <WorkPanel
                 active={panel}
                 onChange={handlePanelChange}
+                onCloseDock={() => setDockOpen(false)}
                 previewPath={previewPath}
                 onPreviewPathChange={setPreviewPath}
                 overlayOpen={settingsOpen || paletteOpen}
@@ -635,7 +668,11 @@ function Shell() {
       </div>
 
       <Toaster
-        theme={state.theme}
+        theme={
+          state.theme === "dark" || state.theme === "graphite" || state.theme === "codex"
+            ? "dark"
+            : "light"
+        }
         position="bottom-right"
         toastOptions={{
           className:

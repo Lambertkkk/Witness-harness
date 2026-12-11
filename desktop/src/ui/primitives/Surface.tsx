@@ -68,7 +68,7 @@ export function SurfaceHead({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center",
+        "col-head flex shrink-0 items-center",
         divider && "border-b border-[var(--color-line)]",
         className,
       )}

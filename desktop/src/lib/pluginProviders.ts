@@ -65,10 +65,30 @@ export function usePluginProviders(): ProviderPreset[] {
   });
   useEffect(() => {
     let alive = true;
-    adapter
-      .listPlugins?.()
-      .then((plugins) => {
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = async (): Promise<void> => {
+      try {
+        const plugins = (await adapter.listPlugins?.()) ?? [];
         if (!alive) return;
+        // An empty result — or a list with no provider-bearing plugin
+        // at all — almost always means the request raced server
+        // initialization or a discovery hiccup, NOT "providers gone".
+        // Never overwrite a good cache with it; retry with backoff
+        // (up to ~30s) until providers show up. A trustworthy empty
+        // (every provider disabled) still carries provider entries
+        // with enabled=false, so it lands immediately below.
+        const hasProvider = plugins.some((pl) => pl.provider);
+        const cachedCount = readCachedPluginProviders().length;
+        if (!hasProvider && (cachedCount > 0 || retries < 8)) {
+          if (retries < 8) {
+            const delays = [1000, 2000, 3000, 5000, 8000, 13000, 21000, 30000];
+            timer = setTimeout(() => void attempt(), delays[retries] ?? 30000);
+            retries += 1;
+          }
+          return;
+        }
+        retries = 0;
         const disabled = readDisabledPluginNames();
         const next = plugins.flatMap((pl) =>
           pl.provider && pl.enabled !== false && !disabled.has(pl.name.toLowerCase())
@@ -77,10 +97,18 @@ export function usePluginProviders(): ProviderPreset[] {
         );
         cachePluginProviders(next);
         setPresets(next);
-      })
-      .catch(() => {});
+      } catch {
+        if (alive && retries < 8) {
+          const delays = [1000, 2000, 3000, 5000, 8000, 13000, 21000, 30000];
+          timer = setTimeout(() => void attempt(), delays[retries] ?? 30000);
+          retries += 1;
+        }
+      }
+    };
+    void attempt();
     return () => {
       alive = false;
+      if (timer) clearTimeout(timer);
     };
   }, [adapter]);
   return presets;

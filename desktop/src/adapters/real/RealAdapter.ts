@@ -10,6 +10,7 @@ import type {
   McpListResult,
   McpServerSummary,
   PluginSummary,
+  SkillSummary,
 } from "../../types/harness";
 import { readCachedPluginProviders } from "../../lib/customModels";
 import type { ApprovalRule } from "../../lib/models";
@@ -381,7 +382,11 @@ export class RealAdapter implements HarnessAdapter {
 
   /* ---------------- AdapterCommands ---------------- */
 
-  sendPrompt(text: string, attachments: FileAttachment[]): void {
+  sendPrompt(
+    text: string,
+    attachments: FileAttachment[],
+    opts?: { skills?: string[] },
+  ): void {
     if (!this.sessionId) return;
     // Optimistic local echo: without it the user's
     // own bubble never renders in real mode — the server's turn_start
@@ -431,6 +436,7 @@ export class RealAdapter implements HarnessAdapter {
       // Always send the mode explicitly: omitting it would leave a
       // previously-selected expert session stuck in expert.
       mode: prefs.modeId ?? "minimal",
+      ...(opts?.skills?.length ? { skills: opts.skills } : {}),
       ...(prefs.apiKey ? { apiKey: prefs.apiKey } : {}),
       ...(prefs.baseURL ? { baseURL: prefs.baseURL } : {}),
     });
@@ -509,7 +515,10 @@ export class RealAdapter implements HarnessAdapter {
     });
     const file = (m.result as { file?: Record<string, unknown> } | undefined)?.file;
     if (!file || typeof file.absPath !== "string") return undefined;
-    const kind = file.kind === "pdf" || file.kind === "docx" || file.kind === "binary" ? file.kind : "text";
+    const kind =
+      file.kind === "pdf" || file.kind === "docx" || file.kind === "image" || file.kind === "binary"
+        ? file.kind
+        : "text";
     return {
       kind,
       absPath: file.absPath,
@@ -586,7 +595,9 @@ export class RealAdapter implements HarnessAdapter {
 
   async listPlugins(): Promise<PluginSummary[]> {
     if (!window.witness) return [];
-    const m = await this.request("witness/plugins/list", {});
+    // Discovery runs network fetches server-side; give it room beyond
+    // the 15s default so a slow gateway doesn't read as "no plugins".
+    const m = await this.request("witness/plugins/list", {}, 45000);
     const plugins = (m.result as { plugins?: unknown } | undefined)?.plugins;
     if (!Array.isArray(plugins)) return [];
     return plugins.flatMap((raw) => {
@@ -649,6 +660,29 @@ export class RealAdapter implements HarnessAdapter {
                 ? ("bundled" as const)
                 : ("workspace" as const),
           ...(provider ? { provider } : {}),
+          ...(typeof (o.skill as Record<string, unknown> | undefined)?.dir === "string"
+            ? { skill: { dir: String((o.skill as Record<string, unknown>).dir) } }
+            : {}),
+          enabled: o.enabled !== false,
+        },
+      ];
+    });
+  }
+
+  async listSkills(): Promise<SkillSummary[]> {
+    if (!window.witness) return [];
+    const m = await this.request("witness/skills/list", {});
+    const skills = (m.result as { skills?: unknown } | undefined)?.skills;
+    if (!Array.isArray(skills)) return [];
+    return skills.flatMap((raw) => {
+      const o = raw as Record<string, unknown>;
+      const name = String(o.name ?? "");
+      if (!name) return [];
+      return [
+        {
+          name,
+          description: String(o.description ?? ""),
+          dir: String(o.dir ?? ""),
           enabled: o.enabled !== false,
         },
       ];
@@ -758,29 +792,19 @@ export class RealAdapter implements HarnessAdapter {
   }
 
   /** Start a fresh session (optionally in another workspace directory).
-   *  New sessions open on the DEFAULT model when one is set; the
-   *  composer selection (sel.modelId) is only the fallback. */
+   *  New sessions open on the LAST-USED selection (sel.modelId), which
+   *  persists across restarts; the settings default only matters at
+   *  bootstrap, when marking a model default also selects it now. */
   newSession(cwd?: string): void {
     const sel = readStoredSelection();
     void this.request(
       "session/new",
       {
         ...(cwd ? { cwd } : {}),
-        ...(sel.defaultModelId ?? sel.modelId
-          ? { model: sel.defaultModelId ?? sel.modelId }
-          : {}),
-        ...(sel.defaultProviderId ?? sel.providerId
-          ? { provider: sel.defaultProviderId ?? sel.providerId }
-          : {}),
-        // Key/endpoint in the stored selection belong to the CURRENT
-        // provider; only send them when the default targets that same
-        // provider (otherwise the server's preset/env config applies).
-        ...(!sel.defaultProviderId || sel.defaultProviderId === sel.providerId
-          ? {
-              ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
-              ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
-            }
-          : {}),
+        ...(sel.modelId ? { model: sel.modelId } : {}),
+        ...(sel.providerId ? { provider: sel.providerId } : {}),
+        ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
+        ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
         ...(sel.reasoningId ? { reasoningEffort: sel.reasoningId } : {}),
         mode: sel.modeId ?? "minimal",
       },

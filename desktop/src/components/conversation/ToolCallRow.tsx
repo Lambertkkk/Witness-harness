@@ -161,11 +161,11 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
           <ToolDot status={node.status} />
         )}
         <Icon icon={IconComponent} size="sm" className="shrink-0 text-[var(--color-muted)]" />
-        <span className="shrink-0 text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+        <span className="shrink-0 text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
           {verb}
         </span>
         {summary && (
-          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-secondary)]">
+          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-body)] text-[var(--color-secondary)]">
             {summary}
           </span>
         )}
@@ -182,7 +182,7 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
           <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-secondary)]">
             {node.args || "—"}
           </pre>
-          <div className="mt-2 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+          <div className="mt-2 text-[length:var(--font-size-body)] font-medium text-[var(--color-secondary)]">
             输出
           </div>
           <pre className="m-0 mt-0.5 max-h-64 overflow-auto whitespace-pre-wrap break-words font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-secondary)]">

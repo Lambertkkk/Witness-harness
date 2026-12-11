@@ -101,6 +101,7 @@ function main() {
   --font-size-meta: ${fontSize.meta};
   --font-size-body: ${fontSize.body};
   --font-size-section: ${fontSize.section};
+  --font-size-prose: ${fontSize.prose};
   --font-size-welcome: ${fontSize.welcome};
   --font-size-hero: ${fontSize.hero};
   --font-weight-regular: ${fontWeight.regular};
@@ -109,6 +110,7 @@ function main() {
   --line-height-tight: ${lineHeight.tight};
   --line-height-normal: ${lineHeight.normal};
   --line-height-code: ${lineHeight.code};
+  --line-height-prose: ${lineHeight.prose};
   --radius-chip: ${radius.chip};
   --radius-control: ${radius.control};
   --radius-block: ${radius.block};
@@ -194,6 +196,64 @@ ${cssVars(themes.dark, focus.colorDark, focus)}
 ${cssVars(themes.light, focus.colorLight, focus)}
 }
 
+/* ---- paper ---- */
+[data-theme="paper"] {
+  color-scheme: light;
+
+${cssVars(themes.paper, focus.colorPaper ?? focus.colorLight, focus)}
+}
+
+/* ---- swiss ---- */
+[data-theme="swiss"] {
+  color-scheme: light;
+  --radius-chip: 2px;
+  --radius-control: 2px;
+  --radius-block: 2px;
+  --radius-composer: 2px;
+
+${cssVars(themes.swiss, focus.colorSwiss ?? focus.colorLight, focus)}
+}
+
+/* ---- graphite ---- */
+[data-theme="graphite"] {
+  color-scheme: dark;
+
+${cssVars(themes.graphite, focus.colorGraphite ?? focus.colorDark, focus)}
+}
+
+/* ---- industry ---- */
+[data-theme="industry"] {
+  color-scheme: light;
+  --radius-chip: 2px;
+  --radius-control: 2px;
+  --radius-block: 2px;
+  --radius-composer: 2px;
+
+${cssVars(themes.industry, focus.colorIndustry ?? focus.colorLight, focus)}
+}
+
+/* ---- codex ---- */
+[data-theme="codex"] {
+  color-scheme: dark;
+  --radius-chip: 6px;
+  --radius-control: 10px;
+  --radius-block: 14px;
+  --radius-composer: 20px;
+
+${cssVars(themes.codex, focus.colorCodex ?? focus.colorDark, focus)}
+}
+
+/* ---- grid ---- */
+[data-theme="grid"] {
+  color-scheme: light;
+  --radius-chip: 4px;
+  --radius-control: 4px;
+  --radius-block: 6px;
+  --radius-composer: 8px;
+
+${cssVars(themes.grid, focus.colorGrid ?? focus.colorLight, focus)}
+}
+
 /* ---- compact density ---- */
 [data-density="compact"] {
   --col-head-height: ${densities.compact.colHead};
@@ -206,6 +266,19 @@ ${cssVars(themes.light, focus.colorLight, focus)}
   --code-font-size: ${densities.compact.code};
   --font-size-body: ${densities.compact.body};
   --font-size-meta: ${densities.compact.meta};
+  --font-size-prose: 16px;
+}
+
+/* ---- conversation prose size (after compact: explicit setting wins,
+   md included so compact density cannot silently override the default) ---- */
+[data-prose-size="sm"] {
+  --font-size-prose: 16px;
+}
+[data-prose-size="md"] {
+  --font-size-prose: 18px;
+}
+[data-prose-size="lg"] {
+  --font-size-prose: 20px;
 }
 `;
 

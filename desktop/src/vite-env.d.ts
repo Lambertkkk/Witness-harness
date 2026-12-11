@@ -17,8 +17,14 @@ export interface WitnessBridge {
   onServerStderr?: (cb: (line: string) => void) => () => void;
   /** Buffered startup stderr lines the server emitted before we subscribed. */
   getServerStderr?: () => Promise<string[]>;
-  /** Tell the main process which theme is active so caption buttons match. */
-  setTitleBarTheme?: (light: boolean, dockOpen?: boolean) => void;
+  /** Self-drawn window caption controls (frameless window). */
+  windowControls?: {
+    minimize: () => Promise<void>;
+    toggleMaximize: () => Promise<boolean>;
+    close: () => Promise<void>;
+    isMaximized: () => Promise<boolean>;
+    onMaximizeChange: (cb: (maximized: boolean) => void) => () => void;
+  };
   /** Local OS user (no login system; display name only). */
   userInfo: () => Promise<{ username: string } | null>;
   /** Real filesystem path for a File (Electron webUtils); may be absent on old preloads. */
@@ -38,13 +44,18 @@ export interface WitnessBridge {
     data: ArrayBuffer;
     binPath?: string;
     modelPath?: string;
+    language?: string;
+    modelSize?: string;
   }) => Promise<{ text: string }>;
   /** Download the default base whisper model into userData/models. */
-  voiceDownloadModel?: () => Promise<{ path: string; size: number; exists?: boolean }>;
+  voiceDownloadModel?: (args?: {
+    model?: string;
+  }) => Promise<{ path: string; size: number; exists?: boolean }>;
   /** Resolve/check whisper binary + model availability. */
   voiceStatus?: (args: {
     binPath?: string;
     modelPath?: string;
+    modelSize?: string;
   }) => Promise<{
     binPath: string;
     binFound: boolean;

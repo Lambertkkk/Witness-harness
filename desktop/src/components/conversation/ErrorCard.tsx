@@ -51,7 +51,7 @@ export function ErrorCard({
         </button>
       )}
       {node.advice && (
-        <p className="m-0 ml-3.5 mt-1 text-[length:var(--font-size-meta)] leading-relaxed text-[var(--color-muted)]">
+        <p className="m-0 ml-3.5 mt-1 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-muted)]">
           {node.advice}
         </p>
       )}

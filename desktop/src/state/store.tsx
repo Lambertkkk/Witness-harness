@@ -29,10 +29,25 @@ interface HarnessContextValue {
 const HarnessContext = createContext<HarnessContextValue | null>(null);
 
 const PREFS_KEY = "witness:prefs";
+const PINNED_KEY = "witness:pinned-sessions";
+
+/** Persisted pinned session ids (pins survive restarts; the server
+ *  session list itself carries no pin state). */
+function readPinnedIds(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PINNED_KEY) ?? "[]") as unknown;
+    return new Set(
+      Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 interface Prefs {
   theme: AppState["theme"];
   density: AppState["density"];
+  proseSize: AppState["proseSize"];
   uiFont: string;
   codeFont: string;
   modelId: string;
@@ -66,6 +81,8 @@ function initialPrefs(): Prefs {
   return {
     theme: saved.theme ?? "light",
     density: saved.density ?? "comfortable",
+    proseSize:
+      saved.proseSize === "sm" || saved.proseSize === "lg" ? saved.proseSize : "md",
     uiFont: saved.uiFont ?? "Inter",
     codeFont: saved.codeFont ?? "JetBrains Mono",
     // Migrate the display-name id stored by the brief rename experiment
@@ -100,6 +117,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     ...EMPTY_STATE,
     theme: prefs.current.theme,
     density: prefs.current.density,
+    proseSize: prefs.current.proseSize,
     uiFont: prefs.current.uiFont,
     codeFont: prefs.current.codeFont,
     modelId: prefs.current.modelId,
@@ -127,6 +145,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (e.type === "session_created") {
       dispatch({ type: "ui/set_connection", connection: "open" });
       dispatch({ type: "ui/set_error_banner", message: null });
+      // Restore a persisted pin the fresh summary doesn't carry.
+      if (readPinnedIds().has(e.sessionId)) {
+        dispatch({ type: "ui/pin_session", sessionId: e.sessionId, pinned: true });
+      }
     }
     if (e.type === "error" && e.sessionId === "") {
       dispatch({ type: "ui/set_connection", connection: "closed" });
@@ -156,6 +178,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     root.dataset.theme = state.theme;
     root.dataset.density = state.density;
+    root.dataset.proseSize = state.proseSize;
     root.style.setProperty(
       "--ui-font-family",
       state.uiFont === "Inter"
@@ -173,6 +196,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     writePrefs({
       theme: state.theme,
       density: state.density,
+      proseSize: state.proseSize,
       uiFont: state.uiFont,
       codeFont: state.codeFont,
       modelId: state.modelId,
@@ -187,6 +211,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }, [
     state.theme,
     state.density,
+    state.proseSize,
     state.uiFont,
     state.codeFont,
     state.modelId,
@@ -198,6 +223,22 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.defaultProviderId,
     state.providerBaseURL,
   ]);
+
+  // Persist pin changes (write only when the set actually changes).
+  useEffect(() => {
+    const ids = Object.values(state.sessions)
+      .filter((s) => s.pinned)
+      .map((s) => s.sessionId)
+      .sort();
+    const next = JSON.stringify(ids);
+    try {
+      if (localStorage.getItem(PINNED_KEY) !== next) {
+        localStorage.setItem(PINNED_KEY, next);
+      }
+    } catch {
+      /* storage unavailable */
+    }
+  }, [state.sessions]);
 
   const value = useMemo<HarnessContextValue>(
     () => ({

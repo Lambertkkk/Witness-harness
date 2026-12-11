@@ -1,4 +1,5 @@
 import {
+  ALargeSmall,
   AlignJustify,
   Archive,
   ArrowLeft,
@@ -17,6 +18,7 @@ import {
   Info,
   Keyboard,
   KeyRound,
+  Languages,
   Mic,
   PanelBottom,
   PanelRight,
@@ -562,6 +564,8 @@ function VoiceSection() {
   const hasBridge = !!window.witness?.voiceTranscribe;
   const [binPath, setBinPath] = useState(() => readVoiceSettings().binPath);
   const [modelPath, setModelPath] = useState(() => readVoiceSettings().modelPath);
+  const [voiceLanguage, setVoiceLanguage] = useState(() => readVoiceSettings().language);
+  const [modelSize, setModelSize] = useState(() => readVoiceSettings().modelSize);
   const [status, setStatus] = useState<{
     binFound: boolean;
     modelFound: boolean;
@@ -575,10 +579,11 @@ function VoiceSection() {
       ?.voiceStatus?.({
         ...(binPath ? { binPath } : {}),
         ...(modelPath ? { modelPath } : {}),
+        modelSize,
       })
       .catch(() => undefined);
     if (s) setStatus(s);
-  }, [binPath, modelPath]);
+  }, [binPath, modelPath, modelSize]);
 
   useEffect(() => {
     void refresh();
@@ -611,7 +616,7 @@ function VoiceSection() {
     setDownloading(true);
     setProgress(0);
     try {
-      const res = await window.witness.voiceDownloadModel();
+      const res = await window.witness.voiceDownloadModel({ model: modelSize });
       setModelPath(res.path);
       writeVoiceSettings({ modelPath: res.path });
       toast.success("语音模型已下载");
@@ -633,6 +638,27 @@ function VoiceSection() {
     >
       <Card>
         <Row>
+          <RowText
+            icon={Languages}
+            label="识别语言"
+            desc="自动会按每段录音检测中英文；中文结果始终转简体字"
+          />
+          <Segmented
+            ariaLabel="识别语言"
+            value={voiceLanguage}
+            options={[
+              { value: "auto", label: "自动" },
+              { value: "zh", label: "中文" },
+              { value: "en", label: "English" },
+            ]}
+            onChange={(v) => {
+              const language = v as "auto" | "zh" | "en";
+              setVoiceLanguage(language);
+              writeVoiceSettings({ language });
+            }}
+          />
+        </Row>
+        <Row divided>
           <RowText
             icon={Mic}
             label="whisper-cli 路径"
@@ -670,12 +696,32 @@ function VoiceSection() {
         </Row>
         <Row divided>
           <RowText
+            icon={Cpu}
+            label="模型规格"
+            desc="小型版识别更准（长句/口音/噪声），转写慢约 3 倍"
+          />
+          <Segmented
+            ariaLabel="模型规格"
+            value={modelSize}
+            options={[
+              { value: "base", label: "基础版 · 148MB" },
+              { value: "small", label: "小型版 · 488MB" },
+            ]}
+            onChange={(v) => {
+              const size = v as "base" | "small";
+              setModelSize(size);
+              writeVoiceSettings({ modelSize: size });
+            }}
+          />
+        </Row>
+        <Row divided>
+          <RowText
             icon={Mic}
             label="语音模型"
             desc={
               status?.modelFound
                 ? "已下载，可直接转写"
-                : "尚未下载，点击右侧按钮获取基础模型（中文约可自动识别）"
+                : "尚未下载，点击下方按钮下载所选规格"
             }
           />
           <span className="flex shrink-0 items-center gap-1.5">
@@ -685,7 +731,7 @@ function VoiceSection() {
                 setModelPath(e.target.value);
                 writeVoiceSettings({ modelPath: e.target.value });
               }}
-              placeholder="留空 = 下载的基础模型"
+              placeholder="留空 = 所选规格的默认模型"
               aria-label="语音模型路径"
               spellCheck={false}
               className={`${pathInput} w-44`}
@@ -705,11 +751,13 @@ function VoiceSection() {
         <Row divided>
           <RowText
             icon={Download}
-            label="下载基础模型"
+            label={modelSize === "small" ? "下载小型版模型" : "下载基础版模型"}
             desc={
               status?.modelFound
                 ? `已就绪：${status.modelPath}`
-                : "ggml-base.bin · 148MB · 下载后校验完整性"
+                : modelSize === "small"
+                  ? "ggml-small.bin · 488MB · 下载后校验完整性"
+                  : "ggml-base.bin · 148MB · 下载后校验完整性"
             }
           />
           <Button
@@ -739,20 +787,59 @@ function AppearancePage() {
       <Section title="外观">
         <Card>
           <Row>
-            <RowText
-              icon={SunMoon}
-              label="主题"
-              desc="深色为默认工作区配色；浅色适合明亮环境"
-            />
-            <Segmented
-              ariaLabel="主题"
-              value={state.theme}
-              options={[
-                { value: "dark", label: "深色" },
-                { value: "light", label: "浅色" },
-              ]}
-              onChange={(v) => dispatch({ type: "ui/set_theme", theme: v as "dark" | "light" })}
-            />
+            <div className="min-w-0 flex-1">
+              <RowText
+                icon={SunMoon}
+                label="主题"
+                desc="八档配色，点选即切换并保存"
+              />
+              <div className="mt-2.5 grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: "dark", label: "深色" },
+                    { value: "light", label: "浅色" },
+                    { value: "paper", label: "纸白" },
+                    { value: "swiss", label: "瑞士红" },
+                    { value: "graphite", label: "石墨线" },
+                    { value: "industry", label: "工业灰" },
+                    { value: "grid", label: "图纸" },
+                    { value: "codex", label: "Codex" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={state.theme === opt.value}
+                    onClick={() => dispatch({ type: "ui/set_theme", theme: opt.value })}
+                    className={cn(
+                      "flex flex-col gap-1.5 rounded-[var(--radius-control)] border bg-[var(--color-elevated)] p-2 text-left transition-colors duration-[var(--dur-fast)]",
+                      state.theme === opt.value
+                        ? "border-[var(--color-accent)]"
+                        : "border-[var(--color-line)] hover:border-[var(--color-line-strong)]",
+                    )}
+                  >
+                    <span
+                      data-theme={opt.value}
+                      className="flex h-9 items-end gap-1 rounded-[var(--radius-chip)] border border-[var(--color-line)] bg-[var(--color-canvas)] px-1.5 pb-1.5"
+                    >
+                      <span className="h-3.5 w-3.5 rounded-[var(--radius-tiny)] bg-[var(--color-sidebar)]" />
+                      <span className="h-3.5 w-3.5 rounded-[var(--radius-tiny)] bg-[var(--color-elevated)]" />
+                      <span className="ml-auto h-3.5 w-3.5 rounded-[var(--radius-tiny)] bg-[var(--color-accent)]" />
+                    </span>
+                    <span
+                      className={cn(
+                        "text-[length:var(--font-size-meta)]",
+                        state.theme === opt.value
+                          ? "font-medium text-[var(--color-primary)]"
+                          : "text-[var(--color-secondary)]",
+                      )}
+                    >
+                      {opt.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </Row>
           <Row divided>
             <RowText
@@ -798,6 +885,28 @@ function AppearancePage() {
               options={CODE_FONTS}
               ariaLabel="代码字体"
               onChange={(v) => dispatch({ type: "ui/set_fonts", codeFont: v })}
+            />
+          </Row>
+          <Row divided>
+            <RowText
+              icon={ALargeSmall}
+              label="对话字体大小"
+              desc="只影响对话正文与活动行；中为默认（18px）"
+            />
+            <Segmented
+              ariaLabel="对话字体大小"
+              value={state.proseSize}
+              options={[
+                { value: "sm", label: "小" },
+                { value: "md", label: "中" },
+                { value: "lg", label: "大" },
+              ]}
+              onChange={(v) =>
+                dispatch({
+                  type: "ui/set_prose_size",
+                  proseSize: v as "sm" | "md" | "lg",
+                })
+              }
             />
           </Row>
         </Card>
@@ -950,8 +1059,8 @@ function ModelPage({ open }: { open: boolean }) {
                 icon={Cpu}
                 label="当前默认模型"
                 desc={
-                  defaultPreset
-                    ? `${defaultPreset.label} · ${defaultModel?.label ?? state.defaultModelId}。新建会话将使用此模型；在任意模型行点「设为默认」可更换。`
+                  state.defaultModelId
+                    ? `${defaultPreset?.label ?? state.defaultProviderId} · ${defaultModel?.label ?? state.defaultModelId}。重启与新建会话沿用上次选定模型；在任意模型行点「设为默认」可更换。`
                     : "尚未设置默认模型"
                 }
               />

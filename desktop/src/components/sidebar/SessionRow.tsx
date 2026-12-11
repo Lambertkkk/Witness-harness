@@ -4,6 +4,7 @@ import {
   Copy,
   FolderOpen,
   GitFork,
+  LoaderCircle,
   Mail,
   MailOpen,
   Monitor,
@@ -15,7 +16,7 @@ import {
 import * as React from "react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { formatElapsed, formatRelative, formatTokens } from "../../lib/format";
+import { formatElapsed, formatRelative } from "../../lib/format";
 import { useHarness } from "../../state/store";
 import type { SessionSummary } from "../../types/harness";
 import { StatusDot } from "../StatusDot";
@@ -82,6 +83,16 @@ export function SessionRow({
   const { state, dispatch, adapter } = useHarness();
   const active = state.activeId === session.sessionId;
   const running = session.status === "running";
+  // Tick the elapsed clock locally: stream events alone don't
+  // re-render this row during long tool calls, so a bare
+  // formatElapsed(Date.now()) froze at its first value.
+  const showElapsed = running && active && state.runStartedAt !== null;
+  const [now, setNow] = React.useState(Date.now());
+  React.useEffect(() => {
+    if (!showElapsed) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [showElapsed]);
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState("");
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -256,8 +267,9 @@ export function SessionRow({
               select();
             }
           }}
+          data-active={active || undefined}
           className={cn(
-            "group/row relative flex cursor-pointer items-center gap-2",
+            "session-row group/row relative flex cursor-pointer items-center gap-2",
             "rounded-[var(--sidebar-item-radius)]",
             "pl-[var(--sidebar-item-pad-x)] pr-1",
             "transition-colors duration-[var(--dur-fast)]",
@@ -298,6 +310,13 @@ export function SessionRow({
               />
             ) : (
               <span className="flex min-w-0 items-center gap-1.5">
+                {running && (
+                  <span
+                    aria-hidden
+                    title="正在运行"
+                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-success)]"
+                  />
+                )}
                 <span
                   className={cn(
                     "truncate text-[length:var(--font-size-body)]",
@@ -328,21 +347,19 @@ export function SessionRow({
             )}
           </span>
 
-          {/* Per-session token total (latest prompt + cumulative output),
-              shown when the session actually consumed tokens. */}
-          {session.tokensOut > 0 && (
-            <span
-              className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
-              title={`本会话共 ${formatTokens(session.tokensIn + session.tokensOut)} tokens`}
-            >
-              {formatTokens(session.tokensIn + session.tokensOut)}
+          {/* Running state is explicit and green (leading pulse dot +
+              spinner + elapsed), never a bare clock-like number:
+              active sessions tick every second, background running
+              sessions show 运行中. */}
+          {showElapsed && state.runStartedAt ? (
+            <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-success)]">
+              <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
+              {formatElapsed(state.runStartedAt, now)}
             </span>
-          )}
-
-          {/* Model name is only shown on hover so the title keeps its width. */}
-          {running && state.runStartedAt && state.activeId === session.sessionId ? (
-            <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-accent)]">
-              {formatElapsed(state.runStartedAt, Date.now())}
+          ) : running ? (
+            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--color-success)]">
+              <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
+              运行中
             </span>
           ) : (
             <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
@@ -350,21 +367,36 @@ export function SessionRow({
             </span>
           )}
 
+          {/* Row actions are hover-only OVERLAYS, not in-flow buttons:
+              reserving their width permanently pushed the time meta
+              mid-row and left a dead gap at the right edge. */}
           {!editing && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton
-                  label="会话操作"
-                  icon={MoreHorizontal}
-                  iconSize="sm"
-                  onClick={(e) => e.stopPropagation()}
-                  className="opacity-0 group-hover/row:opacity-100 data-[state=open]:opacity-100"
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                {renderMenuItems("dropdown")}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <span className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity duration-[var(--dur-fast)] group-hover/row:opacity-100 focus-within:opacity-100">
+              <IconButton
+                label={session.pinned ? "取消置顶" : "置顶会话"}
+                icon={session.pinned ? PinOff : Pin}
+                iconSize="sm"
+                active={session.pinned}
+                aria-pressed={session.pinned}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePin();
+                }}
+              />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    label="会话操作"
+                    icon={MoreHorizontal}
+                    iconSize="sm"
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                  {renderMenuItems("dropdown")}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </span>
           )}
         </div>
       </ContextMenuTrigger>

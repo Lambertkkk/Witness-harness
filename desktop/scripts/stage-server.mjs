@@ -216,13 +216,11 @@ if (!(await bundleWithEsbuild())) {
   copyBuiltDist();
 }
 
-// Ship the bundled provider plugins (trae/workbuddy manifests) inside the
-// server resources so they're discoverable without manual installation.
-const pluginsSrc = join(desktopRoot, "plugins");
-if (existsSync(pluginsSrc)) {
-  cpSync(pluginsSrc, join(dest, "plugins"), { recursive: true, dereference: true });
-  console.log("[stage-server] bundled plugins copied");
-}
+// Plugins (trae/workbuddy/opencode/ppt-master) are deliberately NOT
+// shipped in the installer: they load from the user's local plugin
+// dirs (~/.witness/plugins, ~/.witness-harness/skills) at runtime.
+// This also keeps ~13k skill-template files out of the NSIS payload,
+// which was the slow part of every pack.
 
 /**
  * whisper.cpp runtime (voice dictation): download the pinned Windows

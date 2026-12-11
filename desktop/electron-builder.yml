@@ -42,9 +42,13 @@ win:
   icon: build/icon.ico
 
 nsis:
-  oneClick: false
+  # oneClick: assisted (oneClick=false) installs skip shortcut creation
+  # under /S silent mode, which kept eating the desktop shortcut on
+  # every silent upgrade. One-click always creates desktop + start
+  # menu shortcuts and installs per-user (the dir we already use).
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Witness
+  include: scripts/installer-shortcuts.nsh

@@ -16,6 +16,8 @@ import { AttachmentChips } from "./AttachmentChips";
 import { VoiceButton } from "./VoiceButton";
 import { useVoiceInput } from "../../hooks/useVoiceInput";
 import { SlashMenu } from "./SlashMenu";
+import { SkillMenu } from "./SkillMenu";
+import type { SkillSummary } from "../../types/harness";
 import { ModeMenuButton, ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
 import { modelSupportsImages } from "../../lib/models";
 import { usePluginProviders } from "../../lib/pluginProviders";
@@ -66,7 +68,8 @@ export function Composer({
     state.providerId,
     pluginPresets,
   );
-  const [menu, setMenu] = useState<null | "mention" | "slash">(null);
+  const [menu, setMenu] = useState<null | "mention" | "slash" | "skill">(null);
+  const [skillList, setSkillList] = useState<SkillSummary[]>([]);
   const [menuQuery, setMenuQuery] = useState("");
   const [dragging, setDragging] = useState(false);
   const [statsOpen, setStatsOpen] = useState<null | "activity" | "usage">(null);
@@ -80,7 +83,10 @@ export function Composer({
     phase: voicePhase,
     toggle: toggleVoice,
     stop: stopVoice,
-  } = useVoiceInput((spoken) => setValue(voiceBaseRef.current + spoken));
+  } = useVoiceInput(
+    (spoken) => setValue(voiceBaseRef.current + spoken),
+    (partial) => setValue(voiceBaseRef.current + partial),
+  );
   const onToggleVoice = () => {
     if (voicePhase === "idle") voiceBaseRef.current = value;
     toggleVoice();
@@ -117,15 +123,54 @@ export function Composer({
     return () => clearInterval(id);
   }, [running]);
 
+  // Attachments belong to this session's compose context only:
+  // switching sessions must not carry relative paths into another
+  // workspace (they'd resolve against the wrong root).
+  useEffect(() => {
+    setAttachments([]);
+    sentPathsRef.current = [];
+  }, [state.activeId]);
+
+  // Belt-and-braces cleanup: paths sent with the last prompt are
+  // dropped when the turn settles, even if a send path left them in
+  // state (the chip visibly lingering after the answer was the bug).
+  const sentPathsRef = useRef<string[]>([]);
+  const wasRunningRef = useRef(false);
+  useEffect(() => {
+    if (running) {
+      wasRunningRef.current = true;
+      return;
+    }
+    if (wasRunningRef.current) {
+      wasRunningRef.current = false;
+      const sent = sentPathsRef.current;
+      if (sent.length) {
+        setAttachments((prev) => prev.filter((a) => !sent.includes(a.path)));
+        sentPathsRef.current = [];
+      }
+    }
+  }, [running]);
+
   const searchFiles = useCallback(
     (q: string) => adapter.searchFiles?.(q) ?? Promise.resolve([]),
     [adapter],
   );
 
+  const loadSkills = useCallback(() => {
+    return (
+      adapter
+        .listSkills?.()
+        .then((list) => setSkillList(list.filter((s) => s.enabled)))
+        .catch(() => undefined) ?? Promise.resolve()
+    );
+  }, [adapter]);
+
   const submit = useCallback(() => {
     const text = value.trim();
     // While running, sending queues a follow-up turn (server-side queue).
-    if (!text || !connected) return;
+    // Attachment-only sends are allowed (Welcome does the same); the
+    // old empty-text early return left the chip stuck in the box.
+    if ((!text && attachments.length === 0) || !connected) return;
     if (supportsImages === false && attachments.some((a) => a.kind === "image")) {
       toast.error("当前模型不支持图片，请切换支持图片的模型");
       return;
@@ -137,7 +182,17 @@ export function Composer({
         ).join("\n")}`
       : "";
     stopVoice();
-    adapter.sendPrompt(text + annBlock, attachments);
+    // Explicit $skill mentions in the text: the server validates them
+    // against the enabled set, so unknown $tokens are harmless here.
+    const skillPicks = [
+      ...new Set(
+        (text.match(/\$([\w-]+)/g) ?? []).map((t) => t.slice(1)),
+      ),
+    ].slice(0, 4);
+    sentPathsRef.current = attachments.map((a) => a.path);
+    adapter.sendPrompt((text || "请查看附加文件") + annBlock, attachments, {
+      skills: skillPicks,
+    });
     if (annEntries.length) dispatch({ type: "ui/clear_annotations" });
     pushHistory(text);
     setValue("");
@@ -182,10 +237,15 @@ export function Composer({
     const caret = areaRef.current?.selectionStart ?? next.length;
     const upto = next.slice(0, caret);
     const mention = /(?:^|\s)@([\w./-]*)$/.exec(upto);
+    const skill = /(?:^|\s)\$([\w-]*)$/.exec(upto);
     const slash = /^\/([\w-]*)$/.exec(upto);
     if (mention) {
       setMenu("mention");
       setMenuQuery(mention[1]);
+    } else if (skill) {
+      setMenu("skill");
+      setMenuQuery(skill[1]);
+      void loadSkills();
     } else if (slash) {
       setMenu("slash");
       setMenuQuery(slash[1]);
@@ -202,6 +262,16 @@ export function Composer({
     const next = replaced + rest;
     setValue(next);
     setAttachments((prev) => appendAttachments(prev, [file]));
+    setMenu(null);
+    requestAnimationFrame(() => areaRef.current?.focus());
+  };
+
+  const insertSkill = (name: string) => {
+    const caret = areaRef.current?.selectionStart ?? value.length;
+    const upto = value.slice(0, caret);
+    const rest = value.slice(caret);
+    const replaced = upto.replace(/\$([\w-]*)$/, `$${name} `);
+    setValue(replaced + rest);
     setMenu(null);
     requestAnimationFrame(() => areaRef.current?.focus());
   };
@@ -292,7 +362,7 @@ export function Composer({
         onDrop={onDrop}
         onPaste={onPaste}
         className={cn(
-          "relative mx-auto w-full max-w-[var(--transcript-max)] rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)]",
+          "composer-shell relative mx-auto w-full max-w-[var(--transcript-max)] rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)]",
           "transition-colors duration-[var(--dur-fast)] focus-within:border-[var(--color-line-strong)]",
           dragging
             ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
@@ -320,9 +390,18 @@ export function Composer({
         {menu === "slash" && (
           <SlashMenu query={menuQuery} onPick={runSlashCommand} onClose={() => setMenu(null)} />
         )}
+        {menu === "skill" && (
+          <SkillMenu
+            query={menuQuery}
+            skills={skillList}
+            onPick={insertSkill}
+            onClose={() => setMenu(null)}
+          />
+        )}
 
         <AttachmentChips
           attachments={attachments}
+          cwd={state.activeId ? state.sessions[state.activeId]?.cwd : undefined}
           onRemove={(path) =>
             setAttachments((prev) => prev.filter((x) => x.path !== path))
           }
@@ -421,7 +500,7 @@ export function Composer({
               aria-label="发送"
               title={connected ? "发送" : "未连接，发送不可用"}
               className={cn(
-                "grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
+                "composer-send grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
                 value.trim() && connected
                   ? "bg-[var(--color-accent)] text-[var(--color-base)] shadow-[var(--shadow-card)] hover:opacity-90"
                   : "bg-[var(--color-active)] text-[var(--color-muted)]",

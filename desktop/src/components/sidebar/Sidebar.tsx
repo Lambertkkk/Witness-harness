@@ -353,7 +353,7 @@ function NavRow({
       onClick={onClick}
       aria-current={active ? "true" : undefined}
       className={cn(
-        "relative flex w-full items-center gap-2.5 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] pr-2 text-left text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+        "side-nav-row relative flex w-full items-center gap-2.5 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] pr-2 text-left text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
         active && "bg-[var(--color-hover)]",
       )}
       style={{ height: "var(--sidebar-item-height)" }}

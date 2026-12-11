@@ -39,6 +39,30 @@ import {
   lightSurfaces,
   lightText,
   motion,
+  paperSemantics,
+  paperStatus,
+  paperSurfaces,
+  paperText,
+  swissSemantics,
+  swissStatus,
+  swissSurfaces,
+  swissText,
+  graphiteSemantics,
+  graphiteStatus,
+  graphiteSurfaces,
+  graphiteText,
+  industrySemantics,
+  industryStatus,
+  industrySurfaces,
+  industryText,
+  gridSemantics,
+  gridStatus,
+  gridSurfaces,
+  gridText,
+  codexSemantics,
+  codexStatus,
+  codexSurfaces,
+  codexText,
   radius,
   rhythm,
   shadows,
@@ -103,7 +127,15 @@ export interface CodeColors {
   fn: string;
 }
 
-export type ThemeName = "dark" | "light";
+export type ThemeName =
+  | "dark"
+  | "light"
+  | "paper"
+  | "swiss"
+  | "graphite"
+  | "industry"
+  | "grid"
+  | "codex";
 
 export interface Theme {
   surfaces: SurfaceScale;
@@ -139,6 +171,30 @@ export {
   lightSurfaces,
   lightText,
   motion,
+  paperSemantics,
+  paperStatus,
+  paperSurfaces,
+  paperText,
+  swissSemantics,
+  swissStatus,
+  swissSurfaces,
+  swissText,
+  graphiteSemantics,
+  graphiteStatus,
+  graphiteSurfaces,
+  graphiteText,
+  industrySemantics,
+  industryStatus,
+  industrySurfaces,
+  industryText,
+  gridSemantics,
+  gridStatus,
+  gridSurfaces,
+  gridText,
+  codexSemantics,
+  codexStatus,
+  codexSurfaces,
+  codexText,
   radius,
   rhythm,
   shadows,
@@ -156,6 +212,7 @@ export function resolveTheme(name: ThemeName) {
   return {
     background: t.surfaces.base,
     surface: t.surfaces.canvas,
+    dock: t.surfaces.dock,
     foreground: t.text.primary,
     muted: t.text.muted,
     accent: t.semantics.accent,

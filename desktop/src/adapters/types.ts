@@ -5,6 +5,7 @@ import type {
   HarnessEvent,
   McpListResult,
   PluginSummary,
+  SkillSummary,
 } from "../types/harness";
 import type { ApprovalRule } from "../lib/models";
 
@@ -20,7 +21,11 @@ export interface SessionSearchHit {
 
 /** What a UI→harness command looks like, independent of transport. */
 export interface AdapterCommands {
-  sendPrompt(text: string, attachments: FileAttachment[]): void;
+  sendPrompt(
+    text: string,
+    attachments: FileAttachment[],
+    opts?: { skills?: string[] },
+  ): void;
   cancel(): void;
   decide(approvalId: string, decision: ApprovalDecision): void;
   refreshDiff(): void;
@@ -49,6 +54,8 @@ export interface AdapterCommands {
   listPlugins?(): Promise<PluginSummary[]>;
   /** Enable/disable a plugin by name (persisted server-side). */
   setPluginEnabled?(name: string, enabled: boolean): Promise<boolean>;
+  /** Discovered skills with enable state ($-mention picker source). */
+  listSkills?(): Promise<SkillSummary[]>;
   /** Installed MCP servers across config sources; probe spawns to test. */
   listMcpServers?(probe: boolean, onlyName?: string): Promise<McpListResult>;
   /** Add/replace a server in the workspace .harness/mcp.json. */

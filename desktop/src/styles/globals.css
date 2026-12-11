@@ -94,6 +94,63 @@
     border-color: var(--color-line);
   }
 
+  /* Self-drawn caption buttons: Windows-standard close hover. */
+  .caption-btn-close:hover {
+    background: #e81123;
+    color: #fff;
+  }
+
+  /* Blueprint dot field (grid theme only): the conversation canvas
+     carries a fine dot grid, like graph paper behind the transcript. */
+  [data-theme="grid"] .canvas-dots {
+    background-image: radial-gradient(circle, var(--color-line) 1px, transparent 1.4px);
+    background-size: var(--spacing-6) var(--spacing-6);
+  }
+
+  /* Codex: quieter headline weight (reference headlines read medium,
+     not semibold) — scoped so other themes keep their weight. */
+  [data-theme="codex"] .welcome-headline {
+    font-weight: 500;
+  }
+
+  /* Swiss poster treatment: black rule under the heads, red baseline
+     under the composer, black-fill selection (matches the preview). */
+  [data-theme="swiss"] .col-head {
+    border-bottom: 2px solid var(--color-primary);
+  }
+  [data-theme="swiss"] .composer-shell {
+    border-bottom: 3px solid var(--color-accent);
+  }
+  [data-theme="swiss"] .side-nav-row[aria-current="true"],
+  [data-theme="swiss"] .session-row[data-active="true"] {
+    background: var(--color-primary);
+    color: var(--color-canvas);
+  }
+  [data-theme="swiss"] .side-nav-row[aria-current="true"] *,
+  [data-theme="swiss"] .session-row[data-active="true"] * {
+    color: inherit;
+  }
+  /* Row-action buttons hover inside the black selected row: a light
+     hover square would show as a patch — use a translucent white. */
+  [data-theme="swiss"] .session-row[data-active="true"] button:hover {
+    background: rgb(255 255 255 / 0.14);
+  }
+
+  /* Industry treatment: hard offset shadow under the composer. */
+  [data-theme="industry"] .composer-shell {
+    box-shadow: 3px 3px 0 var(--color-line-strong);
+  }
+
+  /* Square send keys in the flat themes (preview parity). */
+  [data-theme="swiss"] .composer-send,
+  [data-theme="industry"] .composer-send,
+  [data-theme="grid"] .composer-send {
+    border-radius: 2px;
+  }
+  [data-theme="grid"] .composer-send {
+    border-radius: 4px;
+  }
+
   /* The ONE focus ring. Every interactive primitive carries `.focus-ring`, so
      keyboard focus reads identically everywhere and never introduces a second
      accent colour. Hover never shows it — only :focus-visible does. */

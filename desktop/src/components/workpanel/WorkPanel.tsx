@@ -9,12 +9,12 @@ import {
   PackageOpen,
   Puzzle,
   Terminal,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useHarness } from "../../state/store";
 import { cn } from "../../lib/cn";
-import { IS_ELECTRON } from "../../lib/electron";
 import { ColumnBody, ColumnHead } from "../layout/Column";
 import { TabStrip } from "../../ui/composites/TabStrip";
 import { BrowserPanel } from "./BrowserPanel";
@@ -26,6 +26,8 @@ import { McpPanel } from "./McpPanel";
 import { OverviewPanel } from "./OverviewPanel";
 import { PluginsPanel } from "./PluginsPanel";
 import { PreviewPanel } from "./PreviewPanel";
+import { CaptionButtons } from "../topbar/CaptionButtons";
+import { IconButton } from "../../ui/primitives/IconButton";
 import { ProgressPanel } from "./ProgressPanel";
 
 export type PanelId =
@@ -56,6 +58,7 @@ const TABS: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
 export function WorkPanel({
   active,
   onChange,
+  onCloseDock,
   previewPath: controlledPath,
   onPreviewPathChange,
   overlayOpen = false,
@@ -63,6 +66,8 @@ export function WorkPanel({
 }: {
   active: PanelId;
   onChange: (id: PanelId) => void;
+  /** Collapse the whole dock (head X button). */
+  onCloseDock?: () => void;
   /** Controlled preview file (lifted so conversation cards can open it). */
   previewPath?: string | null;
   onPreviewPathChange?: (path: string | null) => void;
@@ -105,13 +110,10 @@ export function WorkPanel({
 
   return (
     <>
-      {/* head: fixed 44px, transparent, one 1px bottom divider */}
-      {/* Reserve the Windows caption-button width (min/max/close overlay
-          at the window's top-right, which sits over this head): without
-          it the icon rail slides underneath the caption buttons and the
-          last tabs are visually truncated. The rail is 28px tabs, so at
-          the 440px default dock width all nine still fit before it. */}
-      <ColumnHead className={cn("drag px-2.5", IS_ELECTRON && "pr-36")}>
+      {/* head: fixed 44px, transparent. Self-drawn caption buttons
+          sit at this head's right end (window top-right while the
+          dock is open), so no overlay width needs reserving. */}
+      <ColumnHead className="drag px-2.5">
         <TabStrip
           tabs={tabs}
           value={active}
@@ -121,6 +123,12 @@ export function WorkPanel({
           iconOnly
         />
         <span className="sr-only">当前面板 {TABS.find((t) => t.id === active)?.label}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {onCloseDock && (
+            <IconButton label="收起工作面板" icon={X} iconSize="sm" onClick={onCloseDock} />
+          )}
+          <CaptionButtons />
+        </div>
       </ColumnHead>
 
       <ColumnBody>

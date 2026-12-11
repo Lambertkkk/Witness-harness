@@ -87,7 +87,10 @@ export function Welcome() {
     phase: voicePhase,
     toggle: toggleVoice,
     stop: stopVoice,
-  } = useVoiceInput((spoken) => setValue(voiceBaseRef.current + spoken));
+  } = useVoiceInput(
+    (spoken) => setValue(voiceBaseRef.current + spoken),
+    (partial) => setValue(voiceBaseRef.current + partial),
+  );
   const onToggleVoice = () => {
     if (voicePhase === "idle") voiceBaseRef.current = value;
     toggleVoice();
@@ -229,7 +232,7 @@ export function Welcome() {
           <Logo className="h-11 w-11 text-[var(--color-primary)]" />
         </div>
 
-        <h1 className="m-0 mb-6 text-center text-[length:var(--font-size-hero)] font-semibold leading-tight tracking-tight text-[var(--color-primary)]">
+        <h1 className="welcome-headline m-0 mb-6 text-center text-[length:var(--font-size-hero)] font-semibold leading-tight tracking-tight text-[var(--color-primary)]">
           {welcomeLine}
         </h1>
 
@@ -248,7 +251,7 @@ export function Welcome() {
           onDrop={onDrop}
           onPaste={onPaste}
           className={cn(
-            "relative rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)] transition-colors duration-[var(--dur-fast)] focus-within:border-[var(--color-line-strong)]",
+            "composer-shell relative rounded-[var(--radius-composer)] border bg-[var(--color-composer)] shadow-[var(--shadow-card)] transition-colors duration-[var(--dur-fast)] focus-within:border-[var(--color-line-strong)]",
             dragging
               ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
               : "border-[var(--color-line)]",
@@ -274,6 +277,7 @@ export function Welcome() {
           )}
           <AttachmentChips
             attachments={attachments}
+            cwd={state.activeId ? state.sessions[state.activeId]?.cwd : undefined}
             onRemove={(path) =>
               setAttachments((prev) => prev.filter((x) => x.path !== path))
             }
@@ -379,7 +383,7 @@ export function Welcome() {
                 aria-label="发送"
                 title="发送"
                 className={cn(
-                  "grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-colors duration-[var(--dur-fast)]",
+                  "composer-send grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-colors duration-[var(--dur-fast)]",
                   canSend
                     ? "bg-[var(--color-accent)] text-[var(--color-base)] hover:opacity-90"
                     : "bg-[var(--color-active)] text-[var(--color-secondary)]",

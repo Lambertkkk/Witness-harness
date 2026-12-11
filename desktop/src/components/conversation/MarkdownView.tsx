@@ -52,8 +52,8 @@ function MdPiece({ block }: { block: MdBlock }) {
         block.level <= 2
           ? "text-[length:var(--font-size-welcome)]"
           : block.level === 3
-            ? "text-[length:var(--font-size-section)]"
-            : "text-[length:var(--font-size-body)]";
+            ? "text-[length:var(--font-size-prose)]"
+            : "text-[length:var(--font-size-section)]";
       return (
         <p className={`m-0 mb-2 mt-3 text-[var(--color-primary)] font-semibold ${size} first:mt-0`}>
           <Inline text={block.text} />
@@ -68,9 +68,9 @@ function MdPiece({ block }: { block: MdBlock }) {
         </li>
       ));
       return block.ordered ? (
-        <ol className="m-0 mb-2 mr-0 ml-4 list-decimal space-y-0.5 pl-1">{items}</ol>
+        <ol className="m-0 mb-3 mr-0 ml-4 list-decimal space-y-1 pl-1">{items}</ol>
       ) : (
-        <ul className="m-0 mb-2 mr-0 ml-4 list-disc space-y-0.5 pl-1">{items}</ul>
+        <ul className="m-0 mb-3 mr-0 ml-4 list-disc space-y-1 pl-1">{items}</ul>
       );
     }
 
@@ -126,7 +126,7 @@ function MdPiece({ block }: { block: MdBlock }) {
           {block.text.split(/\n{2,}/).map((para, j) => (
             <p
               key={j}
-              className="m-0 mb-2 last:mb-0 whitespace-pre-wrap break-words"
+              className="m-0 mb-3 last:mb-0 whitespace-pre-wrap break-words"
             >
               <Inline text={para} />
             </p>

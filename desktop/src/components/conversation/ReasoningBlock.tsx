@@ -53,11 +53,11 @@ export function ReasoningBlock({
           className="shrink-0 text-[var(--color-muted)]"
           aria-hidden
         />
-        <span className="shrink-0 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+        <span className="shrink-0 text-[length:var(--font-size-body)] font-medium text-[var(--color-secondary)]">
           思考过程
         </span>
         {compact && excerpt && (
-          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+          <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-body)] text-[var(--color-muted)]">
             ：{excerpt}
           </span>
         )}
@@ -85,7 +85,7 @@ export function ReasoningBlock({
       </button>
 
       {showBody && (
-        <div className="mb-1 ml-2 mt-0.5 border-l border-[var(--color-line)] pl-3 text-[length:var(--font-size-meta)] leading-relaxed text-[var(--color-secondary)]">
+        <div className="mb-1 ml-2 mt-0.5 border-l border-[var(--color-line)] pl-3 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-secondary)]">
           <p className="m-0 whitespace-pre-wrap break-words">{preview}</p>
         </div>
       )}
