@@ -24,6 +24,8 @@ import {
   listPlugins,
   pluginModelSupportsImages,
   readPluginCredential,
+  skillCatalogSections,
+  skillSectionsFor,
   type PluginCredential,
 } from "./extensions.js";
 import type { JsonLineWriter } from "./protocol.js";
@@ -176,8 +178,14 @@ export class LiveSession {
     this.notify("session/update", { update: e });
   };
 
-  /** Run one prompt. Only one run may be active per session. */
-  async prompt(text: string, attachments?: ContentBlock[]): Promise<void> {
+  /** Run one prompt. Only one run may be active per session.
+   *  `opts.skills` are user-explicit composer selections (`$name`):
+   *  they get strong must-execute sections for this turn only. */
+  async prompt(
+    text: string,
+    attachments?: ContentBlock[],
+    opts?: { skills?: string[] },
+  ): Promise<void> {
     if (this.running) {
       // A prompt sent while running is treated as a follow-up turn, matching
       // the CLI's steer/follow-up split without blocking the request.
@@ -278,7 +286,11 @@ export class LiveSession {
       this.cfg,
       this.session,
       this.extraTools,
-      this.promptSections,
+      [
+        ...this.promptSections,
+        ...skillCatalogSections(),
+        ...skillSectionsFor(opts?.skills ?? []),
+      ],
       {
         adapter: this.adapter,
         browserControl: (op, args) => this.controlBrowser(op, args),

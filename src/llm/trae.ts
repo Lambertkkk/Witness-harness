@@ -179,7 +179,20 @@ function toWireMessages(
       typeof m.content === "string" || m.content === null || m.content === undefined
         ? [{ type: "text", text: m.content ?? "" }]
         : m.content.map((b) => {
-            if (b.type === "image" && supportsImages === false) {
+            if (b.type === "image") {
+              // Live-probed 2026-12-11 against the CN gateway
+              // (Doubao-Seed-2.1-Pro, every SOLO function): llm_utils_chat
+              // param-invalidates (4001) inline data URIs in ANY shape —
+              // our internal {type:"image",data,mimeType} block, nested
+              // or flat image_url, Anthropic source blocks. A remote URL
+              // passes validation (the downstream Ark then tries to
+              // download it), i.e. the IDE uploads to TOS first and sends
+              // URLs — a pipeline DSH's plugin also leaves unimplemented.
+              // Until that exists here, images degrade to DSH's text
+              // placeholder (the same degradation its host applies when
+              // a request's image budget is exceeded) so a screenshot in
+              // history can never brick every later turn with 4001.
+              void supportsImages;
               return { type: "text", text: imageOmittedPlaceholder(b.data) };
             }
             return b;
@@ -216,6 +229,15 @@ export interface TraeCredentialSource {
 
 const TRAE_DESKTOP_CLIENT_ID = "ono9krqynydwx5";
 const TRAE_SOLO_CLIENT_ID = "en1oxy7wnw8j9n";
+
+/** `<model>:<wire effort>` keys the gateway rejected with 4001.
+ *  Module-level (like DSH's per-model memory) so a fresh adapter on
+ *  the next turn doesn't re-send a level the gateway already refused. */
+const droppedEfforts = new Set<string>();
+/** Models whose gateway rejected image_url parts despite the
+ *  multimodal flag (DSH: the flag is advisory, not a contract) —
+ *  degradate to placeholder text for the rest of the process. */
+const textOnlyModels = new Set<string>();
 
 export class TraeAdapter extends DeepSeekAdapter {
   private accessToken: string;
@@ -326,7 +348,10 @@ export class TraeAdapter extends DeepSeekAdapter {
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
     const base = this.cfg.baseURL.replace(/\/+$/, "");
     const body: Record<string, unknown> = {
-      messages: toWireMessages(messages, this.cfg.supportsImages),
+      messages: toWireMessages(
+        messages,
+        textOnlyModels.has(this.cfg.model) ? false : this.cfg.supportsImages,
+      ),
       model: this.cfg.model,
       config_name: this.cfg.model,
       function: "solo_work_lite",
@@ -348,8 +373,14 @@ export class TraeAdapter extends DeepSeekAdapter {
       // low→light, high→high, xhigh→extra_high; "max" is not yet a
       // published level, so the UI's 极高 maps to extra_high, the
       // strongest published tier — sending raw "low"/"max" made the
-      // gateway silently fall back to its default).
-      ...(overrides?.reasoningEffort && overrides.reasoningEffort !== "none"
+      // gateway silently fall back to its default). Levels a given
+      // model doesn't publish are rejected with 4001, so the attempt
+      // loop below drops the field once and remembers per model.
+      ...(overrides?.reasoningEffort &&
+      overrides.reasoningEffort !== "none" &&
+      !droppedEfforts.has(
+        `${this.cfg.model}:${TRAE_EFFORT_MAP[overrides.reasoningEffort] ?? overrides.reasoningEffort}`,
+      )
         ? {
             reasoning_effort:
               TRAE_EFFORT_MAP[overrides.reasoningEffort] ??
@@ -620,6 +651,50 @@ export class TraeAdapter extends DeepSeekAdapter {
     // next function — nothing was generated or billed. A 401 first
     // triggers one token refresh and retries the same function.
     const functions = ["solo_work_lite", "solo_work_remote"];
+    // DSH solo-bridge fallback: a level this model doesn't publish is
+    // rejected pre-stream (4001). Drop the field, remember it per
+    // model, and retry the SAME function once before falling back.
+    const wireEffortKey = body["reasoning_effort"]
+      ? `${this.cfg.model}:${String(body["reasoning_effort"])}`
+      : null;
+    const dropReasoning = (): boolean => {
+      if (!body["reasoning_effort"]) return false;
+      if (wireEffortKey) droppedEfforts.add(wireEffortKey);
+      delete body["reasoning_effort"];
+      return true;
+    };
+    // Second degradation layer (after reasoning): a model flagged
+    // multimodal that still rejects image_url parts with 4001 gets
+    // placeholder text instead, so one bad turn can't brick the
+    // whole session history that replays the image every round.
+    const dropImages = (): boolean => {
+      const msgs = body["messages"];
+      if (!Array.isArray(msgs)) return false;
+      let changed = false;
+      for (const m of msgs as Array<Record<string, unknown>>) {
+        const content = m?.["content"];
+        if (!Array.isArray(content)) continue;
+        m["content"] = content.map((part: unknown) => {
+          const rec = part as Record<string, unknown> | null;
+          if (rec?.["type"] === "image_url") {
+            changed = true;
+            const urlRec = rec["image_url"] as Record<string, unknown> | undefined;
+            const url = typeof urlRec?.["url"] === "string" ? urlRec["url"] : "";
+            return { type: "text", text: imageOmittedPlaceholder(url.split(",").at(-1) ?? "") };
+          }
+          if (rec?.["type"] === "image") {
+            changed = true;
+            return {
+              type: "text",
+              text: imageOmittedPlaceholder(typeof rec["data"] === "string" ? rec["data"] : ""),
+            };
+          }
+          return part;
+        });
+      }
+      if (changed) textOnlyModels.add(this.cfg.model);
+      return changed;
+    };
     let lastStatus = 0;
     let lastText = "";
     let lastTransport: unknown;
@@ -660,18 +735,50 @@ export class TraeAdapter extends DeepSeekAdapter {
         console.error(
           `[trae] llm_utils_chat function=${fnName} HTTP ${lastStatus}: ${lastText.slice(0, 120)}`,
         );
+        if (
+          (lastStatus === 400 || lastStatus === 422) &&
+          dropReasoning()
+        ) {
+          console.error(
+            `[trae] retrying function=${fnName} without reasoning_effort (model rejected the level)`,
+          );
+          continue;
+        }
+        if (
+          (lastStatus === 400 || lastStatus === 422) &&
+          dropImages()
+        ) {
+          console.error(
+            `[trae] retrying function=${fnName} with images replaced by text placeholders (model rejected image input)`,
+          );
+          continue;
+        }
         fnIdx++;
         continue;
       }
       try {
         doneValue = yield* attemptStream(attempt);
       } catch (err) {
-        if (err instanceof PreStreamError && fnIdx < functions.length - 1) {
-          console.error(
-            `[trae] llm_utils_chat function=${fnName} pre-stream error: ${err.message} — trying next function`,
-          );
-          fnIdx++;
-          continue;
+        if (err instanceof PreStreamError) {
+          if (dropReasoning()) {
+            console.error(
+              `[trae] pre-stream error (${err.message}) — retrying function=${fnName} without reasoning_effort`,
+            );
+            continue;
+          }
+          if (dropImages()) {
+            console.error(
+              `[trae] pre-stream error (${err.message}) — retrying function=${fnName} with images replaced by text placeholders`,
+            );
+            continue;
+          }
+          if (fnIdx < functions.length - 1) {
+            console.error(
+              `[trae] llm_utils_chat function=${fnName} pre-stream error: ${err.message} — trying next function`,
+            );
+            fnIdx++;
+            continue;
+          }
         }
         throw err;
       }

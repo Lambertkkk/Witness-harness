@@ -26,6 +26,7 @@ import {
   addMcpServer,
   listMcpServers,
   listPluginsWithDiscovery,
+  listSkills,
   removeMcpServer,
   setPluginEnabled,
 } from "./extensions.js";
@@ -350,7 +351,14 @@ export class AcpAdapter {
         }
         // Fire-and-forget: prompt acceptance is returned immediately; the
         // actual work streams via session/update notifications, matching ACP v2.
-        void session.prompt(text, attachments).catch((e) => {
+        const skillSelections = Array.isArray(p.skills)
+          ? p.skills
+              .filter((s): s is string => typeof s === "string")
+              .map((s) => s.trim())
+              .filter((s) => /^[\w-]+$/.test(s))
+              .slice(0, 4)
+          : [];
+        void session.prompt(text, attachments, { skills: skillSelections }).catch((e) => {
           this.writer.notify("error", {
             sessionId: session.id,
             message: (e as Error).message ?? String(e),
@@ -397,6 +405,10 @@ export class AcpAdapter {
           hits = [];
         }
         return { sessions: hits };
+      }
+      case "witness/skills/list": {
+        this.requireInit();
+        return { skills: listSkills() };
       }
       case "witness/mcp/list": {
         this.requireInit();

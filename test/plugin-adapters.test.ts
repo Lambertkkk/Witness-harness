@@ -332,6 +332,130 @@ describe("TraeAdapter", () => {
     expect(bodies[0]?.["reasoning_effort"]).toBe("light");
     expect(bodies[1]?.["reasoning_effort"]).toBe("extra_high");
   });
+
+  it("always degrades images to the DSH placeholder (llm_utils_chat rejects inline data URIs on the CN gateway, live-probed)", async () => {
+    let sentBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        sentBody = JSON.parse(init.body) as Record<string, unknown>;
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"收到","tool_calls":null}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "test-vision-model",
+        supportsImages: true,
+      } as Partial<Config>),
+    );
+    const messages = [
+      { role: "tool", tool_call_id: "c1", content: [{ type: "text", text: "shot" }, { type: "image", data: "ZmFrZS1qcGc=", mimeType: "image/jpeg" }] },
+    ] as never[];
+    await drain(adapter.stream(messages, [], new AbortController().signal));
+    const bodyJson = JSON.stringify(sentBody);
+    // Even flagged-multimodal: no inline image reaches the wire in any
+    // shape (internal block, image_url data URI) — both are 4001'd.
+    expect(bodyJson).toContain("[image omitted because this model accepts text only");
+    expect(bodyJson).not.toContain("data:image/jpeg");
+    expect(bodyJson).not.toContain("ZmFrZS1qcGc=");
+    expect(bodyJson).not.toContain('"type":"image"');
+    expect(bodyJson).not.toContain('"mimeType"');
+    expect(bodyJson).not.toContain("image_url");
+  });
+
+  it("replaces images with the DSH placeholder when the model is not confirmed multimodal", async () => {
+    let sentBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        sentBody = JSON.parse(init.body) as Record<string, unknown>;
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"收到","tool_calls":null}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "test-textonly-model",
+        supportsImages: false,
+      } as Partial<Config>),
+    );
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "看图" }, { type: "image", data: "ZmFrZS1wbmc=", mimeType: "image/png" }] },
+    ] as never[];
+    await drain(adapter.stream(messages, [], new AbortController().signal));
+    const bodyJson = JSON.stringify(sentBody);
+    expect(bodyJson).toContain("[image omitted because this model accepts text only");
+    expect(bodyJson).not.toContain("data:image/png");
+    expect(bodyJson).not.toContain("ZmFrZS1wbmc=");
+  });
+
+  it("poisoned-history regression: a tool-result screenshot in history goes out as placeholder text only", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: { body: string }) => {
+        bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        if (bodies.length === 1) {
+          return new Response(
+            'id:1\nevent:error\ndata:{"code":4001,"message":"param is invalid"}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return new Response(
+          'id:1\nevent:output\ndata:{"response":"收到","tool_calls":null}\n\nid:2\nevent:done\ndata:{"finish_reason":"stop"}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "test-flagged-vision-model",
+        supportsImages: true,
+      } as Partial<Config>),
+    );
+    // History shape from a real computer_screenshot turn: the image
+    // rides in the tool result and replays on every later turn.
+    const messages = [
+      { role: "user", content: "截个图看看" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "c1", name: "computer_screenshot", arguments: "{}" }],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c1",
+        content: [
+          { type: "text", text: "截图已保存" },
+          { type: "image", data: "ZmFrZS1wbmc=", mimeType: "image/png" },
+        ],
+      },
+      { role: "user", content: "只回复两个字：收到" },
+    ] as never[];
+    const done = await drain(adapter.stream(messages, [], new AbortController().signal));
+    expect(done.content).toBe("收到");
+    // First attempt is the canned pre-stream 4001 (lite), second call
+    // is the remote fallback — neither may carry image bytes.
+    expect(bodies.length).toBe(2);
+    for (const b of bodies) {
+      const s = JSON.stringify(b);
+      expect(s).toContain("[image omitted because this model accepts text only");
+      expect(s).not.toContain("data:image/png");
+      expect(s).not.toContain("ZmFrZS1wbmc=");
+      expect(s).not.toContain("mimeType");
+    }
+  });
 });
 
 describe("multi-turn tool history wire shape", () => {

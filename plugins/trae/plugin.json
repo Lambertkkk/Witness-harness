@@ -1,0 +1,24 @@
+{
+  "name": "trae",
+  "version": "1.3.0",
+  "description": "复用本机 Trae 登录态（优先 DSH 刷新缓存 ~/.dsh/.trae-auth.cn.json，其次 ~/.trae-cn/trae-jwt-token）直连 trae-api-cn 聊天网关，消耗 Trae 账号额度，无需另填 API Key。",
+  "provider": {
+    "id": "trae",
+    "label": "Trae · 登录态直连",
+    "baseURL": "https://trae-api-cn.mchost.guru",
+    "defaultModel": "glm-5.2",
+    "keyEnv": "TRAE_JWT_TOKEN",
+    "keyHint": "（留空则读本机 Trae 登录文件）",
+    "keyUrl": "",
+    "auth": {
+      "file": "~/.dsh/.trae-auth.cn.json",
+      "format": "json",
+      "field": "credentials.0.accessToken"
+    },
+    "models": [
+      { "id": "glm-5.2", "label": "GLM-5.2", "hint": "实测可调" },
+      { "id": "Doubao-Seed-2.1-Pro", "label": "Seed-2.1-Pro", "hint": "多模态" },
+      { "id": "DeepSeek-V4-Flash", "label": "DeepSeek-V4-Flash", "hint": "快速" }
+    ]
+  }
+}

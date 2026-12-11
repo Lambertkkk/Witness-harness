@@ -1,0 +1,9 @@
+{
+  "name": "ppt-master",
+  "version": "6.11.0",
+  "description": "PPT Master 技能包（hugohe3/ppt-master，MIT）：把文档或主题变成原生可编辑的 PowerPoint 演示文稿，支持模板填充、美化重构与讲解备注。启用时模型在你要求做 PPT 时自动按其工作流执行（Python 脚本在本机运行）；停用后不再注入技能目录。",
+  "skill": {
+    "dir": "skill"
+  },
+  "upstream": "https://github.com/hugohe3/ppt-master"
+}

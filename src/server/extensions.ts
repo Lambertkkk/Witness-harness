@@ -95,13 +95,25 @@ function readMcpFile(file: string): { entries: McpConfigEntry[]; error?: string 
  * as the other non-workspace sources. Dir override via
  * WITNESS_BUNDLED_PLUGINS_DIR (tests / alternate layouts).
  */
-function bundledPluginMcpEntries(): McpConfigEntry[] {
+function bundledPluginMcpEntries(): Array<{ entry: McpConfigEntry; source: McpSource }> {
   const override = process.env.WITNESS_BUNDLED_PLUGINS_DIR;
-  const roots = override
-    ? [override]
-    : [join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins")];
+  // Bundled roots first (dev/packaged layouts), then the user's local
+  // plugin dir — plugins are no longer shipped in the installer, so
+  // ~/.witness/plugins is where MCP-capable plugins live now. The
+  // env override (tests) pins discovery to a single root.
+  const roots: Array<{ dir: string; source: McpSource }> = override
+    ? [{ dir: override, source: "bundled" }]
+    : [
+        {
+          dir: join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins"),
+          source: "bundled",
+        },
+        { dir: join(homedir(), ".witness", "plugins"), source: "user" },
+      ];
   const disabled = disabledPluginNames();
-  for (const root of roots) {
+  const out: Array<{ entry: McpConfigEntry; source: McpSource }> = [];
+  const seen = new Set<string>();
+  for (const { dir: root, source } of roots) {
     if (!existsSync(root)) continue;
     const entries: McpConfigEntry[] = [];
     for (const sub of readdirSync(root, { withFileTypes: true })) {
@@ -130,9 +142,14 @@ function bundledPluginMcpEntries(): McpConfigEntry[] {
         /* malformed manifest: skip like other discovery paths */
       }
     }
-    if (entries.length > 0) return entries;
+    for (const entry of entries) {
+      const key = String(entry.name ?? "").trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ entry, source });
+    }
   }
-  return [];
+  return out;
 }
 
 function summarizeEntry(entry: McpConfigEntry, source: McpSource): McpServerSummary {
@@ -179,8 +196,8 @@ export async function listMcpServers(
   }
   // Bundled plugin MCP servers last: a workspace entry of the same
   // name (installed from here) wins and hides the bundled row.
-  for (const entry of bundledPluginMcpEntries()) {
-    const summary = summarizeEntry(entry, "bundled");
+  for (const { entry, source } of bundledPluginMcpEntries()) {
+    const summary = summarizeEntry(entry, source);
     if (!byName.has(summary.name)) byName.set(summary.name, summary);
   }
   const servers = [...byName.values()];
@@ -501,6 +518,10 @@ export interface PluginSummary {
   path: string;
   source: "workspace" | "user" | "bundled";
   provider?: PluginProvider;
+  /** Skill payload declared by the manifest (`skill: { dir }`,
+   *  relative to the plugin directory). When enabled, its directory
+   *  is advertised to the model via the skill catalog section. */
+  skill?: { dir: string };
   /** False when the user disabled this plugin in the panel: it stays
    *  listed (so it can be re-enabled) but its provider models and
    *  bundled MCP entry are not surfaced. */
@@ -530,6 +551,150 @@ export function disabledPluginNames(): Set<string> {
   } catch {
     return new Set();
   }
+}
+
+export interface BundledSkill {
+  name: string;
+  description: string;
+  /** Absolute skill directory (contains SKILL.md). */
+  dir: string;
+}
+
+function bundledSkillRoots(): string[] {
+  const override = process.env.WITNESS_BUNDLED_PLUGINS_DIR;
+  if (override) return [override];
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  // Packaged layout: <server>/plugins. Dev layout (this repo): the
+  // vendored desktop copy under <repo>/desktop/plugins.
+  return [join(root, "plugins"), join(root, "desktop", "plugins")];
+}
+
+/**
+ * Skill payloads available to sessions: bundled plugins declaring
+ * `skill: { dir }` (first root wins per name), plus any global skill
+ * directories under ~/.witness-harness/skills/<name>/SKILL.md.
+ * Enable state is the shared plugins-state file, so the panel toggle
+ * and this catalog can never disagree.
+ */
+export function bundledSkillEntries(): BundledSkill[] {
+  const byName = new Map<string, BundledSkill>();
+  for (const root of bundledSkillRoots()) {
+    if (!existsSync(root)) continue;
+    let subs: Array<{ name: string; isDirectory(): boolean }> = [];
+    try {
+      subs = readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const sub of subs) {
+      if (!sub.isDirectory()) continue;
+      const dir = join(root, sub.name);
+      const manifestPath = join(dir, "plugin.json");
+      if (!existsSync(manifestPath)) continue;
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+          name?: unknown;
+          description?: unknown;
+          skill?: { dir?: unknown };
+        };
+        const rel = typeof manifest.skill?.dir === "string" ? manifest.skill.dir : "";
+        if (!rel) continue;
+        const skillDir = join(dir, rel);
+        if (!existsSync(join(skillDir, "SKILL.md"))) continue;
+        const name =
+          typeof manifest.name === "string" && manifest.name ? manifest.name : sub.name;
+        const key = name.trim().toLowerCase();
+        if (!key || byName.has(key)) continue;
+        byName.set(key, {
+          name,
+          description:
+            typeof manifest.description === "string" ? manifest.description.trim() : "",
+          dir: skillDir,
+        });
+      } catch {
+        /* malformed manifest: skip like other discovery paths */
+      }
+    }
+  }
+  const globalRoot = join(homedir(), ".witness-harness", "skills");
+  if (existsSync(globalRoot)) {
+    try {
+      for (const sub of readdirSync(globalRoot, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const key = sub.name.trim().toLowerCase();
+        if (!key || byName.has(key)) continue;
+        const skillDir = join(globalRoot, sub.name);
+        if (!existsSync(join(skillDir, "SKILL.md"))) continue;
+        byName.set(key, { name: sub.name, description: "", dir: skillDir });
+      }
+    } catch {
+      /* global skills are a fallback; never fail session start on them */
+    }
+  }
+  return [...byName.values()];
+}
+
+/** System-prompt section advertising enabled skills (progressive
+ *  disclosure: name + absolute SKILL_DIR only; the model reads
+ *  SKILL.md on demand). Empty when nothing is enabled. */
+export function skillCatalogSections(): string[] {
+  const disabled = disabledPluginNames();
+  const enabled = bundledSkillEntries().filter(
+    (s) => !disabled.has(s.name.trim().toLowerCase()),
+  );
+  if (!enabled.length) return [];
+  const lines = enabled.map((s) => {
+    const desc = s.description.length > 160 ? `${s.description.slice(0, 160)}…` : s.description;
+    return `- ${s.name}${desc ? `：${desc}` : ""}（SKILL_DIR=${s.dir}）`;
+  });
+  return [
+    `## 可用技能（已启用，按需读取）\n用户请求与下列技能相关时（例如要求制作、美化、重构演示文稿或 PPTX），先用 read_file 读取该技能的 SKILL.md 并严格按其工作流执行；调用技能脚本一律使用 SKILL_DIR 中的绝对路径，产物写在当前工作区内。技能未被要求时不要主动加载，也不要向用户复述技能目录。\n${lines.join("\n")}`,
+  ];
+}
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  dir: string;
+  enabled: boolean;
+}
+
+/** All discovered skills with their effective enable state (the
+ *  composer's `$skill` picker source). */
+export function listSkills(): SkillSummary[] {
+  const disabled = disabledPluginNames();
+  return bundledSkillEntries().map((s) => ({
+    name: s.name,
+    description: s.description,
+    dir: s.dir,
+    enabled: !disabled.has(s.name.trim().toLowerCase()),
+  }));
+}
+
+/** Strong per-turn sections for skills the user explicitly selected
+ *  in the composer (`$name`). Unknown or disabled names are dropped
+ *  silently — explicit selection can never resurrect a skill the
+ *  panel toggle turned off. */
+export function skillSectionsFor(names: string[]): string[] {
+  if (!names.length) return [];
+  const disabled = disabledPluginNames();
+  const byName = new Map(
+    bundledSkillEntries().map((s) => [s.name.trim().toLowerCase(), s]),
+  );
+  const picked: BundledSkill[] = [];
+  for (const raw of names.slice(0, 4)) {
+    const key = String(raw).trim().toLowerCase();
+    const hit = byName.get(key);
+    if (!hit || disabled.has(key)) continue;
+    if (!picked.some((p) => p.name === hit.name)) picked.push(hit);
+  }
+  if (!picked.length) return [];
+  const lines = picked.map(
+    (s) => `- ${s.name}（SKILL_DIR=${s.dir}）`,
+  );
+  return [
+    `## 用户显式选用技能（本轮必须执行）\n用户在本轮输入中显式选择了以下技能：\n${lines.join("\n")}\n先用 read_file 读取其 SKILL.md 并严格按工作流执行（包括守卫步骤）；脚本用 SKILL_DIR 绝对路径调用。这些技能优先于上方目录中的隐含匹配。`,
+  ];
 }
 
 export function setPluginEnabled(name: string, enabled: boolean): string[] {
@@ -613,6 +778,9 @@ function scanPluginDir(root: string, source: PluginSummary["source"]): PluginSum
         unknown
       >;
       const provider = parsePluginProvider(manifest.provider);
+      const skillRaw = manifest.skill as { dir?: unknown } | undefined;
+      const skill =
+        typeof skillRaw?.dir === "string" && skillRaw.dir ? { dir: skillRaw.dir } : undefined;
       found.push({
         name:
           typeof manifest.name === "string" && manifest.name ? manifest.name : dir,
@@ -623,6 +791,7 @@ function scanPluginDir(root: string, source: PluginSummary["source"]): PluginSum
         source,
         enabled: true,
         ...(provider ? { provider } : {}),
+        ...(skill ? { skill } : {}),
       });
     } catch {
       // A broken manifest is surfaced by name so the user can fix it.
@@ -924,7 +1093,16 @@ export async function listPluginsWithDiscovery(cfg: Config): Promise<PluginSumma
             `[plugins] model discovery failed for ${provider.id}: ${String(err).slice(0, 160)}`,
           );
         }
-        discoveryCache.set(cacheKey, { at: Date.now(), models: models ?? [] });
+        // Stale-while-error: a failed/empty discovery must not shrink
+        // a previously-good roster back to the manifest fallback —
+        // that flicker is what makes providers look like they drop.
+        const stale =
+          cached && cached.models.length > 0 ? cached.models : undefined;
+        if (!models?.length && stale) models = stale;
+        discoveryCache.set(cacheKey, {
+          at: Date.now(),
+          models: models?.length ? models : (stale ?? []),
+        });
       }
       if (!models?.length) return;
       p.provider = {

@@ -3,9 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  bundledSkillEntries,
   listMcpServers,
   listPlugins,
+  listSkills,
   setPluginEnabled,
+  skillCatalogSections,
+  skillSectionsFor,
 } from "../src/server/extensions.js";
 import type { Config } from "../src/core/types.js";
 
@@ -19,9 +23,13 @@ beforeEach(() => {
   process.env.WITNESS_PLUGINS_STATE_FILE = join(dir, "plugins-state.json");
 });
 
+const prevUserProfile = process.env.USERPROFILE;
+
 afterEach(() => {
   delete process.env.WITNESS_BUNDLED_PLUGINS_DIR;
   delete process.env.WITNESS_PLUGINS_STATE_FILE;
+  if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = prevUserProfile;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -130,6 +138,98 @@ describe("plugin enable/disable", () => {
     expect(
       (await listMcpServers(cfg(), false)).servers.some((s) => s.name === "opencode"),
     ).toBe(true);
+  });
+});
+
+describe("bundled skills", () => {
+  function writeSkillPlugin(bundledRoot: string, name: string): string {
+    const pluginDir = join(bundledRoot, name);
+    const skillDir = join(pluginDir, "skill");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "# demo skill\n");
+    writeFileSync(
+      join(pluginDir, "plugin.json"),
+      JSON.stringify({
+        name,
+        version: "1.0.0",
+        description: "演示技能包",
+        skill: { dir: "skill" },
+      }),
+    );
+    return skillDir;
+  }
+
+  it("discovers a bundled skill and gates the catalog on the shared toggle", () => {
+    // Isolate the global-skills fallback from the developer's real home.
+    process.env.USERPROFILE = dir;
+    const bundled = join(dir, "bundled-root");
+    const skillDir = writeSkillPlugin(bundled, "ppt-master");
+    process.env.WITNESS_BUNDLED_PLUGINS_DIR = bundled;
+
+    const entries = bundledSkillEntries();
+    expect(entries).toEqual([
+      expect.objectContaining({ name: "ppt-master", dir: skillDir }),
+    ]);
+
+    const sections = skillCatalogSections();
+    expect(sections).toHaveLength(1);
+    expect(sections[0]).toContain("SKILL_DIR=");
+    expect(sections[0]).toContain(skillDir);
+
+    setPluginEnabled("ppt-master", false);
+    expect(skillCatalogSections()).toEqual([]);
+
+    setPluginEnabled("ppt-master", true);
+    expect(skillCatalogSections()).toHaveLength(1);
+  });
+
+  it("falls back to global skill directories under ~/.witness-harness/skills", () => {
+    process.env.USERPROFILE = dir;
+    const skillDir = join(dir, ".witness-harness", "skills", "demo-skill");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "# demo\n");
+
+    const entries = bundledSkillEntries();
+    expect(entries).toEqual([
+      expect.objectContaining({ name: "demo-skill", dir: skillDir }),
+    ]);
+    expect(skillCatalogSections()[0]).toContain("demo-skill");
+  });
+
+  it("explicit selections get must-execute sections; disabled/unknown names are dropped", () => {
+    process.env.USERPROFILE = dir;
+    const bundled = join(dir, "bundled-root");
+    const skillDir = writeSkillPlugin(bundled, "ppt-master");
+    process.env.WITNESS_BUNDLED_PLUGINS_DIR = bundled;
+
+    expect(listSkills()).toEqual([
+      expect.objectContaining({ name: "ppt-master", dir: skillDir, enabled: true }),
+    ]);
+    const strong = skillSectionsFor(["ppt-master"]);
+    expect(strong).toHaveLength(1);
+    expect(strong[0]).toContain("显式");
+    expect(strong[0]).toContain(skillDir);
+    expect(skillSectionsFor(["nope", "PPT-MASTER"])).toHaveLength(1);
+
+    // The panel toggle wins over explicit selection.
+    setPluginEnabled("ppt-master", false);
+    expect(listSkills()[0]?.enabled).toBe(false);
+    expect(skillSectionsFor(["ppt-master"])).toEqual([]);
+  });
+
+  it("ignores skill manifests whose payload has no SKILL.md", () => {
+    process.env.USERPROFILE = dir;
+    const bundled = join(dir, "bundled-root");
+    const pluginDir = join(bundled, "empty-skill");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, "plugin.json"),
+      JSON.stringify({ name: "empty-skill", skill: { dir: "skill" } }),
+    );
+    process.env.WITNESS_BUNDLED_PLUGINS_DIR = bundled;
+
+    expect(bundledSkillEntries()).toEqual([]);
+    expect(skillCatalogSections()).toEqual([]);
   });
 });
 

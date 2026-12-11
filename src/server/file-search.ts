@@ -186,7 +186,7 @@ export function searchWorkspaceFiles(root: string, query: string, limit = 20): F
 
 /* ---- confined file read/write for the preview panel ---- */
 
-export type WorkspaceFileKind = "text" | "pdf" | "docx" | "binary";
+export type WorkspaceFileKind = "text" | "pdf" | "docx" | "image" | "binary";
 
 export interface WorkspaceFileRead {
   kind: WorkspaceFileKind;
@@ -199,12 +199,15 @@ export interface WorkspaceFileRead {
 
 const MAX_READ_BYTES = 512 * 1024;
 
+const IMAGE_EXTS = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/;
+
 function kindOf(absPath: string): WorkspaceFileKind {
   const lower = absPath.toLowerCase();
   if (lower.endsWith(".pdf")) return "pdf";
   if (lower.endsWith(".docx")) return "docx";
+  if (IMAGE_EXTS.test(lower)) return "image";
   if (
-    /\.(png|jpe?g|gif|webp|avif|bmp|ico|zip|gz|tar|7z|rar|exe|dll|so|dylib|wasm|mp3|mp4|mov|avi|woff2?|ttf|otf|eot)$/.test(
+    /\.(zip|gz|tar|7z|rar|exe|dll|so|dylib|wasm|mp3|mp4|mov|avi|woff2?|ttf|otf|eot)$/.test(
       lower,
     )
   ) {
