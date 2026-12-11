@@ -15,3 +15,8 @@ Thumbs.db
 _mock.cjs
 _out.txt
 _err.txt
+
+# Local-only plugins: never commit/push (loaded from local dirs at runtime)
+plugins/
+desktop/plugins/
+
