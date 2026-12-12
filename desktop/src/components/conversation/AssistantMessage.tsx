@@ -24,9 +24,13 @@ export function AssistantMessage({
           />
         )}
       </div>
-      {!node.streaming && (
-        <MessageActions text={node.text} onRetry={onRetry} onBranch={onBranch} at={node.at} />
-      )}
+      <MessageActions
+        text={node.text}
+        onRetry={onRetry}
+        onBranch={onBranch}
+        at={node.at}
+        streaming={node.streaming}
+      />
     </div>
   );
 }

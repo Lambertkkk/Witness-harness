@@ -1,4 +1,4 @@
-import { Check, CheckCircle2, ChevronRight, Circle, FileText, Globe, LoaderCircle, MousePointerClick, Search, Terminal, Wrench, X, type LucideIcon } from "lucide-react";
+import { Check, CheckCircle2, ChevronRight, Circle, FileText, Globe, LoaderCircle, MousePointerClick, Pencil, Search, Terminal, Wrench, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "../../lib/cn";
 import { formatDuration } from "../../lib/format";
@@ -91,24 +91,6 @@ function parseArgs(args: string): Record<string, unknown> | undefined {
   }
 }
 
-/** Short language badge for a file row (JS/PY/TS/…), reference-style. */
-function extBadgeLabel(path: string): string {
-  const base = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0) return "FILE";
-  const ext = base.slice(dot + 1).toLowerCase();
-  const map: Record<string, string> = {
-    js: "JS", mjs: "JS", cjs: "JS", ts: "TS", tsx: "TS", jsx: "JS",
-    py: "PY", json: "{}" , md: "MD", html: "HTM", htm: "HTM",
-    css: "CSS", pptx: "PPT", ppt: "PPT", docx: "DOC", doc: "DOC",
-    pdf: "PDF", xlsx: "XLS", xls: "XLS", zip: "ZIP", png: "IMG",
-    jpg: "IMG", jpeg: "IMG", gif: "IMG", webp: "IMG", svg: "SVG",
-    sh: "SH", ps1: "PS", sql: "SQL", yaml: "YML", yml: "YML",
-    txt: "TXT", csv: "CSV",
-  };
-  return map[ext] ?? ext.slice(0, 4).toUpperCase();
-}
-
 /** Client-side fallback diff stats for edit_file (segment-level). */
 function clientEditStats(node: ToolNode): { added: number; removed: number } | undefined {
   if (typeof node.linesAdded === "number" && typeof node.linesRemoved === "number") {
@@ -199,6 +181,67 @@ function TodoChecklist({ output }: { output: string }) {
   );
 }
 
+const DIFF_LINE_CAP = 60;
+
+/**
+ * Expanded file diff for write_file/edit_file, reference-style: line
+ * numbers in a tinted gutter (green = added, red = removed). New
+ * files show every line as added; edits show the replaced segment
+ * (old block removed, new block added) since absolute positions in
+ * the file aren't known client-side.
+ */
+function FileDiffDetail({ node }: { node: ToolNode }) {
+  const a = parseArgs(node.args);
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const rows: Array<{ sign: "+" | "-"; text: string }> = [];
+  if (node.name === "write_file") {
+    for (const line of str(a?.["content"]).split(/\r?\n/)) rows.push({ sign: "+", text: line });
+  } else {
+    for (const line of str(a?.["old_string"]).split(/\r?\n/)) rows.push({ sign: "-", text: line });
+    for (const line of str(a?.["new_string"]).split(/\r?\n/)) rows.push({ sign: "+", text: line });
+  }
+  if (!rows.length) return <ToolDetail node={node} />;
+  const shown = rows.slice(0, DIFF_LINE_CAP);
+  const numbered = node.name === "write_file";
+  return (
+    <div className="overflow-hidden rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)]">
+      <div className="px-2.5 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+        {node.name === "write_file" ? "输入" : "变更"}
+      </div>
+      <div className="max-h-80 overflow-auto pb-1.5">
+        {shown.map((r, i) => (
+          <div key={i} className="flex font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)]">
+            <span
+              aria-hidden
+              className={cn(
+                "w-10 shrink-0 select-none border-l-2 pr-2 text-right tabular-nums",
+                r.sign === "+"
+                  ? "border-[var(--dot-running)] bg-[var(--color-add-soft)] text-[var(--color-muted)]"
+                  : "border-[var(--color-del)] bg-[var(--color-del-soft)] text-[var(--color-muted)]",
+              )}
+            >
+              {numbered ? i + 1 : r.sign}
+            </span>
+            <span
+              className={cn(
+                "min-w-0 flex-1 whitespace-pre-wrap break-words px-2",
+                r.sign === "+" ? "text-[var(--color-primary)]" : "text-[var(--color-secondary)]",
+              )}
+            >
+              {r.text || " "}
+            </span>
+          </div>
+        ))}
+        {rows.length > shown.length && (
+          <div className="px-2.5 pt-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            …还有 {rows.length - shown.length} 行
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Expanded tool detail, reference-style: no raw JSON parameter dump.
  * The row line already carries the human summary; the detail is the
@@ -253,9 +296,10 @@ function ToolDetail({ node }: { node: ToolNode }) {
  * human summary · status), in the UI face throughout — raw args/output only
  * appear in the expanded detail block, in code type.
  *
- * write_file/edit_file render as a bordered file row instead (language
- * badge · filename · +N −M · chevron): mid-run scratch files stay
- * visible in the flow as compact bars rather than text lines.
+ * write_file/edit_file render as a compact inline file row instead
+ * (已编辑/已写入 · filename · +N −M · chevron, diff on expand):
+ * intermediate files read in the flow, not as end-of-turn cards —
+ * the card form is reserved for final deliverables (FilesCard).
  */
 export function ToolCallRow({ node }: { node: ToolNode }) {
   const [open, setOpen] = useState(false);
@@ -300,32 +344,41 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
 
   if (node.name === "write_file" || node.name === "edit_file") {
     const stats = clientEditStats(node);
-    const badge = extBadgeLabel(summary);
+    const isEdit = node.name === "edit_file";
+    const FileIcon = isEdit ? Pencil : FileText;
     return (
-      <div className="rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)]">
+      <div>
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
+          className="flex w-full items-center gap-1.5 rounded-[var(--radius-chip)] px-1.5 py-1 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
         >
-          <span
-            aria-hidden
-            className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-[var(--radius-chip)] bg-[var(--color-hover)] px-1 font-code text-[length:var(--font-size-caption)] font-semibold tracking-wide text-[var(--color-primary)]"
-          >
-            {badge}
+          {node.status === "running" ? (
+            <LoaderCircle
+              size={13}
+              strokeWidth={1.5}
+              aria-hidden
+              className="shrink-0 animate-spin text-[var(--color-accent)]"
+            />
+          ) : node.status === "failed" ? (
+            <X size={13} strokeWidth={1.5} aria-hidden className="shrink-0 text-[var(--color-del)]" />
+          ) : (
+            <FileIcon size={13} strokeWidth={1.5} aria-hidden className="shrink-0 text-[var(--color-muted)]" />
+          )}
+          <span className="shrink-0 text-[length:var(--font-size-body)] text-[var(--color-secondary)]">
+            {isEdit ? "已编辑" : "已写入"}
           </span>
+          <FileText size={13} strokeWidth={1.5} aria-hidden className="shrink-0 text-[var(--color-muted)]" />
           <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-body)] text-[var(--color-primary)]">
             {summary}
           </span>
           {node.status === "running" ? (
-            <span className="flex shrink-0 items-center gap-1.5 text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-accent)]">
-              <LoaderCircle size={12} strokeWidth={1.5} aria-hidden className="animate-spin" />
+            <span className="shrink-0 text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-accent)]">
               {formatDuration(Math.max(0, now - node.at))}
             </span>
           ) : node.status === "failed" || node.status === "aborted" ? (
-            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--color-del)]">
-              <X size={12} strokeWidth={1.5} aria-hidden />
+            <span className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-del)]">
               {node.status === "failed" ? "失败" : "已中断"}
             </span>
           ) : stats ? (
@@ -344,8 +397,8 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
           />
         </button>
         {open && (
-          <div className="border-t border-[var(--color-line)] px-2.5 py-2">
-            <ToolDetail node={node} />
+          <div className="mb-1 ml-2 mt-1">
+            <FileDiffDetail node={node} />
           </div>
         )}
       </div>

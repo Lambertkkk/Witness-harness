@@ -34,8 +34,9 @@ export function ReasoningBlock({
   const showBody = effectiveOpen;
 
   const lines = node.text.split("\n").filter((l) => l.trim() !== "");
-  const preview =
-    node.streaming && !compact && !override ? lines.slice(-3).join("\n") : node.text;
+  // Full text while streaming (append-only): slicing the last lines
+  // made the block visibly swap content every few tokens.
+  const preview = node.text;
   // Compact one-liner: latest line while streaming, first line when done.
   const excerpt = node.streaming ? (lines.at(-1) ?? "") : (lines[0] ?? "");
 

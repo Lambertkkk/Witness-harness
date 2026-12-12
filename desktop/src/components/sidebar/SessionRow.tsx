@@ -310,13 +310,6 @@ export function SessionRow({
               />
             ) : (
               <span className="flex min-w-0 items-center gap-1.5">
-                {running && (
-                  <span
-                    aria-hidden
-                    title="正在运行"
-                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--dot-running)]"
-                  />
-                )}
                 <span
                   className={cn(
                     "truncate text-[length:var(--font-size-body)]",
@@ -347,7 +340,7 @@ export function SessionRow({
             )}
           </span>
 
-          {/* Running state is explicit and green (leading pulse dot +
+          {/* Running state is explicit and green (one status dot +
               spinner + elapsed), never a bare clock-like number:
               active sessions tick every second, background running
               sessions show 运行中. */}

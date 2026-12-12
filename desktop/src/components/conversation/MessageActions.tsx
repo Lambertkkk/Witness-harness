@@ -15,12 +15,16 @@ export function MessageActions({
   onRetry,
   onBranch,
   at,
+  streaming = false,
 }: {
   text: string;
   onRetry?: () => void;
   onBranch?: () => void;
   /** Message time, shown at rest like the reference UI's footer stamps. */
   at?: number;
+  /** While streaming the row stays mounted (timestamp + reserved height)
+   *  so settling doesn't insert a new line and shift everything below. */
+  streaming?: boolean;
 }) {
   const actions = [
     ...(onRetry ? [{ id: "retry", label: "重试", icon: RotateCw, onClick: onRetry }] : []),
@@ -38,8 +42,8 @@ export function MessageActions({
           {formatTimestamp(at)}
         </span>
       )}
-      <CopyAction text={text} label="复制消息" className="h-5 w-5" />
-      {actions.length > 0 && <ActionCluster actions={actions} />}
+      {!streaming && <CopyAction text={text} label="复制消息" className="h-5 w-5" />}
+      {!streaming && actions.length > 0 && <ActionCluster actions={actions} />}
     </div>
   );
 }

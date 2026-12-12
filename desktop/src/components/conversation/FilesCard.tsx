@@ -13,9 +13,10 @@ import {
   FileType,
   FileVideo,
   FolderOpen,
+  PlusCircle,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import type { FilesNode } from "../../types/harness";
 import { openPreview } from "../../lib/previewBridge";
@@ -56,19 +57,6 @@ function iconForExt(ext: string): LucideIcon {
   return File;
 }
 
-/** First meaningful line of a text file, for the card subtitle. */
-function subtitleFromContent(content: string): string | undefined {
-  for (const raw of content.split(/\r?\n/)) {
-    const line = raw.replace(/^[\s#>\-*+]+/, "").trim();
-    if (line) return line.length > 56 ? `${line.slice(0, 56)}…` : line;
-  }
-  return undefined;
-}
-
-// Subtitle lookups are per-path immutable once fetched (files in a
-// finished turn don't change under the card).
-const subtitleCache = new Map<string, string>();
-
 function toAbsolute(path: string, cwd?: string): string {
   if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("\\\\")) return path;
   if (!cwd) return path;
@@ -76,34 +64,15 @@ function toAbsolute(path: string, cwd?: string): string {
 }
 
 function FileRow({ path }: { path: string }) {
-  const { state, adapter } = useHarness();
+  const { state } = useHarness();
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
   const ext = extOf(name);
   const Icon = iconForExt(ext);
   const cwd = state.activeId ? state.sessions[state.activeId]?.cwd : undefined;
-  const fallbackSub = ext ? `${ext.toUpperCase()} 文件` : "文件";
-  const [sub, setSub] = useState<string>(() => subtitleCache.get(path) ?? fallbackSub);
-
-  useEffect(() => {
-    if (!TEXT_EXTS.has(ext) || subtitleCache.has(path)) return;
-    let alive = true;
-    void adapter
-      .readFile?.(path, cwd)
-      .then((f) => {
-        if (!alive || !f || f.kind === "binary") return;
-        const line = subtitleFromContent(f.content ?? "");
-        if (line) {
-          subtitleCache.set(path, line);
-          setSub(line);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-    // adapter identity is stable for the window's lifetime
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, ext, cwd]);
+  // Final-product card subtitle is just the type label (MD/PPTX/…),
+  // matching the reference deliverable card — content previews live
+  // in the preview panel, not under the filename.
+  const sub = ext ? ext.toUpperCase() : "文件";
 
   const absPath = toAbsolute(path, cwd);
   const openExternal = () => {
@@ -132,19 +101,19 @@ function FileRow({ path }: { path: string }) {
           }}
           className="flex cursor-pointer items-center gap-3 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-3 py-2.5 transition-colors duration-[var(--dur-fast)] hover:border-[var(--color-line-strong)]"
         >
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)]">
-            <Icon size={17} strokeWidth={1.5} aria-hidden />
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)]">
+            <Icon size={18} strokeWidth={1.5} aria-hidden />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[length:var(--font-size-meta)] font-medium text-[var(--color-primary)]">
+            <span className="block truncate text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)]">
               {name}
             </span>
             <span className="block truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
               {sub}
             </span>
           </span>
-          {/* Split open-with affordance (reference shape): default-app
-              button + chevron menu; the row click itself previews. */}
+          {/* Split open affordance (reference deliverable shape):
+              labeled 打开文件 button + chevron menu; row click previews. */}
           <div
             className="flex shrink-0 items-center"
             onClick={(e) => e.stopPropagation()}
@@ -152,12 +121,12 @@ function FileRow({ path }: { path: string }) {
           >
             <button
               type="button"
-              aria-label="用默认程序打开"
-              title="用默认程序打开"
-              onClick={openExternal}
-              className="grid h-7 w-7 place-items-center rounded-l-[var(--radius-chip)] border border-[var(--color-line)] text-[var(--color-secondary)] transition-colors hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]"
+              aria-label="打开文件"
+              title="打开文件"
+              onClick={() => openPreview(path)}
+              className="h-8 rounded-l-[var(--radius-chip)] border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 text-[length:var(--font-size-body)] text-[var(--color-primary)] transition-colors hover:border-[var(--color-line-strong)]"
             >
-              <ArrowUpRight size={13} strokeWidth={1.5} aria-hidden />
+              打开文件
             </button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -165,7 +134,7 @@ function FileRow({ path }: { path: string }) {
                   type="button"
                   aria-label="文件操作菜单"
                   title="文件操作"
-                  className="grid h-7 w-6 place-items-center rounded-r-[var(--radius-chip)] border border-l-0 border-[var(--color-line)] text-[var(--color-secondary)] transition-colors hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]"
+                  className="grid h-8 w-7 place-items-center rounded-r-[var(--radius-chip)] border border-l-0 border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)] transition-colors hover:border-[var(--color-line-strong)] hover:text-[var(--color-primary)]"
                 >
                   <ChevronDown size={13} strokeWidth={1.5} aria-hidden />
                 </button>
@@ -245,7 +214,15 @@ const COLLAPSED_LIMIT = 3;
  * behind an expander (files are never deleted — the fold is purely
  * presentational, the scripts stay on disk as the run's evidence).
  */
-export function FilesCardList({ paths }: { paths: string[] }) {
+export function FilesCardList({
+  paths,
+  stats,
+}: {
+  paths: string[];
+  /** Turn totals for the reference-style summary bar under the final
+   *  product cards (created count + line diffs). Omitted → no bar. */
+  stats?: { added: number; removed: number; count: number };
+}) {
   const [expanded, setExpanded] = useState(false);
   const clean = [...new Set(paths.filter((p) => p.trim().length > 0))];
   if (clean.length === 0) return null;
@@ -265,6 +242,28 @@ export function FilesCardList({ paths }: { paths: string[] }) {
       {visible.map((path) => (
         <FileRow key={path} path={path} />
       ))}
+      {stats && deliverables.length > 0 && (
+        <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-3 py-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-[var(--radius-chip)] border border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)]">
+            <PlusCircle size={14} strokeWidth={1.5} aria-hidden />
+          </span>
+          <span className="text-[length:var(--font-size-body)] text-[var(--color-secondary)]">
+            已创建 {stats.count} 个文件
+          </span>
+          <span className="flex items-center gap-1.5 font-code text-[length:var(--font-size-caption)] tabular-nums">
+            <span className="text-[var(--dot-running)]">+{stats.added}</span>
+            <span className="text-[var(--color-del)]">−{stats.removed}</span>
+          </span>
+          <span aria-hidden className="h-3 w-px bg-[var(--color-line)]" />
+          <button
+            type="button"
+            onClick={() => openPreview(deliverables[0])}
+            className="rounded-[var(--radius-chip)] px-1.5 py-0.5 text-[length:var(--font-size-body)] text-[var(--color-secondary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-primary)]"
+          >
+            查看文件
+          </button>
+        </div>
+      )}
       {hiddenCount > 0 && (
         <button
           type="button"

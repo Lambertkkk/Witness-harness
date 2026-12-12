@@ -185,9 +185,9 @@ function groupSummary(run: ConversationNode[]): string {
  * Activity run in reference shape (prose-first): one quiet muted
  * summary line between prose paragraphs — icon of the first step,
  * category counts, failures flagged. Expanded it reveals the rows
- * (reasoning as one-line excerpts). Tri-state: auto-expanded while
- * any step runs (so progress is watchable live), auto-collapsed once
- * settled; a click wins either way.
+ * (reasoning as one-line excerpts). Collapsed by default (including
+ * while running) so the transcript height never jumps mid-turn; a
+ * click toggles and sticks.
  */
 function ActivityGroup({
   run,
@@ -203,7 +203,11 @@ function ActivityGroup({
       (n.kind === "tool" && n.status === "running") ||
       (n.kind === "reasoning" && n.streaming),
   );
-  const open = override ?? anyRunning;
+  // Default collapsed even while running: auto-expanding mid-turn and
+  // auto-collapsing at settle made the transcript visibly jump twice
+  // per turn. Progress still shows live via this summary line's counts
+  // and the LiveActivity line; a click pins the group open.
+  const open = override ?? false;
   const first = run[0];
   const FirstIcon =
     first?.kind === "tool" ? iconFor(first.name) : Lightbulb;
@@ -368,7 +372,7 @@ function renderItems(
         items.push(
           <motion.div
             key={rn.key}
-            initial={reduce ? false : { opacity: 0, y: 4 }}
+            initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
           >
@@ -385,6 +389,35 @@ function renderItems(
       const paths: string[] = [];
       const seen = new Set<string>();
       const firstKey = node.key;
+      // Turn totals for the deliverable summary bar: walk back to the
+      // last user node summing real line-diff stats from write/edit
+      // tool nodes in this turn segment.
+      let segAdded = 0;
+      let segRemoved = 0;
+      let hasStats = false;
+      const segPaths = new Set<string>();
+      for (let k = i - 1; k >= 0; k--) {
+        const nd = nodes[k];
+        if (nd.kind === "user") break;
+        if (
+          nd.kind === "tool" &&
+          (nd.name === "write_file" || nd.name === "edit_file") &&
+          nd.status === "ok"
+        ) {
+          segPaths.add(summarizeArgs(nd.name, nd.args));
+          if (typeof nd.linesAdded === "number") {
+            hasStats = true;
+            segAdded += nd.linesAdded;
+          }
+          if (typeof nd.linesRemoved === "number") {
+            hasStats = true;
+            segRemoved += nd.linesRemoved;
+          }
+        }
+      }
+      const stats = hasStats
+        ? { added: segAdded, removed: segRemoved, count: segPaths.size }
+        : undefined;
       while (i < nodes.length && nodes[i].kind === "files") {
         const fn = nodes[i];
         if (fn.kind === "files") {
@@ -400,11 +433,11 @@ function renderItems(
       items.push(
         <motion.div
           key={firstKey}
-          initial={reduce ? false : { opacity: 0, y: 4 }}
+          initial={reduce ? false : { opacity: 0 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
         >
-          <FilesCardList paths={paths} />
+          <FilesCardList paths={paths} stats={stats} />
         </motion.div>,
       );
       continue;
@@ -412,7 +445,7 @@ function renderItems(
     items.push(
       <motion.div
         key={node.key}
-        initial={reduce ? false : { opacity: 0, y: 4 }}
+        initial={reduce ? false : { opacity: 0 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
         className={cn(node.kind === "user" && "flex justify-end")}
