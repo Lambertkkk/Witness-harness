@@ -1,5 +1,5 @@
 import { ChevronRight, File, Folder, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { useHarness } from "../../state/store";
 import { EmptyState } from "../../ui/composites/EmptyState";
@@ -89,8 +89,17 @@ export function FilesPanel({ onLeafClick }: { onLeafClick?: (path: string) => vo
   const diffSet = useMemo(() => new Set(diffPaths), [diffPaths]);
 
   const tree = useMemo(() => buildTree(paths), [paths]);
-  // v2 §3: the tree opens two levels deep by default.
-  const [expanded, setExpanded] = useState<Set<string>>(() => initialExpanded(tree, 2));
+  // v2 §3: the tree opens two levels deep by default. Seed lazily:
+  // the first frame's tree is empty (async list), so a mount-time
+  // initializer only ever saw an empty tree and never expanded.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const seededRef = useRef(false);
+  useEffect(() => {
+    if (!seededRef.current && tree.length > 0) {
+      seededRef.current = true;
+      setExpanded(initialExpanded(tree, 2));
+    }
+  }, [tree]);
 
   const head = (
     <DockHead

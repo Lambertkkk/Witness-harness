@@ -11,7 +11,7 @@ import { MentionMenu } from "./MentionMenu";
 import type { PanelId } from "../workpanel/WorkPanel";
 
 import { toast } from "sonner";
-import { addAttachmentsGated, filesToAttachmentPaths } from "./attachments";
+import { addAttachmentsGated, filesToAttachmentPaths, looksLikePath } from "./attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { VoiceButton } from "./VoiceButton";
 import { useVoiceInput } from "../../hooks/useVoiceInput";
@@ -201,9 +201,15 @@ export function Composer({
   }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages, stopVoice]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // IME composition owns every key first (candidate arrows/Enter
+    // confirm text, never recall history or submit).
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (menu) {
-      // Menus own Enter/arrows while open.
-      if (["Enter", "ArrowUp", "ArrowDown", "Escape", "Tab"].includes(e.key)) return;
+      // Menus own arrows/Escape while open. Enter/Tab are NOT
+      // swallowed here: a menu with a selection consumes them in its
+      // capture handler (stopPropagation), an empty menu lets the
+      // keypress fall through so Enter still sends.
+      if (["ArrowUp", "ArrowDown", "Escape"].includes(e.key)) return;
     }
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       const caret = areaRef.current?.selectionStart ?? 0;
@@ -221,8 +227,6 @@ export function Composer({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      // IME safety: never submit while a composition is being confirmed.
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       submit();
       return;
     }
@@ -348,7 +352,7 @@ export function Composer({
     const { paths, failed } = await filesToAttachmentPaths(e.dataTransfer.files);
     if (failed) toast.error("有文件无法读取，未能添加");
     const text = e.dataTransfer.getData("text/plain");
-    if (text && !paths.length) paths.push(text.trim());
+    if (text && !paths.length && looksLikePath(text)) paths.push(text.trim());
     addPaths(paths);
   };
 
@@ -518,12 +522,12 @@ export function Composer({
             <button
               type="button"
               onClick={submit}
-              disabled={!value.trim() || !connected}
+              disabled={!(value.trim() || attachments.length > 0) || !connected}
               aria-label="发送"
               title={connected ? "发送" : "未连接，发送不可用"}
               className={cn(
                 "composer-send grid h-7.5 w-7.5 shrink-0 place-items-center rounded-full transition-all duration-[var(--dur-fast)]",
-                value.trim() && connected
+                (value.trim() || attachments.length > 0) && connected
                   ? "bg-[var(--color-accent)] text-[var(--color-base)] shadow-[var(--shadow-card)] hover:opacity-90"
                   : "bg-[var(--color-active)] text-[var(--color-muted)]",
               )}

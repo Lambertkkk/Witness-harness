@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import {
   addAttachmentsGated,
   filesToAttachmentPaths,
+  looksLikePath,
 } from "./composer/attachments";
 import { modelSupportsImages } from "../lib/models";
 import { usePluginProviders } from "../lib/pluginProviders";
@@ -173,7 +174,7 @@ export function Welcome() {
     const { paths, failed } = await filesToAttachmentPaths(e.dataTransfer.files);
     if (failed) toast.error("有文件无法读取，未能添加");
     const text = e.dataTransfer.getData("text/plain");
-    if (text && !paths.length) paths.push(text.trim());
+    if (text && !paths.length && looksLikePath(text)) paths.push(text.trim());
     addPaths(paths);
   };
 

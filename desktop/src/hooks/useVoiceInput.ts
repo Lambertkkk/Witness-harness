@@ -93,6 +93,10 @@ export function useVoiceInput(
   const sessionSeqRef = useRef(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  // In-flight guard for start(): phase stays "idle" while
+  // getUserMedia is pending, so a double-click used to open two
+  // recorders and leak the first stream.
+  const startingRef = useRef(false);
 
   const stopTracks = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -112,12 +116,16 @@ export function useVoiceInput(
   }, []);
 
   const start = useCallback(async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     const voiceTranscribe = window.witness?.voiceTranscribe;
     if (!voiceTranscribe) {
+      startingRef.current = false;
       toast.error("语音输入仅在桌面版可用");
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      startingRef.current = false;
       toast.error("当前环境没有麦克风访问能力");
       return;
     }
@@ -125,6 +133,7 @@ export function useVoiceInput(
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
+      startingRef.current = false;
       toast.error("麦克风权限被拒绝，请允许 Witness 使用麦克风");
       return;
     }
@@ -179,8 +188,10 @@ export function useVoiceInput(
     try {
       // 1s timeslices so partial audio exists for interim ticks.
       rec.start(1000);
+      startingRef.current = false;
       setPhase("recording");
     } catch {
+      startingRef.current = false;
       stopTracks();
       toast.error("录音启动失败");
       return;
@@ -243,7 +254,7 @@ export function useVoiceInput(
       }
       return;
     }
-    if (phaseRef.current === "transcribing") return;
+    if (phaseRef.current === "transcribing" || startingRef.current) return;
     void start();
   }, [start]);
 

@@ -29,6 +29,7 @@ export function SkillMenu({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -42,7 +43,7 @@ export function SkillMenu({
         if (!matches.length) return;
         e.preventDefault();
         e.stopPropagation();
-        onPick(matches[index]!.name);
+        onPick(matches[Math.min(index, matches.length - 1)]!.name);
       }
     };
     window.addEventListener("keydown", onKey, true);

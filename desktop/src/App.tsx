@@ -572,17 +572,28 @@ function Shell() {
                 className="h-1.5 w-full shrink-0 cursor-row-resize transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-line-strong)] focus-visible:bg-[var(--color-line-strong)] focus:outline-none"
                 onPointerDown={(e) => {
                   e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    /* capture unavailable — window listeners still work */
+                  }
                   const startY = e.clientY;
                   const startH = bottomTerminalHeight;
-                  const move = (ev: PointerEvent) => {
+                  function move(ev: PointerEvent) {
+                    // Released outside the window: pointerup may never
+                    // arrive; buttons===0 means the drag is over.
+                    if (ev.buttons === 0) {
+                      up();
+                      return;
+                    }
                     setBottomTerminalHeight(
                       Math.min(480, Math.max(140, startH + (startY - ev.clientY))),
                     );
-                  };
-                  const up = () => {
+                  }
+                  function up() {
                     window.removeEventListener("pointermove", move);
                     window.removeEventListener("pointerup", up);
-                  };
+                  }
                   window.addEventListener("pointermove", move);
                   window.addEventListener("pointerup", up);
                 }}

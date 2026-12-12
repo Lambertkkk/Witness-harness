@@ -59,6 +59,18 @@ export function isImagePath(path: string): boolean {
   return dot > 0 && IMAGE_EXTENSIONS.has(path.slice(dot));
 }
 
+/**
+ * Dropped plain text only counts as an attachment when it actually
+ * looks like a filesystem path (absolute, single-line). Dragging a
+ * sentence of selected text into the composer previously created a
+ * chip whose "path" was the sentence itself.
+ */
+export function looksLikePath(text: string): boolean {
+  const t = text.trim();
+  if (!t || /[\r\n]/.test(t)) return false;
+  return /^[a-zA-Z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("/");
+}
+
 export function pathToAttachment(path: string): FileAttachment {
   return {
     path,

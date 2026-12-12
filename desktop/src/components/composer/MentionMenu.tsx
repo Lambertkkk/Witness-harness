@@ -38,8 +38,14 @@ export function MentionMenu({
     };
   }, [query, onSearch]);
 
+  // Clamp against the CURRENT results: an async search can shrink
+  // the list after `index` was set, and a bare results[index] read
+  // would throw on Enter.
+  const safeIndex = Math.min(index, Math.max(0, results.length - 1));
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -53,7 +59,7 @@ export function MentionMenu({
         if (!results.length) return;
         e.preventDefault();
         e.stopPropagation();
-        onPick(results[index].path);
+        onPick(results[Math.min(index, results.length - 1)]!.path);
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -80,12 +86,12 @@ export function MentionMenu({
           key={file.path}
           type="button"
           role="option"
-          aria-selected={i === index}
+          aria-selected={i === safeIndex}
           onMouseEnter={() => setIndex(i)}
           onClick={() => onPick(file.path)}
           className={cn(
             "flex w-full items-center gap-2 rounded-[var(--radius-chip)] px-2 py-1 text-left font-code text-[length:var(--font-size-meta)]",
-            i === index
+            i === safeIndex
               ? "bg-[var(--color-hover)] text-[var(--color-primary)]"
               : "text-[var(--color-secondary)]",
           )}

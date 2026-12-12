@@ -289,6 +289,14 @@ function ServerRow({
   onInstall: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // Two-step remove: first click arms (“再次点击确认移除”), second
+  // executes. A single misclick used to delete the workspace config.
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  useEffect(() => {
+    if (!confirmingRemove) return;
+    const t = setTimeout(() => setConfirmingRemove(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirmingRemove]);
   const statusText =
     server.connected === null
       ? "未检测"
@@ -383,11 +391,14 @@ function ServerRow({
             {isWorkspace ? (
               <button
                 type="button"
-                onClick={onRemove}
+                onClick={() => {
+                  if (confirmingRemove) onRemove();
+                  else setConfirmingRemove(true);
+                }}
                 className="flex items-center gap-1 rounded-[var(--radius-chip)] px-2 py-1 text-[length:var(--font-size-meta)] text-[var(--color-danger)] transition-colors hover:bg-[var(--color-hover)]"
               >
                 <Trash2 size={13} strokeWidth={1.5} />
-                移除
+                {confirmingRemove ? "再次点击确认移除" : "移除"}
               </button>
             ) : (
               <span className="text-[length:var(--font-size-caption)] text-[var(--color-muted)]">

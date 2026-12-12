@@ -236,18 +236,20 @@ export function mapUpdate(
     case "approval_request":
       break; // handled by the dedicated server request, which carries an id
 
-    case "approval_timeout":
-      // Server auto-declined an unanswered approval (5-min timeout or
-      // cancel): resolve the card locally so its buttons go inert
-      // instead of silently answering a dead request.
+    case "approval_timeout": {
+      // Fallback translation (the adapter intercepts these with its
+      // reverse map before mapUpdate; this covers direct mapping):
+      // server ids never equal card ids, callId always converts.
+      const callId = String(update.callId ?? "");
       out.push({
         type: "approval_resolved",
         sessionId,
-        approvalId: String(update.approvalId ?? ""),
+        approvalId: callId ? `ap-${callId}` : String(update.approvalId ?? ""),
         decision: "decline",
         at,
       });
       break;
+    }
 
     case "turn_end":
       // Per-iteration end inside a continuing run — NOT the run's end.
@@ -363,6 +365,10 @@ export class RealAdapter implements HarnessAdapter {
   >();
   private nextId = 1;
   private approvalIds = new Map<string, string>(); // callId -> rpc id
+  /** Server approval id (approval-<callId>-<uuid>) -> client card id
+   *  (ap-<callId>): approval_timeout notifications carry the SERVER id,
+   *  so without this reverse map they never match the card node. */
+  private approvalServerIds = new Map<string, string>();
   private unlisten: (() => void) | null = null;
   private exitUnlisten: (() => void) | null = null;
   private stderrUnlisten: (() => void) | null = null;
@@ -538,6 +544,7 @@ export class RealAdapter implements HarnessAdapter {
     const rpcId = this.approvalIds.get(approvalId);
     if (!rpcId) return;
     this.approvalIds.delete(approvalId);
+    this.approvalServerIds.delete(rpcId);
     window.witness?.send(JSON.stringify({ id: rpcId, result: { decision } }));
     if (this.sessionId) {
       this.emit?.({
@@ -1302,6 +1309,29 @@ export class RealAdapter implements HarnessAdapter {
       const update = (params.update ?? {}) as Record<string, unknown>;
       if (update.type === "agent_start") this.runningFlag = true;
       else if (update.type === "agent_end") this.runningFlag = false;
+      if (update.type === "approval_timeout") {
+        // Translate the SERVER approval id to the card id via the
+        // reverse map (reject-all path carries no callId), purge the
+        // pending-decision entries so a late click can't answer a
+        // dead request, and resolve the card locally.
+        const serverId = String(update.approvalId ?? "");
+        const callId = String(update.callId ?? "");
+        const approvalId =
+          this.approvalServerIds.get(serverId) ??
+          (callId ? `ap-${callId}` : "");
+        this.approvalServerIds.delete(serverId);
+        if (approvalId) {
+          this.approvalIds.delete(approvalId);
+          emit({
+            type: "approval_resolved",
+            sessionId: this.sessionId,
+            approvalId,
+            decision: "decline",
+            at: Date.now(),
+          });
+        }
+        return;
+      }
       const collect = this.prependCollect;
       const ids = collect ? collect.ids : this.ids;
       for (const e of mapUpdate(this.sessionId, update, Date.now(), ids)) {
@@ -1353,6 +1383,7 @@ export class RealAdapter implements HarnessAdapter {
       const callId = String(params.callId ?? "");
       const approvalId = `ap-${callId}`;
       this.approvalIds.set(approvalId, String(msg.id));
+      this.approvalServerIds.set(String(msg.id), approvalId);
       const reason = String(params.reason ?? "");
       emit({
         type: "approval_request",

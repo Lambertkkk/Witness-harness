@@ -166,16 +166,26 @@ export function Gutter({
       style={{ width: 1 }}
       onPointerDown={(e) => {
         e.preventDefault();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          /* capture unavailable — window listeners still work */
+        }
         let lastX = e.clientX;
-        const move = (ev: PointerEvent) => {
+        const resize = onResize;
+        function move(ev: PointerEvent) {
+          if (ev.buttons === 0) {
+            up();
+            return;
+          }
           const dx = ev.clientX - lastX;
           lastX = ev.clientX;
-          if (dx !== 0) onResize(dx);
-        };
-        const up = () => {
+          if (dx !== 0 && resize) resize(dx);
+        }
+        function up() {
           window.removeEventListener("pointermove", move);
           window.removeEventListener("pointerup", up);
-        };
+        }
         window.addEventListener("pointermove", move);
         window.addEventListener("pointerup", up);
       }}
