@@ -112,10 +112,17 @@ function initialPrefs(): Prefs {
     providerBaseURL: saved.providerBaseURL ?? "",
     providerBaseURLOwner:
       typeof saved.providerBaseURLOwner === "string" ? saved.providerBaseURLOwner : "",
+    // No saved tier yet: Full Access users start with the sandbox off
+    // (their permission already means unrestricted); everyone else
+    // starts at the trusted-read default.
     sandboxMode:
-      saved.sandboxMode === "workspace" || saved.sandboxMode === "off"
+      saved.sandboxMode === "workspace" ||
+      saved.sandboxMode === "trusted" ||
+      saved.sandboxMode === "off"
         ? saved.sandboxMode
-        : "trusted",
+        : saved.permissionId === "full"
+          ? "off"
+          : "trusted",
   };
 }
 

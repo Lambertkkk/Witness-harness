@@ -1405,9 +1405,13 @@ function readStoredSelection(): {
               ? readCachedPluginProviders().find((p) => p.id === providerId)?.baseURL
               : undefined),
       sandboxMode:
-        raw.sandboxMode === "workspace" || raw.sandboxMode === "off"
+        raw.sandboxMode === "workspace" ||
+        raw.sandboxMode === "trusted" ||
+        raw.sandboxMode === "off"
           ? raw.sandboxMode
-          : "trusted",
+          : raw.permissionId === "full"
+            ? "off"
+            : "trusted",
       apiKey: providerId
         ? (localStorage.getItem(`witness:api-key:${providerId}`) ?? undefined)
         : undefined,
