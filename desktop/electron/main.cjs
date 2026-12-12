@@ -275,11 +275,13 @@ function createWindow() {
     },
   });
   win.setMenuBarVisibility(false);
-  // Dictation needs the microphone: allow media capture for our own
-  // content, deny everything else by omission.
+  // Dictation needs the microphone: allow media capture ONLY for our
+  // own renderer. The embedded browser view shares the default
+  // session, so without the webContents check any website the panel
+  // loads could silently get mic/camera access.
   try {
-    win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === "media");
+    win.webContents.session.setPermissionRequestHandler((wc, permission, callback) => {
+      callback(permission === "media" && wc === win.webContents);
     });
   } catch {
     /* session API unavailable in this build */
@@ -338,7 +340,14 @@ let browserHasLoaded = false;
 function normalizeBrowserUrl(raw) {
   const input = String(raw ?? "").trim();
   if (!input) return "";
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) return input;
+  // Scheme allowlist: web pages (http/https) and local files (the
+  // model legitimately renders local HTML/images to inspect them —
+  // the view has no preload bridge, so page JS reaches no witness
+  // API). Script/data/embed schemes are never navigable targets.
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(input)?.[1]?.toLowerCase();
+  if (scheme) {
+    return scheme === "http" || scheme === "https" || scheme === "file" ? input : "";
+  }
   if (!/\s/.test(input) && input.includes(".")) return `https://${input}`;
   return `https://www.google.com/search?q=${encodeURIComponent(input)}`;
 }
@@ -859,6 +868,12 @@ function downloadToFile(url, dest, redirects = 0) {
       res.on("error", reject);
     });
     req.on("error", reject);
+    // Idle timeout: a silently stalled mirror would otherwise leave
+    // "下载中" pinned at 0% forever (no overall cap — large models on
+    // slow links legitimately take minutes of steady progress).
+    req.setTimeout(30_000, () => {
+      req.destroy(new Error("下载超时：网络长时间无响应"));
+    });
   });
 }
 

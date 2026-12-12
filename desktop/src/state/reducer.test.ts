@@ -287,6 +287,98 @@ describe("reducer: selection & provider config", () => {
     expect(state.defaultModelId).toBe("glm-5.2");
   });
 
+  it("activating a brand-new session clears the previous transcript/state (reconnect regression)", () => {
+    const withNode = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "u-1",
+        role: "user",
+        channel: "text",
+        delta: "旧会话内容",
+        at: 0,
+      },
+      {
+        type: "status_change",
+        sessionId: SESSION,
+        status: "running",
+        at: 1,
+      },
+    ]);
+    expect(withNode.nodes.length).toBeGreaterThan(0);
+    expect(withNode.runStartedAt).not.toBeNull();
+    const switched = reducer(withNode, {
+      type: "session_created",
+      sessionId: "s-new",
+      title: "workspace",
+      project: "workspace",
+      cwd: "C:\\w",
+      model: "m",
+      at: 2,
+      activate: true,
+    });
+    expect(switched.activeId).toBe("s-new");
+    expect(switched.nodes).toEqual([]);
+    expect(switched.runStartedAt).toBeNull();
+    expect(switched.todos).toEqual([]);
+    expect(switched.historyHasMore).toBe(false);
+  });
+
+  it("selecting an idle session drops the previous session's run clock and todos", () => {
+    let state = applyAll(boot(), [
+      {
+        type: "status_change",
+        sessionId: SESSION,
+        status: "running",
+        at: 5,
+      },
+      {
+        type: "todos_changed",
+        sessionId: SESSION,
+        todos: [{ content: "t", status: "pending" }],
+        at: 5,
+      },
+    ]);
+    expect(state.runStartedAt).toBe(5);
+    state = reducer(state, {
+      type: "session_created",
+      sessionId: "s-idle",
+      title: "idle",
+      project: "p",
+      cwd: "/ws",
+      model: "m",
+      at: 6,
+    });
+    state = reducer(state, { type: "ui/select_session", sessionId: "s-idle" });
+    expect(state.runStartedAt).toBeNull();
+    expect(state.todos).toEqual([]);
+  });
+
+  it("ui/reset clears terminal ids too (no dangling tabs)", () => {
+    let state = reducer(EMPTY_STATE, { type: "terminal_created", terminalId: "t-1", at: 0 });
+    state = reducer(state, { type: "ui/reset" });
+    expect(state.terminals).toEqual({});
+    expect(state.terminalIds).toEqual([]);
+    expect(state.activeTerminalId).toBeNull();
+  });
+
+  it("settleStreaming marks still-running tools aborted, not ok", async () => {
+    const { settleStreaming } = await import("./reducer");
+    const nodes = settleStreaming([
+      {
+        kind: "tool",
+        key: "k1",
+        callId: "c1",
+        name: "bash",
+        args: "{}",
+        output: "",
+        status: "running",
+        at: 0,
+      },
+    ]);
+    expect(nodes[0].kind === "tool" && nodes[0].status).toBe("aborted");
+  });
+
   it("ui/clear_nodes empties the timeline but keeps sessions", () => {
     const withNode = applyAll(boot(), [
       {

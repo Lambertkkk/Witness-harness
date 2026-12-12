@@ -42,17 +42,24 @@ export function Conversation() {
   // sentinel row) loads the next older page; scroll position is
   // preserved across the prepend so the reading point doesn't jump.
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const restoreHeightRef = useRef<number | null>(null);
   const loadOlder = useCallback(async () => {
     if (!state.historyHasMore || state.runStartedAt !== null) return;
+    // Synchronous in-flight guard: the IntersectionObserver and the
+    // sentinel button can both fire before React state updates, and
+    // two concurrent page loads would prepend the same slice twice.
+    if (loadingOlderRef.current) return;
     const el = ref.current;
     if (!el) return;
+    loadingOlderRef.current = true;
     setLoadingOlder(true);
     restoreHeightRef.current = el.scrollHeight;
     try {
       await adapter.loadOlderHistory?.();
     } finally {
+      loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
   }, [adapter, ref, state.historyHasMore, state.runStartedAt]);
@@ -85,7 +92,7 @@ export function Conversation() {
       <div
         ref={ref}
         onScroll={onScroll}
-        className="h-full overflow-y-auto scroll-smooth"
+        className="h-full overflow-y-auto"
         // Screen readers announce streamed updates politely.
         aria-live="polite"
         aria-relevant="additions text"

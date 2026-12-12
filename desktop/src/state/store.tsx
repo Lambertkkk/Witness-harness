@@ -129,7 +129,10 @@ function initialPrefs(): Prefs {
 }
 
 export function HarnessProvider({ children }: { children: ReactNode }) {
-  const prefs = useRef(initialPrefs());
+  // Lazy: useRef(initialPrefs()) would re-read+parse localStorage on
+  // every render (argument evaluated eagerly).
+  const prefs = useRef<Prefs | null>(null);
+  if (prefs.current === null) prefs.current = initialPrefs();
   const [state, dispatch] = useReducer(reducer, {
     ...EMPTY_STATE,
     theme: prefs.current.theme,
@@ -184,8 +187,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // Boot the single real transport once. Connection starts as "connecting"
   // and flips to "open" on the first session_created (handshake answered).
   useEffect(() => {
-    const adapter = buildAdapter();
-    adapterRef.current = adapter;
+    // Start the SAME instance already handed to consumers via context
+    // (created synchronously below): previously the first frame got a
+    // stub object with only start/stop, so any pre-connection
+    // sendPrompt/decide call would throw.
+    if (!adapterRef.current) adapterRef.current = buildAdapter();
+    const adapter = adapterRef.current;
     adapter.start((e) => emitRef.current(e));
     return () => {
       adapter.stop();
@@ -266,13 +273,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }, [state.sessions]);
 
+  if (!adapterRef.current) adapterRef.current = buildAdapter();
   const value = useMemo<HarnessContextValue>(
     () => ({
       state,
       dispatch,
-      adapter:
-        adapterRef.current ??
-        ({ kind: "real", start() {}, stop() {} } as unknown as HarnessAdapter),
+      adapter: adapterRef.current as HarnessAdapter,
     }),
     [state],
   );

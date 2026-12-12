@@ -1,5 +1,5 @@
 import { Check, Copy, ExternalLink, FileText, Pencil, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useHarness } from "../../state/store";
 import { IconButton } from "../../ui/primitives/IconButton";
@@ -57,13 +57,19 @@ export function PreviewPanel({
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // Request-sequence guard: rapid file clicks can resolve out of
+  // order; without it a slow read of file A could overwrite file B's
+  // preview (and then save A's content back into B).
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
     if (!path) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setFailed(false);
     setEditing(false);
     try {
       const result = await adapter.readFile?.(path, cwd);
+      if (seq !== loadSeqRef.current) return;
       if (!result) {
         setFailed(true);
         setData(null);
@@ -71,10 +77,11 @@ export function PreviewPanel({
         setData(result);
       }
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setFailed(true);
       setData(null);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [adapter, path, cwd]);
 
@@ -100,6 +107,12 @@ export function PreviewPanel({
 
   const save = async () => {
     if (!path) return;
+    // Defense in depth (the edit button is also hidden): a truncated
+    // read holds only the first chunk — saving it would shrink the file.
+    if (data?.truncated) {
+      toast.error("文件过大已截断，无法在预览中编辑保存");
+      return;
+    }
     setSaving(true);
     const ok = (await adapter.writeFile?.(path, cwd, draft).catch(() => false)) ?? false;
     setSaving(false);
@@ -146,7 +159,7 @@ export function PreviewPanel({
         }
         actions={
           <>
-            {data?.kind === "text" && !editing && (
+            {data?.kind === "text" && !data.truncated && !editing && (
               <IconButton label="编辑文件" icon={Pencil} iconSize="sm" onClick={() => { setDraft(data.content ?? ""); setEditing(true); }} />
             )}
             {editing && (

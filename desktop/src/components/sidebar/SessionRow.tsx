@@ -333,7 +333,7 @@ export function SessionRow({
                 )}
               </span>
             )}
-            {session.snippet && !editing && (
+            {session.snippet && highlightQuery && !editing && (
               <span className="truncate text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
                 {highlightedSnippet(session.snippet, highlightQuery)}
               </span>

@@ -1059,10 +1059,13 @@ function ModelPage({ open }: { open: boolean }) {
     const id = addProviderId || preset.id;
     const p = allProviders.find((x) => x.id === id);
     if (!p) return;
-    setApiKey(id, addKey.trim());
+    // Empty input must not wipe a stored key: setApiKey("") deletes.
+    // Only overwrite when the user actually typed a new key.
+    const trimmedKey = addKey.trim();
+    if (trimmedKey) setApiKey(id, trimmedKey);
     markProviderConfigured(id);
     changeProvider(id);
-    setApiKeyDraft(addKey.trim());
+    setApiKeyDraft(trimmedKey || getApiKey(id));
     setBaseURLDraft(addBaseURL.trim());
     setExpandedProvider(id);
     setAddOpen(false);
@@ -1551,8 +1554,17 @@ function RulesPage({
                 size="sm"
                 className="shrink-0"
                 onClick={async () => {
-                  await adapter.revokeApprovalRule?.(rule.key);
-                  onRevoke(rule.key);
+                  try {
+                    const ok = await adapter.revokeApprovalRule?.(rule.key);
+                    if (ok === true) {
+                      onRevoke(rule.key);
+                      toast.success("已撤销该规则");
+                    } else {
+                      toast.error("撤销失败，规则仍在生效");
+                    }
+                  } catch {
+                    toast.error("撤销失败，规则仍在生效");
+                  }
                 }}
               >
                 撤销

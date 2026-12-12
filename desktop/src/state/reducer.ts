@@ -29,8 +29,6 @@ export type UiAction =
   | { type: "ui/remove_annotation"; path: string; index: number }
   | { type: "ui/clear_annotations" }
   | { type: "ui/toggle_sidebar" }
-  | { type: "ui/set_status_filter"; status: SessionStatus | null }
-  | { type: "ui/set_project_filter"; project: string | null }
   | { type: "ui/pin_session"; sessionId: string; pinned: boolean }
   | { type: "ui/archive_session"; sessionId: string; archived: boolean }
   | { type: "ui/rename_session"; sessionId: string; title: string }
@@ -95,6 +93,37 @@ function isHarnessEvent(action: Action): action is HarnessEvent {
   return !action.type.startsWith("ui/");
 }
 
+/**
+ * Per-active-session view state that must never leak across a session
+ * switch: transcript, run clock, todos, queued annotations, history
+ * paging and last-usage meters. Used wherever the active session
+ * changes (select, activate-new-session, clear, reset) — previously
+ * each site cleared a different subset, so e.g. switching away from a
+ * running session left the new session showing "运行中" forever.
+ */
+function sessionViewReset(): Pick<
+  AppState,
+  | "nodes"
+  | "runStartedAt"
+  | "todos"
+  | "annotations"
+  | "historyTotal"
+  | "historyHasMore"
+  | "historyOldest"
+  | "lastUsage"
+> {
+  return {
+    nodes: [],
+    runStartedAt: null,
+    todos: [],
+    annotations: {},
+    historyTotal: 0,
+    historyHasMore: false,
+    historyOldest: null,
+    lastUsage: null,
+  };
+}
+
 export function reducer(state: AppState, action: Action): AppState {
   if (!isHarnessEvent(action)) return uiReducer(state, action);
 
@@ -144,6 +173,12 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       return {
         ...state,
+        // Activating a brand-new session (incl. server-reconnect
+        // handshake, which mints a fresh id) must not inherit the
+        // previous session's transcript/state under the new id.
+        ...(action.activate && state.activeId !== action.sessionId
+          ? sessionViewReset()
+          : {}),
         sessions: {
           ...state.sessions,
           [action.sessionId]: {
@@ -569,7 +604,19 @@ function uiReducer(state: AppState, action: UiAction): AppState {
         state.sessions[action.sessionId]?.unread === true
           ? patchSession(state, action.sessionId, { unread: false })
           : state;
-      return { ...cleared, activeId: action.sessionId, nodes: [], lastUsage: null };
+      const target = cleared.sessions[action.sessionId];
+      return {
+        ...cleared,
+        ...sessionViewReset(),
+        activeId: action.sessionId,
+        // A still-running target keeps a run clock (its own start is
+        // unknown here; updatedAt is the least-wrong anchor). An idle
+        // target must not inherit the previous session's clock/todos.
+        runStartedAt:
+          target?.status === "running"
+            ? (state.runStartedAt ?? target.updatedAt)
+            : null,
+      };
     }
 
     case "ui/set_connection":
@@ -628,12 +675,6 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/toggle_sidebar":
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };
-
-    case "ui/set_status_filter":
-      return { ...state, statusFilter: action.status };
-
-    case "ui/set_project_filter":
-      return { ...state, projectFilter: action.project };
 
     case "ui/pin_session":
       return patchSession(state, action.sessionId, { pinned: action.pinned });
@@ -728,16 +769,15 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       return { ...state, nodes: settleStreaming(state.nodes), runStartedAt: null };
 
     case "ui/clear_nodes":
-      return { ...state, nodes: [], runStartedAt: null };
+      return { ...state, ...sessionViewReset() };
 
     case "ui/reset":
       return {
         ...state,
-        nodes: [],
+        ...sessionViewReset(),
         terminals: {},
-        historyTotal: 0,
-        historyHasMore: false,
-        historyOldest: null,
+        terminalIds: [],
+        activeTerminalId: null,
       };
 
     default:
@@ -745,14 +785,20 @@ function uiReducer(state: AppState, action: UiAction): AppState {
   }
 }
 
-/** Freeze streaming flags when a run ends so the caret disappears. */
+/**
+ * Freeze streaming flags when a run ends so the caret disappears.
+ * A tool still "running" at settle time never reported its outcome
+ * (cancelled/interrupted) — mark it aborted, NOT ok: showing ✓ for a
+ * write whose result is unknown is exactly the false certainty to
+ * avoid. (Normal completion already landed via tool_call_end.)
+ */
 export function settleStreaming(nodes: ConversationNode[]): ConversationNode[] {
   return nodes.map((n) => {
     if (n.kind === "assistant" || n.kind === "reasoning") {
       return n.streaming ? { ...n, streaming: false } : n;
     }
     if (n.kind === "tool" && n.status === "running") {
-      return { ...n, status: "ok" as const };
+      return { ...n, status: "aborted" as const };
     }
     return n;
   });

@@ -30,7 +30,7 @@ export function TopBar({
     let alive = true;
     setBranch(null);
     adapter
-      .getGitBranch?.()
+      .getGitBranch?.(cwdKey || undefined)
       .then((b) => {
         if (alive) setBranch(b);
       })

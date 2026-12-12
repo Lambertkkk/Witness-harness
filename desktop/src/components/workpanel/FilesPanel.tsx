@@ -75,7 +75,7 @@ export function FilesPanel({ onLeafClick }: { onLeafClick?: (path: string) => vo
   useEffect(() => {
     let alive = true;
     adapter
-      .listFiles?.()
+      .listFiles?.(session?.cwd)
       .then((f) => {
         if (alive && f.length) setAllFiles(f);
       })

@@ -411,8 +411,6 @@ export interface AppState {
    *  so the shell opens the browser panel (see App effect). */
   browserOpenSeq: number;
   /** Sidebar filter: null means "all". */
-  statusFilter: SessionStatus | null;
-  projectFilter: string | null;
   /** UI prefs. */
   theme:
     | "dark"
@@ -499,8 +497,6 @@ export const EMPTY_STATE: AppState = {
   activeTerminalId: null,
   browserOpenSeq: 0,
   browserAutoOpen: false,
-  statusFilter: null,
-  projectFilter: null,
   theme: "light",
   density: "comfortable",
   proseSize: "md",

@@ -32,9 +32,9 @@ export interface AdapterCommands {
   /** Workspace file search for @-mentions; absent = no picker data. */
   searchFiles?(query: string): Promise<FileAttachment[]>;
   /** Workspace file list for the Files panel tree; absent = diff-only tree. */
-  listFiles?(): Promise<string[]>;
+  listFiles?(cwd?: string): Promise<string[]>;
   /** Current git branch of the workspace, or null outside a repo. */
-  getGitBranch?(): Promise<string | null>;
+  getGitBranch?(cwd?: string): Promise<string | null>;
   /** Persisted always-allow approval rules (Settings management). */
   listApprovalRules?(): Promise<ApprovalRule[]>;
   revokeApprovalRule?(key: string): Promise<boolean>;

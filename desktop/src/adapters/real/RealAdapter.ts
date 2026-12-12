@@ -232,6 +232,19 @@ export function mapUpdate(
     case "approval_request":
       break; // handled by the dedicated server request, which carries an id
 
+    case "approval_timeout":
+      // Server auto-declined an unanswered approval (5-min timeout or
+      // cancel): resolve the card locally so its buttons go inert
+      // instead of silently answering a dead request.
+      out.push({
+        type: "approval_resolved",
+        sessionId,
+        approvalId: String(update.approvalId ?? ""),
+        decision: "decline",
+        at,
+      });
+      break;
+
     case "turn_end":
     case "agent_end": {
       const reason = String(update.reason ?? "completed");
@@ -334,7 +347,10 @@ export class RealAdapter implements HarnessAdapter {
     events: HarnessEvent[];
     ids: MessageAssembler;
   } | null = null;
-  private pending = new Map<string | number, (m: RpcMessage) => void>();
+  private pending = new Map<
+    string | number,
+    { resolve: (m: RpcMessage) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   private nextId = 1;
   private approvalIds = new Map<string, string>(); // callId -> rpc id
   private unlisten: (() => void) | null = null;
@@ -415,8 +431,9 @@ export class RealAdapter implements HarnessAdapter {
     this.reconnectTimer = null;
     // Settle outstanding requests so callers don't sit on a 15s timeout after
     // a transport swap; treat them as cancelled rather than hanging.
-    for (const [, resolve] of this.pending) {
-      resolve({ error: { code: -1, message: "adapter stopped" } });
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.resolve({ error: { code: -1, message: "adapter stopped" } });
     }
     this.pending.clear();
     this.emit = null;
@@ -897,16 +914,16 @@ export class RealAdapter implements HarnessAdapter {
     return (m.result as { ok?: unknown } | undefined)?.ok === true;
   }
 
-  async listFiles(): Promise<string[]> {
+  async listFiles(cwd?: string): Promise<string[]> {
     if (!window.witness) return [];
-    const m = await this.request("witness/files/list", {});
+    const m = await this.request("witness/files/list", cwd ? { cwd } : {});
     const files = (m.result as { files?: unknown } | undefined)?.files;
     return Array.isArray(files) ? files.filter((f): f is string => typeof f === "string") : [];
   }
 
-  async getGitBranch(): Promise<string | null> {
+  async getGitBranch(cwd?: string): Promise<string | null> {
     if (!window.witness) return null;
-    const m = await this.request("witness/git/branch", {});
+    const m = await this.request("witness/git/branch", cwd ? { cwd } : {});
     const branch = (m.result as { branch?: unknown } | undefined)?.branch;
     return typeof branch === "string" && branch ? branch : null;
   }
@@ -1123,8 +1140,9 @@ export class RealAdapter implements HarnessAdapter {
   /** Server process exited mid-session: settle pending calls and re-handshake with backoff. */
   private onServerExit(): void {
     if (this.stopped) return;
-    for (const [, resolve] of this.pending) {
-      resolve({ error: { code: -1, message: "server exited" } });
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.resolve({ error: { code: -1, message: "server exited" } });
     }
     this.pending.clear();
     this.sessionId = null;
@@ -1236,13 +1254,14 @@ export class RealAdapter implements HarnessAdapter {
   private request(method: string, params: unknown, timeoutMs = 15000): Promise<RpcMessage> {
     const id = this.nextId++;
     return new Promise((resolve) => {
-      this.pending.set(id, resolve);
-      window.witness?.send(JSON.stringify({ id, method, params }));
-      // Never hang the UI on a lost reply. Handshake calls pass a short
-      // timeout so a dead server surfaces in seconds, not 15s per round.
-      setTimeout(() => {
+      // Timer is cleared on response (below) — previously every RPC
+      // left a live 15s timer behind, which stacked up under
+      // per-keystroke terminal traffic.
+      const timer = setTimeout(() => {
         if (this.pending.delete(id)) resolve({ error: { code: -1, message: "timeout" } });
       }, timeoutMs);
+      this.pending.set(id, { resolve, timer });
+      window.witness?.send(JSON.stringify({ id, method, params }));
     });
   }
 
@@ -1256,10 +1275,11 @@ export class RealAdapter implements HarnessAdapter {
 
     // Response to one of our requests.
     if (msg.id !== undefined && msg.method === undefined) {
-      const cb = this.pending.get(msg.id);
-      if (cb) {
+      const entry = this.pending.get(msg.id);
+      if (entry) {
         this.pending.delete(msg.id);
-        cb(msg);
+        clearTimeout(entry.timer);
+        entry.resolve(msg);
       }
       return;
     }
