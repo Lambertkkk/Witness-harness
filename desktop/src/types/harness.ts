@@ -93,6 +93,9 @@ export type HarnessEvent =
       summary: string;
       durationMs: number;
       at: number;
+      /** Line-diff stats for write_file/edit_file ("+N −M" file rows). */
+      linesAdded?: number;
+      linesRemoved?: number;
     }
   | {
       type: "approval_request";
@@ -308,6 +311,9 @@ export interface ToolNode {
   status: ToolStatus;
   durationMs?: number;
   summary?: string;
+  /** Line-diff stats (write_file/edit_file only). */
+  linesAdded?: number;
+  linesRemoved?: number;
   at: number;
 }
 

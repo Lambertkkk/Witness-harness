@@ -340,6 +340,8 @@ export function reducer(state: AppState, action: Action): AppState {
                 status,
                 summary: action.summary,
                 durationMs: action.durationMs,
+                linesAdded: action.linesAdded,
+                linesRemoved: action.linesRemoved,
               }
             : n,
         ),

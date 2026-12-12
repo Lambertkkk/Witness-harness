@@ -85,7 +85,7 @@ export function ReasoningBlock({
       </button>
 
       {showBody && (
-        <div className="mb-1 ml-2 mt-0.5 border-l border-[var(--color-line)] pl-3 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-secondary)]">
+        <div className="mb-1 ml-6 mt-0.5 text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-secondary)]">
           <p className="m-0 whitespace-pre-wrap break-words">{preview}</p>
         </div>
       )}

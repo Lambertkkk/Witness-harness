@@ -220,6 +220,12 @@ export function mapUpdate(
         summary: String(update.summary ?? ""),
         durationMs: Number(update.durationMs ?? 0),
         at,
+        ...(typeof update.linesAdded === "number"
+          ? { linesAdded: update.linesAdded }
+          : {}),
+        ...(typeof update.linesRemoved === "number"
+          ? { linesRemoved: update.linesRemoved }
+          : {}),
       });
       break;
 
