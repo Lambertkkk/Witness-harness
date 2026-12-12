@@ -402,3 +402,52 @@ describe("reducer: terminals", () => {
     expect(closed).toBe(EMPTY_STATE);
   });
 });
+
+describe("reducer: sent images in history", () => {
+  it("keeps image attachments on user nodes and merges them across folded deltas", () => {
+    const state = applyAll(boot(), [
+      {
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "u-1",
+        role: "user",
+        channel: "text",
+        delta: "看图",
+        at: 0,
+        attachments: [
+          { path: "shots/a.png", name: "a.png", kind: "image" },
+        ],
+      },
+      {
+        // Consecutive replay chunk folds into the same node; its
+        // attachment must merge in, not drop.
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "u-2",
+        role: "user",
+        channel: "text",
+        delta: "还有这张",
+        at: 1,
+        attachments: [
+          {
+            path: "image-1.png",
+            name: "图片 1",
+            kind: "image",
+            dataUrl: "data:image/png;base64,QUJD",
+          },
+        ],
+      },
+    ]);
+    const users = state.nodes.filter((n) => n.kind === "user");
+    expect(users).toHaveLength(1);
+    const u = users[0];
+    expect(u.kind === "user" && u.text).toBe("看图\n\n还有这张");
+    expect(u.kind === "user" && u.attachments).toHaveLength(2);
+    // Relative live path resolved against the session cwd (C:\w).
+    expect(u.kind === "user" && u.attachments[0].path).toBe("C:\\w/shots/a.png");
+    // Inline replay bytes pass through untouched.
+    expect(u.kind === "user" && u.attachments[1].dataUrl).toBe(
+      "data:image/png;base64,QUJD",
+    );
+  });
+});

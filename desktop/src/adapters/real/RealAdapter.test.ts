@@ -39,6 +39,40 @@ describe("mapUpdate", () => {
     expect(out[0]).toMatchObject({ type: "message_delta", role: "user", delta: "历史问题" });
   });
 
+  it("keeps sent images on replayed user messages as data-URL attachments", () => {
+    const ids = new MessageAssembler();
+    const out = mapUpdate(
+      S,
+      {
+        type: "user_message",
+        text: "看这张图",
+        images: [{ data: "QUJD", mimeType: "image/png" }],
+      },
+      6,
+      ids,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({
+      type: "message_delta",
+      role: "user",
+      delta: "看这张图",
+      attachments: [
+        { kind: "image", name: "图片 1", dataUrl: "data:image/png;base64,QUJD" },
+      ],
+    });
+    // Image-only messages still emit (empty text, image attached).
+    const imgOnly = mapUpdate(
+      S,
+      { type: "user_message", text: "", images: [{ data: "QUJD", mimeType: "image/jpeg" }] },
+      7,
+      ids,
+    );
+    expect(imgOnly).toHaveLength(1);
+    expect(imgOnly[0]).toMatchObject({
+      attachments: [{ dataUrl: "data:image/jpeg;base64,QUJD" }],
+    });
+  });
+
   it("ignores approval_request updates (handled by the dedicated request)", () => {
     const ids = new MessageAssembler();
     expect(mapUpdate(S, { type: "approval_request" }, 1, ids)).toEqual([]);

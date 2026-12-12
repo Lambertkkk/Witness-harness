@@ -72,6 +72,9 @@ export type HarnessEvent =
       channel: MessageChannel;
       delta: string;
       at: number;
+      /** User-message attachments (live optimistic echo + history
+       *  replay), rendered as chips/thumbnails on the user node. */
+      attachments?: FileAttachment[];
     }
   | {
       type: "tool_call_start";
@@ -249,6 +252,9 @@ export interface FileAttachment {
   path: string;
   name: string;
   kind: "file" | "folder" | "image";
+  /** Inline image bytes (history replay from the session log, where
+   *  the original file path may no longer exist). */
+  dataUrl?: string;
 }
 
 export interface TextBlock {

@@ -133,8 +133,32 @@ export function mapUpdate(
 
     case "user_message": {
       // History replay (session/resume): one full user message per update.
+      // Images ride along as data URLs so sent pictures stay visible
+      // in the transcript after a restart.
       const text = String(update.text ?? "");
-      if (text) {
+      const rawImages = Array.isArray(update.images) ? update.images : [];
+      const attachments = rawImages.flatMap((im, i) => {
+        const o = im as Record<string, unknown>;
+        const data = String(o.data ?? "");
+        if (!data) return [];
+        const mime = String(o.mimeType ?? "image/png");
+        const ext = mime.includes("jpeg")
+          ? "jpg"
+          : mime.includes("webp")
+            ? "webp"
+            : mime.includes("gif")
+              ? "gif"
+              : "png";
+        return [
+          {
+            path: `image-${i + 1}.${ext}`,
+            name: `图片 ${i + 1}`,
+            kind: "image" as const,
+            dataUrl: `data:${mime};base64,${data}`,
+          },
+        ];
+      });
+      if (text || attachments.length) {
         out.push({
           type: "message_delta",
           sessionId,
@@ -143,6 +167,7 @@ export function mapUpdate(
           channel: "text",
           delta: text,
           at,
+          ...(attachments.length ? { attachments } : {}),
         });
       }
       break;
@@ -406,10 +431,9 @@ export class RealAdapter implements HarnessAdapter {
       messageId: `m-user-${Date.now()}`,
       role: "user",
       channel: "text",
-      delta: attachments.length
-        ? `${text}\n\n(附带 ${attachments.map((a) => a.name).join(", ")})`
-        : text,
+      delta: text,
       at: Date.now(),
+      ...(attachments.length ? { attachments } : {}),
     });
     // Non-image attachments travel as path references (the model reads
     // them through its file tools). Images travel as server-resolved

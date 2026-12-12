@@ -231,19 +231,49 @@ export function reducer(state: AppState, action: Action): AppState {
         // Consecutive user deltas fold into the last node (replay chunks);
         // separate them readably instead of concatenating mid-sentence.
         if (last?.kind === "user") {
-          const sep = last.text.endsWith("\n") ? "" : "\n\n";
+          const sep = last.text.endsWith("\n") || !last.text || !action.delta ? "" : "\n\n";
+          const extra = (action.attachments ?? []).map((a) => {
+            const cwd0 = state.sessions[action.sessionId]?.cwd ?? "";
+            if (
+              a.dataUrl ||
+              !cwd0 ||
+              /^[a-zA-Z]:[\\/]/.test(a.path) ||
+              a.path.startsWith("/")
+            ) {
+              return a;
+            }
+            return { ...a, path: `${cwd0.replace(/[\\/]+$/, "")}/${a.path}` };
+          });
           return {
             ...state,
-            nodes: [...nodes.slice(0, -1), { ...last, text: last.text + sep + action.delta }],
+            nodes: [
+              ...nodes.slice(0, -1),
+              {
+                ...last,
+                text: last.text + sep + action.delta,
+                attachments: extra.length
+                  ? [...last.attachments, ...extra]
+                  : last.attachments,
+              },
+            ],
           };
         }
+        // Resolve workspace-relative attachment paths against the
+        // session cwd so thumbs/reveal keep working after restart.
+        const sessionCwd = state.sessions[action.sessionId]?.cwd ?? "";
+        const resolved = (action.attachments ?? []).map((a) => {
+          if (a.dataUrl || !sessionCwd || /^[a-zA-Z]:[\\/]/.test(a.path) || a.path.startsWith("/")) {
+            return a;
+          }
+          return { ...a, path: `${sessionCwd.replace(/[\\/]+$/, "")}/${a.path}` };
+        });
         return {
           ...state,
           nodes: pushNode(settleEndedBlocks(nodes, { assistant: true }), {
             kind: "user",
             key: nextKey("user"),
             text: action.delta,
-            attachments: [],
+            attachments: resolved,
             at: action.at,
           }),
         };
@@ -638,7 +668,22 @@ function uiReducer(state: AppState, action: UiAction): AppState {
     case "ui/clear_annotations":
       return { ...state, annotations: {} };
 
-    case "ui/optimistic_user":
+    case "ui/optimistic_user": {
+      // Resolve relative attachment paths against the active session
+      // cwd so a just-sent image thumb loads before any replay.
+      const cwd =
+        (state.activeId ? state.sessions[state.activeId]?.cwd : undefined) ?? "";
+      const resolved = action.attachments.map((a) => {
+        if (
+          a.dataUrl ||
+          !cwd ||
+          /^[a-zA-Z]:[\\/]/.test(a.path) ||
+          a.path.startsWith("/")
+        ) {
+          return a;
+        }
+        return { ...a, path: `${cwd.replace(/[\\/]+$/, "")}/${a.path}` };
+      });
       return {
         ...state,
         nodes: [
@@ -647,12 +692,13 @@ function uiReducer(state: AppState, action: UiAction): AppState {
             kind: "user",
             key: nextKey("user"),
             text: action.text,
-            attachments: action.attachments,
+            attachments: resolved,
             at: Date.now(),
           },
         ],
         runStartedAt: Date.now(),
       };
+    }
 
     case "ui/resolve_approval":
       return {
