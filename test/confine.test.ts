@@ -20,6 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { confinePath } from "../src/tools/helpers.js";
+import { lineDiffStats } from "../src/tools/filesystem.js";
 import { loadConfig } from "../src/core/config.js";
 import type { Config } from "../src/core/types.js";
 
@@ -118,6 +119,18 @@ describe("confinePath symlink containment (ADR 0029)", () => {
     expect(() => confinePath(join(outside, ".env"), off, { readOnly: true })).toThrow(
       /敏感凭据/,
     );
+  });
+
+  it("lineDiffStats: new files are all additions, edits count both sides", () => {
+    expect(lineDiffStats("", "a\nb\nc")).toEqual({ linesAdded: 3, linesRemoved: 0 });
+    expect(lineDiffStats("a\nb\nc", "a\nx\nc\nd")).toEqual({
+      linesAdded: 2,
+      linesRemoved: 1,
+    });
+    expect(lineDiffStats("same\nsame", "same\nsame")).toEqual({
+      linesAdded: 0,
+      linesRemoved: 0,
+    });
   });
 
   it("REGRESSION: does not actually write outside the workspace", () => {

@@ -19,6 +19,7 @@ import { TraeAdapter } from "../llm/trae.js";
 import { WorkbuddyAdapter } from "../llm/workbuddy.js";
 import { buildSymbolMap } from "../core/symbols.js";
 import { normalizeModelId } from "../core/models.js";
+import { lineDiffStats } from "../tools/filesystem.js";
 import type { ApprovalPolicy } from "./approval-policy.js";
 import {
   listPlugins,
@@ -562,6 +563,42 @@ export class LiveSession {
     const start = Math.max(0, end - cap);
     const messages = all.slice(start, end);
 
+    // Line-diff stats per tool call for history replay (live runs carry
+    // them on tool_end; the log doesn't persist details). Rebuilt by
+    // walking the log from the top so overwrites diff against the
+    // content held at that point, even when this page starts mid-file.
+    const replayStats = new Map<string, { linesAdded: number; linesRemoved: number }>();
+    {
+      const contents = new Map<string, string>();
+      for (const pm of all.slice(0, end)) {
+        if (pm.role !== "assistant") continue;
+        for (const tc of pm.tool_calls ?? []) {
+          let a: Record<string, unknown>;
+          try {
+            a = JSON.parse(tc.arguments || "{}") as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          const path = typeof a.path === "string" ? a.path : "";
+          if (!path) continue;
+          if (tc.name === "write_file" && typeof a.content === "string") {
+            const stats = lineDiffStats(contents.get(path) ?? "", a.content);
+            if (stats) replayStats.set(String(tc.id), stats);
+            contents.set(path, a.content);
+          } else if (
+            tc.name === "edit_file" &&
+            typeof a.old_string === "string" &&
+            typeof a.new_string === "string"
+          ) {
+            const stats = lineDiffStats(a.old_string, a.new_string);
+            if (stats) replayStats.set(String(tc.id), stats);
+            const prev = contents.get(path);
+            if (prev) contents.set(path, prev.replace(a.old_string, a.new_string));
+          }
+        }
+      }
+    }
+
     for (const m of messages) {
       if (m.role === "user") {
         const text = textOf(m.content).trim();
@@ -595,6 +632,7 @@ export class LiveSession {
           });
           const summary = toolResults.get(String(tc.id)) ?? "";
           const ok = !/(^|\n)\s*(Error|error)[:\s]/.test(summary);
+          const stats = ok ? replayStats.get(String(tc.id)) : undefined;
           this.notify("session/update", {
             update: {
               type: "tool_end",
@@ -602,6 +640,7 @@ export class LiveSession {
               ok,
               summary: summary.slice(0, 2000),
               durationMs: 0,
+              ...(stats ? { linesAdded: stats.linesAdded, linesRemoved: stats.linesRemoved } : {}),
             },
           });
           // Rebuild the end-of-turn deliverable card the live run

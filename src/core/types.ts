@@ -217,6 +217,9 @@ export type StreamEvent =
       name: string;
       ok: boolean;
       summary: string;
+      /** Line-diff stats for write_file/edit_file results (UI "+N −M"). */
+      linesAdded?: number;
+      linesRemoved?: number;
     }
   | { type: "approval_request"; callId: CallId; name: string; reason: string }
   | {

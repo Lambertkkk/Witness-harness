@@ -42,6 +42,33 @@ const editFileSchema = z.object({
   new_string: z.string().describe("替换后的新文本"),
 });
 
+/**
+ * Approximate line-diff stats for the "+N −M" UI affordance: multiset
+ * intersection of old/new lines (moved lines count as both). Capped
+ * input size — beyond it, no stats (undefined) rather than a slow diff.
+ */
+export function lineDiffStats(
+  oldText: string,
+  newText: string,
+): { linesAdded: number; linesRemoved: number } | undefined {
+  const CAP = 2_000_000;
+  if (oldText.length > CAP || newText.length > CAP) return undefined;
+  const split = (t: string) => (t.length === 0 ? [] : t.split(/\r?\n/));
+  const oldLines = split(oldText);
+  const newLines = split(newText);
+  const counts = new Map<string, number>();
+  for (const l of oldLines) counts.set(l, (counts.get(l) ?? 0) + 1);
+  let common = 0;
+  for (const l of newLines) {
+    const c = counts.get(l) ?? 0;
+    if (c > 0) {
+      common++;
+      counts.set(l, c - 1);
+    }
+  }
+  return { linesAdded: newLines.length - common, linesRemoved: oldLines.length - common };
+}
+
 const globSchema = z.object({
   pattern: z.string().describe('glob 模式，例如 "src/**/*.ts"'),
   path: z.string().optional().describe("搜索根目录，默认工作区"),
@@ -503,13 +530,21 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         const isNew = !existsSync(file);
         const rel = toRel(file, cfg);
         const isHarnessOwn = rel.split(/[\\/]/)[0] === ".harness";
+        let oldText = "";
+        if (!isNew) {
+          try {
+            oldText = readFileSync(file, "utf8");
+          } catch {
+            oldText = "";
+          }
+        }
         ensureParentDir(file);
         writeFileSync(file, a.content, "utf8");
         ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
         if (isNew && !isHarnessOwn) ctx.onFileCreated?.(rel);
         return {
           content: `已写入 ${toRel(file, cfg)}（${a.content.length} 字符）`,
-          details: { path: file },
+          details: { path: file, ...(lineDiffStats(oldText, a.content) ?? {}) },
         };
       }, ctx.signal);
     },
@@ -582,7 +617,10 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
         const snippet = formatEditSnippet(newText, found.index, a.new_string.length);
         return {
           content: `已修改 ${toRel(file, cfg)}${note}\n${snippet}`,
-          details: { path: file },
+          details: {
+            path: file,
+            ...(lineDiffStats(a.old_string, a.new_string) ?? {}),
+          },
         };
       }, ctx.signal);
     },

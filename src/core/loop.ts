@@ -1149,6 +1149,10 @@ export class AgentLoop {
         name: c.name,
         ok,
         summary: toolSummary(c.name, { content, isError: !ok }, this.cfg),
+        ...(typeof meta.linesAdded === "number" ? { linesAdded: meta.linesAdded } : {}),
+        ...(typeof meta.linesRemoved === "number"
+          ? { linesRemoved: meta.linesRemoved }
+          : {}),
       });
 
       return {
