@@ -204,15 +204,31 @@ const DELIVERABLE_EXTS = new Set([
 
 const COLLAPSED_LIMIT = 3;
 
+/** Final-product check shared with Conversation's summary-bar stats. */
+export function isDeliverablePath(p: string): boolean {
+  return DELIVERABLE_EXTS.has(extOf(p));
+}
+
+/** QA screenshots (computer/browser tools) are intermediate evidence,
+ *  never deliverables — the inline tool row already represents them. */
+function isScreenshotPath(p: string): boolean {
+  return (
+    /[\\/]\.harness[\\/]screenshots[\\/]/i.test(p) ||
+    /[\\/]screenshots[\\/]browser-/i.test(p)
+  );
+}
+
 /**
  * Inline deliverable card(s) at the end of a turn: type icon, name,
  * and the file's first line as a subtitle (mirrors the reference
  * client's end-of-turn file card). Clicking previews; right-click
  * offers preview / open-with-default / reveal / copy-path.
  *
- * Display policy: final products first; intermediate files fold
- * behind an expander (files are never deleted — the fold is purely
- * presentational, the scripts stay on disk as the run's evidence).
+ * Display policy: only final products get cards. Bursts with no
+ * deliverable render nothing (intermediates already showed inline
+ * as tool rows); when a deliverable exists, intermediates from the
+ * same burst fold behind an expander — presentational only, files
+ * are never deleted.
  */
 export function FilesCardList({
   paths,
@@ -224,18 +240,21 @@ export function FilesCardList({
   stats?: { added: number; removed: number; count: number };
 }) {
   const [expanded, setExpanded] = useState(false);
-  const clean = [...new Set(paths.filter((p) => p.trim().length > 0))];
+  const clean = [
+    ...new Set(paths.filter((p) => p.trim().length > 0 && !isScreenshotPath(p))),
+  ];
   if (clean.length === 0) return null;
   const deliverables = clean.filter((p) => DELIVERABLE_EXTS.has(extOf(p)));
-  const ordered =
-    deliverables.length > 0
-      ? [...deliverables, ...clean.filter((p) => !DELIVERABLE_EXTS.has(extOf(p)))]
-      : clean;
-  const visible = expanded
-    ? ordered
-    : deliverables.length > 0
-      ? deliverables
-      : ordered.slice(0, COLLAPSED_LIMIT);
+  // No final product in this burst → no card at all. Intermediate
+  // files (scripts, dumps, screenshots) already appear inline as
+  // tool rows where they were created; a big end-of-turn card for
+  // them is exactly the repeated popup the user asked to remove.
+  if (deliverables.length === 0) return null;
+  const ordered = [
+    ...deliverables,
+    ...clean.filter((p) => !DELIVERABLE_EXTS.has(extOf(p))),
+  ];
+  const visible = expanded ? ordered : deliverables;
   const hiddenCount = ordered.length - visible.length;
   return (
     <div className="flex w-full max-w-3xl flex-col gap-1.5">
@@ -270,9 +289,7 @@ export function FilesCardList({
           onClick={() => setExpanded(true)}
           className="self-start rounded-[var(--radius-chip)] px-1.5 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-secondary)]"
         >
-          {deliverables.length > 0
-            ? `还有 ${hiddenCount} 个中间文件，展开查看`
-            : `还有 ${hiddenCount} 个文件，展开查看`}
+          {`还有 ${hiddenCount} 个中间文件，展开查看`}
         </button>
       )}
       {expanded && ordered.length > COLLAPSED_LIMIT && (

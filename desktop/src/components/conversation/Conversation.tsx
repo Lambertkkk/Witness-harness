@@ -12,7 +12,7 @@ import { AssistantMessage } from "./AssistantMessage";
 import { ErrorCard } from "./ErrorCard";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCallRow, iconFor, summarizeArgs } from "./ToolCallRow";
-import { FilesCard, FilesCardList } from "./FilesCard";
+import { FilesCard, FilesCardList, isDeliverablePath } from "./FilesCard";
 import { UserMessage } from "./UserMessage";
 import { Welcome } from "../Welcome";
 
@@ -404,7 +404,11 @@ function renderItems(
           (nd.name === "write_file" || nd.name === "edit_file") &&
           nd.status === "ok"
         ) {
-          segPaths.add(summarizeArgs(nd.name, nd.args));
+          // Summary-bar totals/count describe the final products only;
+          // intermediate scripts have their own inline rows.
+          const p = summarizeArgs(nd.name, nd.args);
+          if (!isDeliverablePath(p)) continue;
+          segPaths.add(p);
           if (typeof nd.linesAdded === "number") {
             hasStats = true;
             segAdded += nd.linesAdded;
