@@ -161,6 +161,12 @@ export class LiveSession {
     return this.running;
   }
 
+  /** Workspace root attachment paths resolve against (`@` mentions
+   *  arrive workspace-relative; the server process cwd is unrelated). */
+  get cwd(): string {
+    return this.cfg.workspaceRoot || this.cfg.cwd;
+  }
+
   /** Emit a protocol notification with a monotonic per-session seq. */
   private notify(method: string, params: Record<string, unknown> = {}): void {
     this.writer.notify(method, { sessionId: this.id, seq: ++this.seq, ...params });

@@ -396,6 +396,49 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(upd.images).toEqual([{ data: "QUJD", mimeType: "image/png" }]);
   });
 
+  it("resolves workspace-relative image attachment paths on prompt", async () => {
+    scenario = "simple";
+    // `@` mentions arrive workspace-relative; resolving them against
+    // the server process cwd used to drop the image silently.
+    writeFileSync(join(dir, "rel-shot.png"), Buffer.from("RELBYTES"));
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: {
+        sessionId,
+        text: "相对路径的图",
+        attachments: [{ kind: "image", path: "rel-shot.png" }],
+      },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId },
+    });
+    const joined = JSON.stringify(second.outbound);
+    const expected = Buffer.from("RELBYTES").toString("base64");
+    expect(joined).toContain(expected);
+    expect(joined).toContain("相对路径的图");
+  });
+
   it("auto-names a new session after the first exchange", async () => {
     scenario = "simple";
     const first = makeAdapter(cfg());

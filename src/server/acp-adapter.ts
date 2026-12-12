@@ -32,7 +32,7 @@ import {
 } from "./extensions.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join } from "node:path";
+import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 
 const PROTOCOL_VERSION = 1;
@@ -64,7 +64,13 @@ const MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024;
  * Oversized/unsupported files are dropped silently — the path text in
  * the prompt still tells the model where they are.
  */
-function resolvePromptAttachments(raw: unknown[] | undefined): ContentBlock[] | undefined {
+function resolvePromptAttachments(
+  raw: unknown[] | undefined,
+  /** Session workspace root: relative attachment paths (`@` mentions,
+   *  workspace-relative picks) resolve against it, never the server
+   *  process cwd — resolving against cwd silently dropped them. */
+  baseDir?: string,
+): ContentBlock[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const blocks: ContentBlock[] = [];
   for (const item of raw) {
@@ -83,13 +89,20 @@ function resolvePromptAttachments(raw: unknown[] | undefined): ContentBlock[] | 
     const filePath = rec["path"];
     const mimeType = IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()];
     if (!mimeType) continue;
-    try {
-      const stat = statSync(filePath);
-      if (!stat.isFile() || stat.size > MAX_ATTACHMENT_IMAGE_BYTES) continue;
-      const data = readFileSync(filePath).toString("base64");
-      blocks.push({ type: "image", data, mimeType });
-    } catch {
-      /* unreadable path: the prompt text still names it */
+    const candidates = [
+      filePath,
+      ...(baseDir && !isAbsolute(filePath) ? [resolve(baseDir, filePath)] : []),
+    ];
+    for (const candidate of candidates) {
+      try {
+        const stat = statSync(candidate);
+        if (!stat.isFile() || stat.size > MAX_ATTACHMENT_IMAGE_BYTES) continue;
+        const data = readFileSync(candidate).toString("base64");
+        blocks.push({ type: "image", data, mimeType });
+        break;
+      } catch {
+        /* unreadable path: try the workspace-relative candidate */
+      }
     }
   }
   return blocks.length ? blocks : undefined;
@@ -342,6 +355,7 @@ export class AcpAdapter {
         }
         const attachments = resolvePromptAttachments(
           Array.isArray(p.attachments) ? (p.attachments as unknown[]) : undefined,
+          session.cwd,
         );
         // Per-prompt model/provider/key/endpoint/reasoning/mode selection.
         session.applyModelSelection({
