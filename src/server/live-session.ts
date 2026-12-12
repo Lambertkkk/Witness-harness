@@ -573,6 +573,10 @@ export class LiveSession {
       for (const pm of all.slice(0, end)) {
         if (pm.role !== "assistant") continue;
         for (const tc of pm.tool_calls ?? []) {
+          // Name first: parsing every tool call's arguments (bash
+          // commands etc.) just to find write/edit calls made resume
+          // measurably slower on long sessions.
+          if (tc.name !== "write_file" && tc.name !== "edit_file") continue;
           let a: Record<string, unknown>;
           try {
             a = JSON.parse(tc.arguments || "{}") as Record<string, unknown>;
