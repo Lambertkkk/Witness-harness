@@ -269,6 +269,7 @@ export class AcpAdapter {
           baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
           reasoningEffort:
             typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+          sandbox: typeof p.sandbox === "string" ? p.sandbox : undefined,
           mode: typeof p.mode === "string" ? p.mode : undefined,
         });
         this.sessions.set(session.id, session);
@@ -365,6 +366,7 @@ export class AcpAdapter {
           baseURL: typeof p.baseURL === "string" && p.baseURL ? p.baseURL : undefined,
           reasoningEffort:
             typeof p.reasoningEffort === "string" ? p.reasoningEffort : undefined,
+          sandbox: typeof p.sandbox === "string" ? p.sandbox : undefined,
           mode: typeof p.mode === "string" ? p.mode : undefined,
         });
         if (typeof p.permission === "string") {

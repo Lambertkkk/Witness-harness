@@ -57,24 +57,50 @@ export function isSensitiveFilePath(absPath: string): boolean {
 export function confinePath(
   p: string,
   cfg: Config,
-  opts: { mustExist?: boolean; allowSensitive?: boolean } = {},
+  opts: { mustExist?: boolean; allowSensitive?: boolean; readOnly?: boolean } = {},
 ): string {
   const abs = isAbsolute(p) ? resolve(p) : resolve(cfg.cwd, p);
   const canonical = canonicalizeNearest(abs);
+  const tier = cfg.sandboxMode ?? "workspace";
 
-  const rel = relative(cfg.workspaceRoot, canonical);
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
-    if (!opts.allowSensitive && isSensitiveFilePath(canonical)) {
-      throw new Error(
-        `[sandbox: 敏感凭据文件，拒绝访问 ${p}；如需查看配置请使用环境变量或 .env.example]`,
-      );
-    }
+  const under = (root: string): boolean => {
+    const rel = relative(resolve(root), canonical);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  };
+  const sensitiveBlocked = !opts.allowSensitive && isSensitiveFilePath(canonical);
+  const sensitiveError = () =>
+    new Error(
+      `[sandbox: 敏感凭据文件，拒绝访问 ${p}；如需查看配置请使用环境变量或 .env.example]`,
+    );
+
+  if (under(cfg.workspaceRoot)) {
+    if (sensitiveBlocked) throw sensitiveError();
     if (opts.mustExist && !existsSync(canonical))
       throw new Error(`文件不存在：${p}`);
     return canonical;
   }
+  // "off": the user explicitly opted out of confinement (credential
+  // files above stay blocked in every tier).
+  if (tier === "off") {
+    if (sensitiveBlocked) throw sensitiveError();
+    if (opts.mustExist && !existsSync(canonical))
+      throw new Error(`文件不存在：${p}`);
+    return canonical;
+  }
+  // "trusted": read-only escape hatch for the skill/plugin directories
+  // the system prompt itself tells the model to read (SKILL.md etc.).
+  // Writes outside the workspace stay blocked in this tier.
+  if (tier === "trusted" && opts.readOnly) {
+    for (const root of cfg.extraReadRoots ?? []) {
+      if (!under(root)) continue;
+      if (sensitiveBlocked) throw sensitiveError();
+      if (opts.mustExist && !existsSync(canonical))
+        throw new Error(`文件不存在：${p}`);
+      return canonical;
+    }
+  }
   throw new Error(
-    `[sandbox: 路径越界，拒绝访问 ${p}；工作区为 ${cfg.workspaceRoot}]`,
+    `[sandbox: 路径越界，拒绝访问 ${p}；工作区为 ${cfg.workspaceRoot}，沙箱模式为 ${tier}]`,
   );
 }
 

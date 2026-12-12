@@ -26,6 +26,7 @@ import {
   readPluginCredential,
   skillCatalogSections,
   skillSectionsFor,
+  trustedReadRoots,
   type PluginCredential,
 } from "./extensions.js";
 import type { JsonLineWriter } from "./protocol.js";
@@ -653,6 +654,8 @@ export class LiveSession {
     apiKey?: string;
     baseURL?: string;
     reasoningEffort?: string;
+    /** File sandbox tier: "workspace" | "trusted" | "off". */
+    sandbox?: string;
     /** Prompt mode: "minimal" (default, unchanged) or "expert"
      *  (adds the expert prompt section; nothing else changes). */
     mode?: string;
@@ -750,6 +753,15 @@ export class LiveSession {
         });
         this.endpointCustom = true;
       }
+    }
+    // File sandbox tier: trusted mode precomputes the read-only roots
+    // (skill/plugin dirs) so confinePath stays a pure path check.
+    if (sel.sandbox === "workspace" || sel.sandbox === "trusted" || sel.sandbox === "off") {
+      cfg = {
+        ...cfg,
+        sandboxMode: sel.sandbox,
+        extraReadRoots: sel.sandbox === "trusted" ? trustedReadRoots() : undefined,
+      };
     }
     if (
       sel.reasoningEffort === "low" ||

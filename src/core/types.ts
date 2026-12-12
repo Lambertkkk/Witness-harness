@@ -330,7 +330,7 @@ export type ToolContext = {
   /** Current session (sub-agent needs a parent to nest under). */
   session?: unknown;
   /** Resolve a path and confine it to the workspace. Throws on escape. */
-  resolvePath: (p: string, opts?: { mustExist?: boolean }) => string;
+  resolvePath: (p: string, opts?: { mustExist?: boolean; readOnly?: boolean }) => string;
   /** Per-loop file mtime cache for Read-Before-Edit & staleness checks. */
   readTimestamps?: Map<string, number>;
 };
@@ -373,6 +373,17 @@ export type Config = {
    * omitted …]" text placeholder on the wire, mirroring DSH.
    */
   supportsImages?: boolean;
+  /**
+   * File-tool sandbox tier (see confinePath):
+   * - "workspace": paths must stay inside workspaceRoot (legacy default).
+   * - "trusted": read-only access additionally allowed under
+   *   extraReadRoots (skill/plugin dirs the system prompt itself points
+   *   the model at); writes stay confined to the workspace.
+   * - "off": any path allowed; credential files stay blocked.
+   */
+  sandboxMode?: "workspace" | "trusted" | "off";
+  /** Read-only roots allowed outside the workspace in "trusted" mode. */
+  extraReadRoots?: string[];
   permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;

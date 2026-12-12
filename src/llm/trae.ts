@@ -698,6 +698,19 @@ export class TraeAdapter extends DeepSeekAdapter {
     let lastStatus = 0;
     let lastText = "";
     let lastTransport: unknown;
+    // Undici fetch failures hide the root cause in err.cause
+    // (ECONNRESET/ENOTFOUND/…); surface it or "fetch failed" is all
+    // anyone ever sees. Retried below before giving up on a function.
+    const describeTransport = (err: unknown): string => {
+      if (!(err instanceof Error)) return String(err).slice(0, 200);
+      const cause = (err as { cause?: unknown }).cause;
+      if (cause instanceof Error) {
+        const code = (cause as { code?: unknown }).code;
+        return `${err.message} (${typeof code === "string" ? code + ": " : ""}${cause.message})`;
+      }
+      return err.message;
+    };
+    let transportRetries = 0;
     let fnIdx = 0;
     let doneValue: LLMDone | undefined;
     while (fnIdx < functions.length && !doneValue) {
@@ -714,8 +727,18 @@ export class TraeAdapter extends DeepSeekAdapter {
         if (signal.aborted) throw err;
         lastTransport = err;
         console.error(
-          `[trae] llm_utils_chat function=${fnName} transport error: ${String(err).slice(0, 160)}`,
+          `[trae] llm_utils_chat function=${fnName} transport error: ${describeTransport(err).slice(0, 200)}`,
         );
+        // Transient network failures (reset/TLS blip) deserve a retry
+        // on the SAME function before falling through the roster.
+        if (transportRetries < 2) {
+          transportRetries++;
+          const waitMs = transportRetries === 1 ? 800 : 2000;
+          await new Promise((r) => setTimeout(r, waitMs));
+          if (signal.aborted) throw err;
+          continue;
+        }
+        transportRetries = 0;
         fnIdx++;
         continue;
       }
@@ -788,7 +811,7 @@ export class TraeAdapter extends DeepSeekAdapter {
         throw new Error(`Trae llm_utils_chat HTTP ${lastStatus}: ${lastText}`);
       }
       throw new Error(
-        `Trae llm_utils_chat transport error: ${lastTransport instanceof Error ? lastTransport.message : String(lastTransport)}`,
+        `Trae llm_utils_chat transport error: ${describeTransport(lastTransport)}`,
       );
     }
     return doneValue;

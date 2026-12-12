@@ -448,7 +448,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     category: "read",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = readFileSchema.parse(args);
-      const file = ctx.resolvePath(a.path, { mustExist: true });
+      const file = ctx.resolvePath(a.path, { mustExist: true, readOnly: true });
       return withFileLock(file, false, "read", () => {
         if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
 
@@ -599,7 +599,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     category: "read",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = globSchema.parse(args);
-      const root = ctx.resolvePath(a.path ?? cfg.cwd);
+      const root = ctx.resolvePath(a.path ?? cfg.cwd, { readOnly: true });
       return withFileLock(root, true, "read", () => {
         const re = globToRegex(a.pattern);
         const matches = walk(root, cfg)
@@ -630,7 +630,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     category: "read",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = grepSchema.parse(args);
-      const root = ctx.resolvePath(a.path ?? cfg.cwd);
+      const root = ctx.resolvePath(a.path ?? cfg.cwd, { readOnly: true });
       return withFileLock(root, true, "read", () => {
         let re: RegExp;
         try {
@@ -685,7 +685,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     category: "read",
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = listDirSchema.parse(args);
-      const dir = ctx.resolvePath(a.path ?? cfg.cwd);
+      const dir = ctx.resolvePath(a.path ?? cfg.cwd, { readOnly: true });
       return withFileLock(dir, true, "read", () => {
         let entries;
         try {

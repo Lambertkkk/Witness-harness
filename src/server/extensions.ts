@@ -560,6 +560,23 @@ export interface BundledSkill {
   dir: string;
 }
 
+/**
+ * Directories the file sandbox may READ outside the workspace in
+ * "trusted" tier: every discovered skill dir, the bundled plugin
+ * roots, and the user-level plugin/skill stores. These are exactly
+ * the places the system prompt points the model at (SKILL_DIR), so
+ * reading them must not hit the workspace confinement wall. Writes
+ * stay confined regardless.
+ */
+export function trustedReadRoots(): string[] {
+  const roots = new Set<string>();
+  for (const s of bundledSkillEntries()) roots.add(s.dir);
+  for (const r of bundledSkillRoots()) roots.add(r);
+  roots.add(join(homedir(), ".witness", "plugins"));
+  roots.add(join(homedir(), ".witness-harness", "skills"));
+  return [...roots];
+}
+
 function bundledSkillRoots(): string[] {
   const override = process.env.WITNESS_BUNDLED_PLUGINS_DIR;
   if (override) return [override];

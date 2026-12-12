@@ -90,6 +90,36 @@ describe("confinePath symlink containment (ADR 0029)", () => {
     );
   });
 
+  it("trusted tier: reads under extraReadRoots pass, writes still confined", () => {
+    const skillDir = join(outside, "skills", "ppt-master");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "# skill", "utf8");
+    const trusted: Config = {
+      ...cfg,
+      sandboxMode: "trusted",
+      extraReadRoots: [skillDir],
+    };
+    // The packaged-app bug: SKILL.md lives outside the workspace.
+    expect(() =>
+      confinePath(join(skillDir, "SKILL.md"), trusted, { mustExist: true, readOnly: true }),
+    ).not.toThrow();
+    // Same path without readOnly (a write) stays confined.
+    expect(() => confinePath(join(skillDir, "SKILL.md"), trusted)).toThrow(/越界|sandbox/);
+    // Non-listed outside dirs stay confined even for reads.
+    expect(() =>
+      confinePath(join(outside, "other.txt"), trusted, { readOnly: true }),
+    ).toThrow(/越界|sandbox/);
+  });
+
+  it("off tier: outside paths pass, credential files stay blocked", () => {
+    const off: Config = { ...cfg, sandboxMode: "off" };
+    expect(() => confinePath(join(outside, "x.txt"), off)).not.toThrow();
+    writeFileSync(join(outside, ".env"), "SECRET=1", "utf8");
+    expect(() => confinePath(join(outside, ".env"), off, { readOnly: true })).toThrow(
+      /敏感凭据/,
+    );
+  });
+
   it("REGRESSION: does not actually write outside the workspace", () => {
     if (!linkable) return;
     // The real harm: a write the guard approved landing outside. After the fix
