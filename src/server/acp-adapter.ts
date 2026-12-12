@@ -284,14 +284,22 @@ export class AcpAdapter {
         });
         this.sessions.set(session.id, session);
         // Replay derived history so the client can render the resumed
-        // conversation without a separate history RPC. The tail window is
-        // capped server-side (default 300) so very long sessions stay
-        // responsive; clients may pass a smaller/larger `limit`.
+        // conversation without a separate history RPC. Pages are capped
+        // server-side (default 300); clients pass `before` (oldest index
+        // held) to page backwards through the full history.
         const limitRaw = typeof p.limit === "number" ? p.limit : undefined;
-        const shown = session.replayHistory(
+        const beforeRaw = typeof p.before === "number" ? p.before : undefined;
+        const page = session.replayHistory(
           limitRaw !== undefined ? Math.min(Math.max(limitRaw, 1), 1000) : undefined,
+          beforeRaw,
         );
-        return { sessionId: session.id, replayed: shown };
+        return {
+          sessionId: session.id,
+          replayed: page.shown,
+          total: page.total,
+          hasMore: page.hasMore,
+          oldestIndex: page.oldestIndex,
+        };
       }
       case "session/list": {
         this.requireInit();

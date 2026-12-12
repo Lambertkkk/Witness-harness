@@ -511,10 +511,20 @@ export class LiveSession {
    * applies compaction masks and rollbacks; tool results are re-paired
    * with their calls by id. Idempotent per LiveSession instance.
    */
-  replayHistory(limit = HISTORY_REPLAY_LIMIT): number {
-    if (this.replayed) return 0;
-    this.replayed = true;
+  replayHistory(
+    limit = HISTORY_REPLAY_LIMIT,
+    before?: number,
+  ): { shown: number; total: number; hasMore: boolean; oldestIndex: number } {
     const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : HISTORY_REPLAY_LIMIT;
+    // Paging: `before` is the exclusive end index into deriveMessages()
+    // (the oldest index the client already has). Omit it for the most
+    // recent page. Older pages may replay any number of times.
+    const pagingBack = typeof before === "number" && Number.isFinite(before);
+    if (this.replayed && !pagingBack) {
+      const total0 = this.session.deriveMessages().length;
+      return { shown: 0, total: total0, hasMore: total0 > 0, oldestIndex: total0 };
+    }
+    if (!pagingBack) this.replayed = true;
 
     const textOf = (content: string | ContentBlock[] | null): string => {
       if (!content) return "";
@@ -536,19 +546,14 @@ export class LiveSession {
       }
     }
 
-    // Long sessions: replay only the tail so resume stays responsive.
-    // Full history remains in the session file; the client shows a notice.
-    const truncated = all.length > cap;
-    const messages = truncated ? all.slice(-cap) : all;
-    if (truncated) {
-      this.notify("session/update", {
-        update: {
-          type: "notice",
-          level: "info",
-          message: `仅显示最近 ${messages.length} 条消息（共 ${all.length} 条），完整历史仍保存在会话文件中，可用侧栏搜索查找更早内容。`,
-        },
-      });
-    }
+    // Page slice: the most recent `cap` messages ending at `end`.
+    // The client records oldestIndex/hasMore from the result and
+    // pages backwards by passing before=oldestIndex.
+    const end = pagingBack
+      ? Math.min(Math.max(Math.floor(before), 0), all.length)
+      : all.length;
+    const start = Math.max(0, end - cap);
+    const messages = all.slice(start, end);
 
     for (const m of messages) {
       if (m.role === "user") {
@@ -590,7 +595,12 @@ export class LiveSession {
         }
       }
     }
-    return messages.length;
+    return {
+      shown: messages.length,
+      total: all.length,
+      hasMore: start > 0,
+      oldestIndex: start,
+    };
   }
 
   /** Switch the model for subsequent prompts (adapter rebuilt lazily). */

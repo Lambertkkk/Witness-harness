@@ -263,7 +263,7 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(updates).toContain("完成。");
   });
 
-  it("caps history replay to the tail window and emits a notice", async () => {
+  it("pages history replay backwards instead of capping at the tail window", async () => {
     scenario = "simple";
     const first = makeAdapter(cfg());
     await first.adapter.handle({ id: 1, method: "initialize", params: {} });
@@ -309,14 +309,43 @@ describe("AcpAdapter E2E over mock LLM", () => {
     });
     const resumeRes = second.outbound.find(
       (m) => "id" in m && m.id === 2,
-    ) as { result: { sessionId: string; replayed: number } };
+    ) as {
+      result: {
+        sessionId: string;
+        replayed: number;
+        total: number;
+        hasMore: boolean;
+        oldestIndex: number;
+      };
+    };
     expect(resumeRes.result.replayed).toBe(1);
+    expect(resumeRes.result.total).toBeGreaterThan(1);
+    expect(resumeRes.result.hasMore).toBe(true);
+    expect(resumeRes.result.oldestIndex).toBe(resumeRes.result.total - 1);
     const updates = second.outbound
       .filter((m) => "method" in m && m.method === "session/update")
       .map((m) => JSON.stringify(m))
       .join("\n");
-    expect(updates).toContain('"type":"notice"');
-    expect(updates).toContain("仅显示最近 1 条消息");
+    expect(updates).not.toContain("仅显示最近");
+
+    // Page backwards: before=oldestIndex yields the previous slice.
+    const third = makeAdapter(cfg());
+    await third.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await third.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId, limit: 1, before: resumeRes.result.oldestIndex },
+    });
+    const pageRes = third.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { replayed: number; oldestIndex: number } };
+    expect(pageRes.result.replayed).toBe(1);
+    expect(pageRes.result.oldestIndex).toBe(resumeRes.result.oldestIndex - 1);
+    const pageUpdates = third.outbound
+      .filter((m) => "method" in m && m.method === "session/update")
+      .map((m) => JSON.stringify(m))
+      .join("\n");
+    expect(pageUpdates).toContain("第二轮");
   });
 
   it("auto-names a new session after the first exchange", async () => {
