@@ -558,7 +558,22 @@ export class LiveSession {
     for (const m of messages) {
       if (m.role === "user") {
         const text = textOf(m.content).trim();
-        if (text) this.notify("session/update", { update: { type: "user_message", text } });
+        // Sent images survive in history: replay the image blocks too
+        // (the session log stores them; the client renders thumbs).
+        const images = Array.isArray(m.content)
+          ? m.content
+              .filter((b): b is Extract<ContentBlock, { type: "image" }> => b.type === "image")
+              .map((b) => ({ data: b.data, mimeType: b.mimeType }))
+          : [];
+        if (text || images.length) {
+          this.notify("session/update", {
+            update: {
+              type: "user_message",
+              text,
+              ...(images.length ? { images } : {}),
+            },
+          });
+        }
       } else if (m.role === "assistant") {
         if (m.reasoning_content) {
           this.notify("session/update", {

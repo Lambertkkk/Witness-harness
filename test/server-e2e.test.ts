@@ -348,6 +348,54 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(pageUpdates).toContain("第二轮");
   });
 
+  it("replays sent images with the user message on resume", async () => {
+    scenario = "simple";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: {
+        sessionId,
+        text: "看这张图",
+        attachments: [{ type: "image", data: "QUJD", mimeType: "image/png" }],
+      },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId },
+    });
+    const userUpdates = second.outbound.filter(
+      (m) =>
+        "method" in m &&
+        m.method === "session/update" &&
+        JSON.stringify(m).includes('"user_message"'),
+    );
+    expect(userUpdates).toHaveLength(1);
+    const upd = (
+      userUpdates[0] as { params: { update: Record<string, unknown> } }
+    ).params.update;
+    expect(upd.text).toContain("看这张图");
+    expect(upd.images).toEqual([{ data: "QUJD", mimeType: "image/png" }]);
+  });
+
   it("auto-names a new session after the first exchange", async () => {
     scenario = "simple";
     const first = makeAdapter(cfg());
