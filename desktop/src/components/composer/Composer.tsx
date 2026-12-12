@@ -534,9 +534,14 @@ export function Composer({
         </div>
       </div>
 
-      <div className="mx-auto mt-2 flex w-full max-w-[var(--transcript-max)] items-center gap-3 px-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
-        <span className="flex items-center gap-1">
-          <Command size={9} />
+      <div className="mx-auto mt-2 flex w-full max-w-[var(--transcript-max)] items-center gap-3 px-1 text-[length:var(--font-size-caption)] text-[var(--color-secondary)]">
+        <span className="flex items-center gap-1.5">
+          <Command
+            size={12}
+            strokeWidth={1.5}
+            aria-hidden
+            className="shrink-0 text-[var(--color-muted)]"
+          />
           {modLabel}K 命令面板
         </span>
         {!connected && <span className="text-[var(--color-warning)]">未连接</span>}
