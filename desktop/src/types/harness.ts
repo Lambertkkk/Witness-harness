@@ -454,6 +454,10 @@ export interface AppState {
    *  tools to the workspace, "trusted" (default) additionally allows
    *  read-only access to skill/plugin dirs, "off" lifts confinement. */
   sandboxMode: SandboxMode;
+  /** Model-driven browser ops auto-open the dock browser panel.
+   *  False (default) = the model browses/views screenshots in the
+   *  background without popping the panel over the conversation. */
+  browserAutoOpen: boolean;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
   annotations: Record<string, FileAnnotation[]>;
   sidebarCollapsed: boolean;
@@ -494,6 +498,7 @@ export const EMPTY_STATE: AppState = {
   terminalIds: [],
   activeTerminalId: null,
   browserOpenSeq: 0,
+  browserAutoOpen: false,
   statusFilter: null,
   projectFilter: null,
   theme: "light",

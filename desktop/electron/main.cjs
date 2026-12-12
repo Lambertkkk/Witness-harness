@@ -387,8 +387,11 @@ function ensureBrowserView() {
   });
   if (win && !win.isDestroyed()) {
     win.contentView.addChildView(view);
-    // Sensible default bounds (the dock): the renderer's panel takes
-    // over with its exact rect as soon as it mounts.
+    // Start hidden at dock-sized bounds: the page still lays out (so
+    // background screenshots/snapshots are real), but nothing paints
+    // until the renderer's panel reports visible bounds. Model-driven
+    // browsing must not pop a view over the conversation by default.
+    view.setVisible(false);
     try {
       const { width, height } = win.getContentBounds();
       view.setBounds({
@@ -402,6 +405,31 @@ function ensureBrowserView() {
     }
   }
   return view;
+}
+
+/**
+ * Background browsing needs a real layout size even while hidden:
+ * a zero-size view captures blank screenshots. If the panel has
+ * zeroed the bounds (dock closed), restore dock-sized bounds while
+ * keeping the view invisible; a visible panel's bounds are untouched.
+ */
+function ensureUsableBrowserBounds() {
+  const view = ensureBrowserView();
+  try {
+    const b = view.getBounds();
+    if (b.width >= 10 && b.height >= 10) return;
+    if (!win || win.isDestroyed()) return;
+    const { width, height } = win.getContentBounds();
+    view.setBounds({
+      x: Math.max(0, width - 440),
+      y: 44,
+      width: Math.min(440, width),
+      height: Math.max(0, height - 44),
+    });
+    view.setVisible(false);
+  } catch {
+    /* best effort — ops below still run */
+  }
 }
 
 function destroyBrowserView() {
@@ -511,6 +539,7 @@ const BROWSER_SNAPSHOT_SCRIPT = `(() => {
 })()`;
 
 async function browserControl(op, args = {}) {
+  ensureUsableBrowserBounds();
   const view = ensureBrowserView();
   const wc = view.webContents;
   const nav = wc.navigationHistory;

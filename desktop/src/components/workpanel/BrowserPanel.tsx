@@ -8,8 +8,9 @@ import type { BrowserViewState } from "../../vite-env";
  * the Electron main process, glued to the viewport rect below via
  * bounds IPC; this component is only the chrome around it (toolbar +
  * address bar) plus the screenshot action. The model drives the same
- * view through browser_* tools (server -> adapter -> main), which also
- * auto-opens this panel.
+ * view through browser_* tools (server -> adapter -> main); whether
+ * model operations auto-open this panel is a user setting (default:
+ * background, panel stays closed).
  */
 export function BrowserPanel({ covered = false }: { covered?: boolean }) {
   const bridge = window.witness;

@@ -550,6 +550,32 @@ function GeneralPage({
         </Section>
       )}
 
+      <Section
+        title="浏览器"
+        desc="模型使用内置浏览器查网页、看截图时，是否自动把右侧浏览器面板弹出来。后台运行时模型照样能浏览和截图，只是不打扰你当前的对话画面；想看它在看什么，手动点左侧「浏览器」即可。"
+      >
+        <Card>
+          <Row>
+            <RowText
+              icon={Globe}
+              label="模型操作浏览器时"
+              desc={state.browserAutoOpen ? "自动打开右侧面板（可观看）" : "在后台运行，不弹出面板"}
+            />
+            <Segmented
+              ariaLabel="模型操作浏览器时"
+              value={state.browserAutoOpen ? "open" : "background"}
+              options={[
+                { value: "background", label: "后台运行" },
+                { value: "open", label: "自动打开面板" },
+              ]}
+              onChange={(v) =>
+                dispatch({ type: "ui/set_browser_auto_open", autoOpen: v === "open" })
+              }
+            />
+          </Row>
+        </Card>
+      </Section>
+
       <VoiceSection />
     </>
   );

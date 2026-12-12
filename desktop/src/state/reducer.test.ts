@@ -262,6 +262,10 @@ describe("reducer: selection & provider config", () => {
     expect(state.sandboxMode).toBe("off");
     state = reducer(state, { type: "ui/set_sandbox", sandboxMode: "workspace" });
     expect(state.sandboxMode).toBe("workspace");
+    // Browser panel auto-open defaults off (background browsing).
+    expect(state.browserAutoOpen).toBe(false);
+    state = reducer(state, { type: "ui/set_browser_auto_open", autoOpen: true });
+    expect(state.browserAutoOpen).toBe(true);
     // Prompt mode: only "expert" sticks; anything else is minimal.
     state = reducer(state, { type: "ui/set_mode", modeId: "expert" });
     expect(state.modeId).toBe("expert");

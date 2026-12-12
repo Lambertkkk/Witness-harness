@@ -1315,9 +1315,9 @@ export class RealAdapter implements HarnessAdapter {
     }
 
     if (msg.method === "witness/browser/control") {
-      // Model-driven browser control: open the panel (App watches the
-      // seq counter), forward the op to the embedded view in main, and
-      // answer the server request with the result.
+      // Model-driven browser control: bump the seq counter (App opens
+      // the panel only if the user enabled auto-open), forward the op
+      // to the embedded view in main, and answer the server request.
       const params = msg.params ?? {};
       const op = String(params.op ?? "state");
       const args =

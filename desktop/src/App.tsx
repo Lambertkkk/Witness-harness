@@ -223,14 +223,17 @@ function Shell() {
     return () => window.removeEventListener(OPEN_PREVIEW_EVENT, open);
   }, []);
 
-  // Model browser control opens the dock on the browser panel.
+  // Model browser control opens the dock on the browser panel — only
+  // when the user opted in (默认后台运行：模型在隐藏视图里浏览/截图，
+  // 不弹面板打扰对话)。
   const seenBrowserSeq = useRef(state.browserOpenSeq);
   useEffect(() => {
     if (state.browserOpenSeq === seenBrowserSeq.current) return;
     seenBrowserSeq.current = state.browserOpenSeq;
+    if (!state.browserAutoOpen) return;
     setPanel("browser");
     setDockOpen(true);
-  }, [state.browserOpenSeq]);
+  }, [state.browserOpenSeq, state.browserAutoOpen]);
 
   // Surface transport-level problems as toasts instead of silent state changes.
   const lastError = useRef<string | null>(null);

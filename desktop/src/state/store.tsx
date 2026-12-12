@@ -60,6 +60,7 @@ interface Prefs {
   providerBaseURL: string;
   providerBaseURLOwner: string;
   sandboxMode: AppState["sandboxMode"];
+  browserAutoOpen: boolean;
 }
 
 function readPrefs(): Partial<Prefs> {
@@ -123,6 +124,7 @@ function initialPrefs(): Prefs {
         : saved.permissionId === "full"
           ? "off"
           : "trusted",
+    browserAutoOpen: saved.browserAutoOpen === true,
   };
 }
 
@@ -145,6 +147,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     providerBaseURL: prefs.current.providerBaseURL,
     providerBaseURLOwner: prefs.current.providerBaseURLOwner,
     sandboxMode: prefs.current.sandboxMode,
+    browserAutoOpen: prefs.current.browserAutoOpen,
   });
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
@@ -226,6 +229,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       providerBaseURL: state.providerBaseURL,
       providerBaseURLOwner: state.providerBaseURLOwner,
       sandboxMode: state.sandboxMode,
+      browserAutoOpen: state.browserAutoOpen,
     });
   }, [
     state.theme,
@@ -243,6 +247,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.providerBaseURL,
     state.providerBaseURLOwner,
     state.sandboxMode,
+    state.browserAutoOpen,
   ]);
 
   // Persist pin changes (write only when the set actually changes).

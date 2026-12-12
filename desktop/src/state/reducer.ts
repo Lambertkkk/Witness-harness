@@ -20,6 +20,7 @@ export type UiAction =
   | { type: "ui/set_model"; modelId: string }
   | { type: "ui/set_permission"; permissionId: string }
   | { type: "ui/set_sandbox"; sandboxMode: AppState["sandboxMode"] }
+  | { type: "ui/set_browser_auto_open"; autoOpen: boolean }
   | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
   | { type: "ui/set_reasoning"; reasoningId: string }
   | { type: "ui/set_mode"; modeId: string }
@@ -606,6 +607,9 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/set_sandbox":
       return { ...state, sandboxMode: action.sandboxMode };
+
+    case "ui/set_browser_auto_open":
+      return { ...state, browserAutoOpen: action.autoOpen };
 
     case "ui/set_reasoning":
       return { ...state, reasoningId: action.reasoningId };
