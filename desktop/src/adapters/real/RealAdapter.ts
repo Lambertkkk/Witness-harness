@@ -319,6 +319,8 @@ export class RealAdapter implements HarnessAdapter {
   private sessionId: string | null = null;
   /** Oldest derived-message index the client currently holds (paging). */
   private historyOldest: number | null = null;
+  /** True between server agent_start/agent_end (drives steer routing). */
+  private runningFlag = false;
   /** While loading an older page, mapped events collect here instead
    *  of emitting (they prepend as one batch when the page lands). */
   private prependCollect: {
@@ -450,6 +452,24 @@ export class RealAdapter implements HarnessAdapter {
     // localStorage prefs; the transport reads it from there so it stays
     // independent of React state. The server applies both per prompt.
     const prefs = readStoredSelection();
+    // Mid-run interjection: while a turn is running, a plain-text send
+    // steers — the server injects it before the NEXT model request in
+    // the same turn (step boundary), instead of queuing a whole new
+    // turn behind the current one. Sends carrying attachments or
+    // explicit $skills keep the queued follow-up path (steer is
+    // text-only on the server); the optimistic bubble above already
+    // rendered either way.
+    if (
+      this.runningFlag &&
+      imageAttachments.length === 0 &&
+      !(opts?.skills?.length)
+    ) {
+      void this.request("session/steer", {
+        sessionId: this.sessionId,
+        text: text + extra,
+      });
+      return;
+    }
     void this.request("session/prompt", {
       sessionId: this.sessionId,
       text: text + extra,
@@ -1220,6 +1240,8 @@ export class RealAdapter implements HarnessAdapter {
     if (msg.method === "session/update") {
       const params = msg.params ?? {};
       const update = (params.update ?? {}) as Record<string, unknown>;
+      if (update.type === "agent_start") this.runningFlag = true;
+      else if (update.type === "agent_end") this.runningFlag = false;
       const collect = this.prependCollect;
       const ids = collect ? collect.ids : this.ids;
       for (const e of mapUpdate(this.sessionId, update, Date.now(), ids)) {

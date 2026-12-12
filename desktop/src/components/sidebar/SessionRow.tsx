@@ -314,7 +314,7 @@ export function SessionRow({
                   <span
                     aria-hidden
                     title="正在运行"
-                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-success)]"
+                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--dot-running)]"
                   />
                 )}
                 <span
@@ -352,12 +352,12 @@ export function SessionRow({
               active sessions tick every second, background running
               sessions show 运行中. */}
           {showElapsed && state.runStartedAt ? (
-            <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-success)]">
+            <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
               <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
               {formatElapsed(state.runStartedAt, now)}
             </span>
           ) : running ? (
-            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--color-success)]">
+            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
               <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
               运行中
             </span>

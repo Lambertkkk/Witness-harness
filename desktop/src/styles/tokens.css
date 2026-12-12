@@ -71,7 +71,7 @@
   --color-del: #ff7a72;
   --color-del-soft: rgb(255 122 114 / 0.12);
 
-  --dot-running: #e0e0e0;
+  --dot-running: #34d17b;
   --dot-approval: #c9a96a;
   --dot-failed: #ff7a72;
   --dot-completed: #9a9a9a;
@@ -175,7 +175,7 @@
   --color-del: #8f4f4f;
   --color-del-soft: rgb(143 79 79 / 0.10);
 
-  --dot-running: #262626;
+  --dot-running: #159a52;
   --dot-approval: #8a7333;
   --dot-failed: #8f4f4f;
   --dot-completed: #666666;
@@ -225,7 +225,7 @@
   --color-del: #a34a4a;
   --color-del-soft: rgb(163 74 74 / 0.10);
 
-  --dot-running: #1c1a17;
+  --dot-running: #159a52;
   --dot-approval: #8a6d2f;
   --dot-failed: #a34a4a;
   --dot-completed: #666666;
@@ -279,7 +279,7 @@
   --color-del: #c81e1e;
   --color-del-soft: rgb(200 30 30 / 0.08);
 
-  --dot-running: #e30613;
+  --dot-running: #0a8f46;
   --dot-approval: #b7791f;
   --dot-failed: #c81e1e;
   --dot-completed: #76766e;
@@ -329,7 +329,7 @@
   --color-del: #e07a7a;
   --color-del-soft: rgb(224 122 122 / 0.12);
 
-  --dot-running: #7d8cff;
+  --dot-running: #2fbf71;
   --dot-approval: #d9b46a;
   --dot-failed: #e07a7a;
   --dot-completed: #71717e;
@@ -383,7 +383,7 @@
   --color-del: #c0281e;
   --color-del-soft: rgb(192 40 30 / 0.10);
 
-  --dot-running: #ff4d00;
+  --dot-running: #149a52;
   --dot-approval: #b7791f;
   --dot-failed: #c0281e;
   --dot-completed: #7a7a72;
@@ -437,7 +437,7 @@
   --color-del: #e5534b;
   --color-del-soft: rgb(229 83 75 / 0.12);
 
-  --dot-running: #f0ebe4;
+  --dot-running: #34d17b;
   --dot-approval: #e8a33d;
   --dot-failed: #e5534b;
   --dot-completed: #8f877d;
@@ -491,7 +491,7 @@
   --color-del: #c0281e;
   --color-del-soft: rgb(192 40 30 / 0.08);
 
-  --dot-running: #14795c;
+  --dot-running: #0aa06e;
   --dot-approval: #b7791f;
   --dot-failed: #c0281e;
   --dot-completed: #8b8b84;

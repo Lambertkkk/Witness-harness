@@ -260,7 +260,7 @@ export const industrySemantics = {
 
 /* ---- status dots: 6px, desaturated, never glowing ---- */
 export const darkStatus = {
-  running: "#e0e0e0",
+  running: "#34d17b",
   approval: "#c9a96a",
   failed: "#ff7a72",
   completed: "#9a9a9a",
@@ -268,7 +268,7 @@ export const darkStatus = {
 };
 
 export const lightStatus = {
-  running: "#262626",
+  running: "#159a52",
   approval: "#8a7333",
   failed: "#8f4f4f",
   completed: "#666666",
@@ -276,7 +276,7 @@ export const lightStatus = {
 };
 
 export const paperStatus = {
-  running: "#1c1a17",
+  running: "#159a52",
   approval: "#8a6d2f",
   failed: "#a34a4a",
   completed: "#666666",
@@ -284,7 +284,7 @@ export const paperStatus = {
 };
 
 export const swissStatus = {
-  running: "#e30613",
+  running: "#0a8f46",
   approval: "#b7791f",
   failed: "#c81e1e",
   completed: "#76766e",
@@ -292,7 +292,7 @@ export const swissStatus = {
 };
 
 export const gridStatus = {
-  running: "#14795c",
+  running: "#0aa06e",
   approval: "#b7791f",
   failed: "#c0281e",
   completed: "#8b8b84",
@@ -300,7 +300,7 @@ export const gridStatus = {
 };
 
 export const codexStatus = {
-  running: "#f0ebe4",
+  running: "#34d17b",
   approval: "#e8a33d",
   failed: "#e5534b",
   completed: "#8f877d",
@@ -308,7 +308,7 @@ export const codexStatus = {
 };
 
 export const graphiteStatus = {
-  running: "#7d8cff",
+  running: "#2fbf71",
   approval: "#d9b46a",
   failed: "#e07a7a",
   completed: "#71717e",
@@ -316,7 +316,7 @@ export const graphiteStatus = {
 };
 
 export const industryStatus = {
-  running: "#ff4d00",
+  running: "#149a52",
   approval: "#b7791f",
   failed: "#c0281e",
   completed: "#7a7a72",

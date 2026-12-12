@@ -12,7 +12,7 @@ import { AssistantMessage } from "./AssistantMessage";
 import { ErrorCard } from "./ErrorCard";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCallRow, iconFor, summarizeArgs } from "./ToolCallRow";
-import { FilesCard } from "./FilesCard";
+import { FilesCard, FilesCardList } from "./FilesCard";
 import { UserMessage } from "./UserMessage";
 import { Welcome } from "../Welcome";
 
@@ -376,6 +376,37 @@ function renderItems(
           </motion.div>,
         );
       }
+      continue;
+    }
+    // Consecutive files nodes (history replay emits one per write_file
+    // tool) merge into a single card stack so the deliverable fold in
+    // FilesCardList applies across the whole burst, not per file.
+    if (node.kind === "files") {
+      const paths: string[] = [];
+      const seen = new Set<string>();
+      const firstKey = node.key;
+      while (i < nodes.length && nodes[i].kind === "files") {
+        const fn = nodes[i];
+        if (fn.kind === "files") {
+          for (const p of fn.paths) {
+            if (!seen.has(p)) {
+              seen.add(p);
+              paths.push(p);
+            }
+          }
+        }
+        i++;
+      }
+      items.push(
+        <motion.div
+          key={firstKey}
+          initial={reduce ? false : { opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+        >
+          <FilesCardList paths={paths} />
+        </motion.div>,
+      );
       continue;
     }
     items.push(

@@ -442,7 +442,7 @@ export function Composer({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder={running ? "运行中，可继续输入下一轮" : "描述任务，按 ↑ 调出历史记录"}
+          placeholder={running ? "运行中，可继续输入插话（下一步生效）" : "描述任务，按 ↑ 调出历史记录"}
           aria-label="输入任务"
           className={cn(
             "block w-full resize-none bg-transparent px-3 py-2 text-[length:var(--font-size-body)] leading-relaxed",

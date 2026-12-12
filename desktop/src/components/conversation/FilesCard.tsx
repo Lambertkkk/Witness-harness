@@ -222,20 +222,73 @@ function FileRow({ path }: { path: string }) {
   );
 }
 
+/** Extensions that count as the turn's actual product (documents,
+ *  decks, sheets, rendered pages, images, archives). Everything else
+ *  a run touches — audit/dump/build helper scripts — is intermediate
+ *  work product: kept reachable, but folded away so a long PPT run
+ *  doesn't bury the final .pptx under dozens of scratch .py cards. */
+const DELIVERABLE_EXTS = new Set([
+  "pptx", "ppt", "docx", "doc", "pdf", "xlsx", "xls", "ods", "odt",
+  "md", "markdown", "html", "htm", "png", "jpg", "jpeg", "gif", "webp",
+  "svg", "bmp", "avif", "ico", "zip", "csv", "tsv",
+]);
+
+const COLLAPSED_LIMIT = 3;
+
 /**
  * Inline deliverable card(s) at the end of a turn: type icon, name,
  * and the file's first line as a subtitle (mirrors the reference
  * client's end-of-turn file card). Clicking previews; right-click
  * offers preview / open-with-default / reveal / copy-path.
+ *
+ * Display policy: final products first; intermediate files fold
+ * behind an expander (files are never deleted — the fold is purely
+ * presentational, the scripts stay on disk as the run's evidence).
  */
-export function FilesCard({ node }: { node: FilesNode }) {
-  const visible = node.paths.filter((p) => p.trim().length > 0);
-  if (visible.length === 0) return null;
+export function FilesCardList({ paths }: { paths: string[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const clean = [...new Set(paths.filter((p) => p.trim().length > 0))];
+  if (clean.length === 0) return null;
+  const deliverables = clean.filter((p) => DELIVERABLE_EXTS.has(extOf(p)));
+  const ordered =
+    deliverables.length > 0
+      ? [...deliverables, ...clean.filter((p) => !DELIVERABLE_EXTS.has(extOf(p)))]
+      : clean;
+  const visible = expanded
+    ? ordered
+    : deliverables.length > 0
+      ? deliverables
+      : ordered.slice(0, COLLAPSED_LIMIT);
+  const hiddenCount = ordered.length - visible.length;
   return (
     <div className="flex w-full max-w-3xl flex-col gap-1.5">
       {visible.map((path) => (
         <FileRow key={path} path={path} />
       ))}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="self-start rounded-[var(--radius-chip)] px-1.5 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-secondary)]"
+        >
+          {deliverables.length > 0
+            ? `还有 ${hiddenCount} 个中间文件，展开查看`
+            : `还有 ${hiddenCount} 个文件，展开查看`}
+        </button>
+      )}
+      {expanded && ordered.length > COLLAPSED_LIMIT && (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="self-start rounded-[var(--radius-chip)] px-1.5 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)] hover:text-[var(--color-secondary)]"
+        >
+          收起中间文件
+        </button>
+      )}
     </div>
   );
+}
+
+export function FilesCard({ node }: { node: FilesNode }) {
+  return <FilesCardList paths={node.paths} />;
 }
