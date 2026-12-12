@@ -4,6 +4,8 @@ import { Icon, type IconSize } from "../primitives/Icon";
 import { Tip } from "../../components/ui/tooltip";
 import { Check, Copy, type LucideIcon } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
+import { copyText } from "../../lib/clipboard";
 
 /**
  * L2 ActionCluster — icon actions that appear on hover and on keyboard focus.
@@ -84,12 +86,12 @@ export function CopyAction({
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyText(text);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      /* clipboard blocked — the action simply does nothing */
+    } else {
+      toast.error("复制失败");
     }
   };
 

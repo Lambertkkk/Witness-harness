@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
+import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { formatElapsed, formatRelative } from "../../lib/format";
 import { useHarness } from "../../state/store";
@@ -161,10 +162,9 @@ export function SessionRow({
   };
 
   const copySessionId = async () => {
-    try {
-      await navigator.clipboard.writeText(session.sessionId);
+    if (await copyText(session.sessionId)) {
       toast.success("已复制 Session ID");
-    } catch {
+    } else {
       toast.error("复制失败");
     }
   };

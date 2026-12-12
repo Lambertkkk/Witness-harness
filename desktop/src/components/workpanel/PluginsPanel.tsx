@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useHarness } from "../../state/store";
+import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { EmptyState } from "../../ui/composites/EmptyState";
@@ -257,10 +258,9 @@ export function PluginsPanel() {
                       icon={Copy}
                       iconSize="sm"
                       onClick={() => {
-                        void navigator.clipboard
-                          .writeText(p.path)
-                          .then(() => toast.success("路径已复制"))
-                          .catch(() => toast.error("复制失败"));
+                        void copyText(p.path).then((ok) =>
+                          ok ? toast.success("路径已复制") : toast.error("复制失败"),
+                        );
                       }}
                     />
                   </div>

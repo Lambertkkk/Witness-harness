@@ -96,9 +96,14 @@ describe("mapUpdate", () => {
     expect(mapUpdate(S, { type: "session_title", title: "  " }, 10, ids)).toEqual([]);
   });
 
-  it("maps turn_end to an idle status change", () => {
+  it("maps agent_end (not turn_end) to an idle status change", () => {
     const ids = new MessageAssembler();
-    const out = mapUpdate(S, { type: "turn_end", reason: "completed" }, 9, ids);
+    // turn_end is per-iteration inside a continuing run: it must not
+    // idle the session (that killed the run clock mid-run).
+    expect(mapUpdate(S, { type: "turn_end", reason: "completed" }, 9, ids)).toEqual([]);
+    const out = mapUpdate(S, { type: "agent_end", reason: "completed" }, 10, ids);
     expect(out[0]).toMatchObject({ type: "status_change", status: "idle" });
+    const again = mapUpdate(S, { type: "turn_start" }, 11, ids);
+    expect(again[0]).toMatchObject({ type: "status_change", status: "running" });
   });
 });

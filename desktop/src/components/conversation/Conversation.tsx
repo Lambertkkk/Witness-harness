@@ -295,7 +295,25 @@ function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
   }, []);
 
   const last = nodes.at(-1);
-  if (last?.kind === "reasoning" && last.streaming) return null;
+  if (last?.kind === "reasoning" && last.streaming) {
+    // Suppress only when that reasoning is standalone (its own live
+    // preview is on screen). Inside a collapsed activity group the
+    // preview is hidden, so the live line must still show — that
+    // combination previously left a blank gap above the composer
+    // while the session was running.
+    let activityCount = 0;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const nd = nodes[i];
+      if (nd.kind === "tool" || nd.kind === "reasoning") {
+        activityCount++;
+        if (activityCount >= 2) break;
+        continue;
+      }
+      if (nd.kind === "notice" && activityCount > 0) continue;
+      break;
+    }
+    if (activityCount < 2) return null;
+  }
 
   const turnStart = Math.max(
     0,

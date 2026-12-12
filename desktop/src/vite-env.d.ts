@@ -31,6 +31,8 @@ export interface WitnessBridge {
   getPathForFile?: (file: File) => string;
   /** Write clipboard-paste bytes to a real file in userData/attachments; resolves to its absolute path. */
   saveAttachmentFile?: (name: string, data: ArrayBuffer) => Promise<string>;
+  /** Write text to the OS clipboard via main process; resolves true on success. */
+  clipboardWrite?: (text: string) => Promise<boolean>;
   /** Native directory picker; absent outside Electron. */
   pickDirectory?: () => Promise<string | null>;
   /** Open a local file in its OS default application; resolves to "" on success. */

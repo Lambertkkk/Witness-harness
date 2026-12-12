@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld("witness", {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   /** Materialize in-memory bytes (clipboard paste) as a real file; resolves to its absolute path. */
   saveAttachmentFile: (name, data) => ipcRenderer.invoke("attachments:save-file", name, data),
+  /** Write text to the OS clipboard via main (renderer clipboard API is unreliable here). */
+  clipboardWrite: (text) => ipcRenderer.invoke("clipboard:write", text),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),
   windowControls: {
     minimize: () => ipcRenderer.invoke("window:minimize"),

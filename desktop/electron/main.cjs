@@ -1,5 +1,5 @@
-/* Electron main process (CommonJS entry). Mirrors electron/main.ts. */
-const { app, BrowserWindow, WebContentsView, dialog, ipcMain, shell, Menu } =
+/* Electron main process (CommonJS entry; package.json "main"). */
+const { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, shell, Menu } =
   require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -615,6 +615,14 @@ function applyingBrowserBoundsSafe(bounds, visible) {
 }
 
 ipcMain.handle("browser:control", (_event, op, args) => browserControl(op, args ?? {}));
+
+// Clipboard writes go through main: renderer navigator.clipboard is
+// subject to the session permission handler + focus rules and
+// silently failed in this app (copy buttons appeared inert).
+ipcMain.handle("clipboard:write", (_event, text) => {
+  clipboard.writeText(String(text ?? ""));
+  return true;
+});
 ipcMain.handle("browser:state", () => browserState());
 ipcMain.handle("browser:screenshot", () => browserScreenshot());
 ipcMain.handle("app:open-external", (_event, url) => shell.openExternal(String(url ?? "")));

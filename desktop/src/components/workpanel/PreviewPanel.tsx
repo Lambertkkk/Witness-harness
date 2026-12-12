@@ -8,6 +8,7 @@ import { EmptyState } from "../../ui/composites/EmptyState";
 import { MarkdownView } from "../conversation/MarkdownView";
 import { DockHead } from "./DockHead";
 import type { FileReadResult } from "../../types/harness";
+import { copyText } from "../../lib/clipboard";
 import { formatTokens } from "../../lib/format";
 
 /**
@@ -97,10 +98,9 @@ export function PreviewPanel({
 
   const copyPath = async () => {
     if (!data) return;
-    try {
-      await navigator.clipboard.writeText(data.absPath);
+    if (await copyText(data.absPath)) {
       toast.success("路径已复制");
-    } catch {
+    } else {
       toast.error("复制失败");
     }
   };

@@ -83,6 +83,10 @@ export function mapUpdate(
 
     case "turn_start":
       ids.rotate();
+      // Mid-run turns (steer/follow-up/budget continuations) also
+      // report running: turn_end below no longer idles the session,
+      // so without this the run clock vanished after the first turn.
+      out.push({ type: "status_change", sessionId, status: "running", at });
       break;
 
     case "usage": {
@@ -246,6 +250,12 @@ export function mapUpdate(
       break;
 
     case "turn_end":
+      // Per-iteration end inside a continuing run — NOT the run's end.
+      // Mapping this to idle killed the run clock + LiveActivity
+      // mid-run (the blank gap above the composer while the sidebar
+      // still showed 运行中). Only agent_end idles the session.
+      break;
+
     case "agent_end": {
       const reason = String(update.reason ?? "completed");
       out.push({

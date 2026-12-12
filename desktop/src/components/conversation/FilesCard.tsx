@@ -19,6 +19,7 @@ import {
 import { useState } from "react";
 import { toast } from "sonner";
 import type { FilesNode } from "../../types/harness";
+import { copyText } from "../../lib/clipboard";
 import { openPreview } from "../../lib/previewBridge";
 import { useHarness } from "../../state/store";
 import {
@@ -79,10 +80,9 @@ function FileRow({ path }: { path: string }) {
     void window.witness?.openPath?.(absPath);
   };
   const copyPath = () => {
-    void navigator.clipboard
-      .writeText(absPath)
-      .then(() => toast.success("已复制文件路径"))
-      .catch(() => toast.error("复制失败"));
+    void copyText(absPath).then((ok) =>
+      ok ? toast.success("已复制文件路径") : toast.error("复制失败"),
+    );
   };
 
   return (
@@ -210,12 +210,17 @@ export function isDeliverablePath(p: string): boolean {
 }
 
 /** QA screenshots (computer/browser tools) are intermediate evidence,
- *  never deliverables — the inline tool row already represents them. */
+ *  never deliverables — the inline tool row already represents them.
+ *  Live files_created paths arrive workspace-relative
+ *  (`.harness\screenshots\computer-….jpg`, no leading separator), so
+ *  match on normalized segments, not a leading-slash regex. Anything
+ *  under the harness's own .harness/ runtime dir is excluded too. */
 function isScreenshotPath(p: string): boolean {
-  return (
-    /[\\/]\.harness[\\/]screenshots[\\/]/i.test(p) ||
-    /[\\/]screenshots[\\/]browser-/i.test(p)
-  );
+  const norm = p.replace(/\\/g, "/");
+  const base = norm.split("/").filter(Boolean).at(-1) ?? norm;
+  if (norm.startsWith(".harness/") || norm.includes("/.harness/")) return true;
+  if (/(^|\/)screenshots\//i.test(norm)) return true;
+  return /^(computer|browser)-\d{4}-/i.test(base);
 }
 
 /**
