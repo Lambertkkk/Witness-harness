@@ -435,6 +435,11 @@ export class LiveSession {
     return new Promise<ApprovalAnswer>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingApprovals.delete(id);
+        // Tell the client the card expired: without this its buttons
+        // stay live and a late click silently answers a dead request.
+        this.notify("session/update", {
+          update: { type: "approval_timeout", approvalId: id, callId },
+        });
         resolve({ decision: "decline" });
       }, 5 * 60 * 1000);
       this.pendingApprovals.set(id, { resolve, timer, name, reason, turnId });
@@ -468,6 +473,9 @@ export class LiveSession {
   private rejectAllApprovals(reason: string): void {
     for (const [id, p] of this.pendingApprovals) {
       if (p.timer) clearTimeout(p.timer);
+      this.notify("session/update", {
+        update: { type: "approval_timeout", approvalId: id },
+      });
       p.resolve({ decision: "decline", feedback: reason });
     }
     this.pendingApprovals.clear();
