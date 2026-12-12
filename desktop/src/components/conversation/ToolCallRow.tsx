@@ -1,5 +1,5 @@
 import { Check, CheckCircle2, ChevronRight, Circle, FileText, Globe, LoaderCircle, MousePointerClick, Pencil, Search, Terminal, Wrench, X, type LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { cn } from "../../lib/cn";
 import { formatDuration } from "../../lib/format";
 import type { ToolNode } from "../../types/harness";
@@ -301,7 +301,7 @@ function ToolDetail({ node }: { node: ToolNode }) {
  * intermediate files read in the flow, not as end-of-turn cards —
  * the card form is reserved for final deliverables (FilesCard).
  */
-export function ToolCallRow({ node }: { node: ToolNode }) {
+export const ToolCallRow = memo(function ToolCallRow({ node }: { node: ToolNode }) {
   const [open, setOpen] = useState(false);
   const IconComponent = iconFor(node.name);
   const verb = verbFor(node.name);
@@ -461,4 +461,4 @@ export function ToolCallRow({ node }: { node: ToolNode }) {
       )}
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { ErrorNode } from "../../types/harness";
 import { cn } from "../../lib/cn";
 
@@ -11,13 +11,14 @@ import { cn } from "../../lib/cn";
  * a dialog interrupting it. Long messages collapse to two lines with
  * an explicit expand toggle; advice and retry stay as quiet text rows.
  */
-export function ErrorCard({
-  node,
-  onRetry,
-}: {
-  node: ErrorNode;
-  onRetry?: () => void;
-}) {
+export const ErrorCard = memo(
+  function ErrorCard({
+    node,
+    onRetry,
+  }: {
+    node: ErrorNode;
+    onRetry?: () => void;
+  }) {
   const [expanded, setExpanded] = useState(false);
   const long = node.message.length > 140;
 
@@ -67,4 +68,6 @@ export function ErrorCard({
       )}
     </div>
   );
-}
+  },
+  (a, b) => a.node === b.node,
+);

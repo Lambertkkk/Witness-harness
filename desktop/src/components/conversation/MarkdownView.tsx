@@ -1,10 +1,13 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { parseInline, parseMarkdown, type MdBlock } from "../../lib/markdown";
 import { InlineCode } from "../../ui/composites/FileChip";
 import { CodeBlock } from "./CodeBlock";
 
-/** Inline spans: `code`, **bold**, *italic*, ~~strike~~, [links](https://…), plain runs. */
-function Inline({ text }: { text: string }) {
+/** Inline spans: `code`, **bold**, *italic*, ~~strike~~, [links](https://…), plain runs.
+ *  Memoized: during history replay every settled message re-renders
+ *  on each new node arrival; re-parsing inline spans for all of them
+ *  was the switch-session jank. */
+const Inline = memo(function Inline({ text }: { text: string }) {
   return (
     <>
       {parseInline(text).map((span, k) =>
@@ -36,13 +39,13 @@ function Inline({ text }: { text: string }) {
       )}
     </>
   );
-}
+});
 
 function alignClass(align: "left" | "center" | "right" | undefined): string {
   return align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left";
 }
 
-function MdPiece({ block }: { block: MdBlock }) {
+const MdPiece = memo(function MdPiece({ block }: { block: MdBlock }) {
   switch (block.kind) {
     case "code":
       return <CodeBlock lang={block.lang} code={block.code} />;
@@ -134,7 +137,7 @@ function MdPiece({ block }: { block: MdBlock }) {
         </>
       );
   }
-}
+});
 
 /** Shared markdown rendering for assistant messages and file previews. */
 export function MarkdownView({ text }: { text: string }) {

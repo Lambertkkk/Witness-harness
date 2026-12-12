@@ -534,7 +534,18 @@ export class RealAdapter implements HarnessAdapter {
     this.sessionId = sessionId;
     this.ids = new MessageAssembler();
     this.historyOldest = null;
+    // Batch the replay: collect mapped events while the server streams
+    // the tail page, then fold them in ONE history_prepend dispatch.
+    // Emitting per-notification re-rendered the whole transcript for
+    // every replayed message — the visible switch-session jank.
+    const collect: NonNullable<RealAdapter["prependCollect"]> = {
+      sessionId,
+      events: [],
+      ids: new MessageAssembler(),
+    };
+    this.prependCollect = collect;
     void this.request("session/resume", { sessionId, limit: 300 }).then((m) => {
+      if (this.prependCollect === collect) this.prependCollect = null;
       if (!m.error && this.sessionId === sessionId) {
         const r = m.result as
           | { total?: unknown; hasMore?: unknown; oldestIndex?: unknown }
@@ -543,7 +554,18 @@ export class RealAdapter implements HarnessAdapter {
         const hasMore = r?.hasMore === true;
         const oldestIndex = typeof r?.oldestIndex === "number" ? r.oldestIndex : 0;
         this.historyOldest = oldestIndex;
-        this.emit?.({ type: "history_page", sessionId, total, hasMore, oldestIndex });
+        if (collect.events.length) {
+          this.emit?.({
+            type: "history_prepend",
+            sessionId,
+            events: collect.events,
+            total,
+            hasMore,
+            oldestIndex,
+          });
+        } else {
+          this.emit?.({ type: "history_page", sessionId, total, hasMore, oldestIndex });
+        }
       }
       if (m.error && this.sessionId === sessionId) {
         this.sessionId = previous;
@@ -556,6 +578,8 @@ export class RealAdapter implements HarnessAdapter {
           at: Date.now(),
         });
       }
+    }).catch(() => {
+      if (this.prependCollect === collect) this.prependCollect = null;
     });
   }
 

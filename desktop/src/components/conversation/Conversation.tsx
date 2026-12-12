@@ -28,10 +28,15 @@ export function Conversation() {
   const loading = state.connection === "connecting" && nodes.length === 0;
   const empty = !loading && nodes.length === 0;
 
-  const retryLast = (node: ConversationNode) => {
-    if (node.kind !== "error") return;
-    adapter.sendPrompt("继续", []);
-  };
+  // Stable identity so memoized row components actually bail out
+  // during replay/streaming re-renders.
+  const retryLast = useCallback(
+    (node: ConversationNode) => {
+      if (node.kind !== "error") return;
+      adapter.sendPrompt("继续", []);
+    },
+    [adapter],
+  );
 
   // History paging: scrolling to the very top (or clicking the
   // sentinel row) loads the next older page; scroll position is
@@ -256,7 +261,7 @@ function ActivityGroup({
               <NodeView
                 key={node.key}
                 node={node}
-                onRetry={() => onRetry(node)}
+                onRetry={onRetry}
                 inGroup
                 reasoningDurationMs={reasoningDurationMs}
               />
@@ -376,7 +381,7 @@ function renderItems(
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
           >
-            <NodeView node={rn} onRetry={() => retryLast(rn)} />
+            <NodeView node={rn} onRetry={retryLast} />
           </motion.div>,
         );
       }
@@ -454,7 +459,7 @@ function renderItems(
         transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
         className={cn(node.kind === "user" && "flex justify-end")}
       >
-        <NodeView node={node} onRetry={() => retryLast(node)} />
+        <NodeView node={node} onRetry={retryLast} />
       </motion.div>,
     );
     i++;
@@ -469,7 +474,7 @@ function NodeView({
   reasoningDurationMs,
 }: {
   node: ConversationNode;
-  onRetry: () => void;
+  onRetry: (node: ConversationNode) => void;
   index?: number;
   inGroup?: boolean;
   reasoningDurationMs?: number;
@@ -478,7 +483,7 @@ function NodeView({
     case "user":
       return <UserMessage node={node} />;
     case "assistant":
-      return <AssistantMessage node={node} onRetry={onRetry} />;
+      return <AssistantMessage node={node} onRetry={() => onRetry(node)} />;
     case "reasoning":
       return (
         <ReasoningBlock node={node} compact={inGroup} durationMs={reasoningDurationMs} />
@@ -507,7 +512,7 @@ function NodeView({
         </div>
       );
     case "error":
-      return <ErrorCard node={node} onRetry={onRetry} />;
+      return <ErrorCard node={node} onRetry={() => onRetry(node)} />;
     default:
       return null;
   }

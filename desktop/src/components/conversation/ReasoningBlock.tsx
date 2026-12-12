@@ -1,5 +1,5 @@
 import { ChevronRight, Lightbulb, LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { formatDuration } from "../../lib/format";
 import type { ReasoningNode } from "../../types/harness";
@@ -14,7 +14,7 @@ import type { ReasoningNode } from "../../types/harness";
  * a row in the card (version A) instead of a text wall; expanding shows
  * the full reasoning text.
  */
-export function ReasoningBlock({
+export const ReasoningBlock = memo(function ReasoningBlock({
   node,
   compact = false,
   durationMs,
@@ -92,4 +92,4 @@ export function ReasoningBlock({
       )}
     </div>
   );
-}
+});
