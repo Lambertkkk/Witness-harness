@@ -136,6 +136,8 @@ export function TopBar({
           <PermissionPicker
             currentId={state.permissionId}
             onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
+            sandboxId={state.sandboxMode}
+            onSandboxSelect={(id) => dispatch({ type: "ui/set_sandbox", sandboxMode: id })}
           />
         </div>
       )}

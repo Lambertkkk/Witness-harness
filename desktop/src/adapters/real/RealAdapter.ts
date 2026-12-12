@@ -469,6 +469,7 @@ export class RealAdapter implements HarnessAdapter {
       // Always send the mode explicitly: omitting it would leave a
       // previously-selected expert session stuck in expert.
       mode: prefs.modeId ?? "minimal",
+      ...(prefs.sandboxMode ? { sandbox: prefs.sandboxMode } : {}),
       ...(opts?.skills?.length ? { skills: opts.skills } : {}),
       ...(prefs.apiKey ? { apiKey: prefs.apiKey } : {}),
       ...(prefs.baseURL ? { baseURL: prefs.baseURL } : {}),
@@ -899,6 +900,7 @@ export class RealAdapter implements HarnessAdapter {
         ...(sel.apiKey ? { apiKey: sel.apiKey } : {}),
         ...(sel.baseURL ? { baseURL: sel.baseURL } : {}),
         ...(sel.reasoningId ? { reasoningEffort: sel.reasoningId } : {}),
+        ...(sel.sandboxMode ? { sandbox: sel.sandboxMode } : {}),
         mode: sel.modeId ?? "minimal",
       },
       8000,
@@ -1358,6 +1360,7 @@ function readStoredSelection(): {
   defaultProviderId?: string;
   baseURL?: string;
   apiKey?: string;
+  sandboxMode?: "workspace" | "trusted" | "off";
 } {
   try {
     const raw = JSON.parse(localStorage.getItem("witness:prefs") ?? "{}") as {
@@ -1369,6 +1372,8 @@ function readStoredSelection(): {
       defaultModelId?: unknown;
       defaultProviderId?: unknown;
       providerBaseURL?: unknown;
+      providerBaseURLOwner?: unknown;
+      sandboxMode?: unknown;
     };
     const providerId = typeof raw.providerId === "string" ? raw.providerId : undefined;
     return {
@@ -1385,14 +1390,24 @@ function readStoredSelection(): {
         typeof raw.defaultProviderId === "string" && raw.defaultProviderId
           ? raw.defaultProviderId
           : undefined,
+      // A saved custom endpoint only ever applies to the provider it
+      // was saved under. Sending it across a provider switch routed a
+      // DeepSeek selection to the Trae gateway (hostname-based adapter
+      // routing on the server). Legacy saves have no owner → dropped.
       baseURL:
-        typeof raw.providerBaseURL === "string" && raw.providerBaseURL
+        typeof raw.providerBaseURL === "string" &&
+        raw.providerBaseURL &&
+        raw.providerBaseURLOwner === providerId
           ? raw.providerBaseURL
           : // Plugin providers have no builtin server preset: fall back to
             // the endpoint declared in their plugin manifest.
             (providerId
               ? readCachedPluginProviders().find((p) => p.id === providerId)?.baseURL
               : undefined),
+      sandboxMode:
+        raw.sandboxMode === "workspace" || raw.sandboxMode === "off"
+          ? raw.sandboxMode
+          : "trusted",
       apiKey: providerId
         ? (localStorage.getItem(`witness:api-key:${providerId}`) ?? undefined)
         : undefined,

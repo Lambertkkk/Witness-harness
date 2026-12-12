@@ -65,15 +65,15 @@
   --color-accent-soft: rgb(224 224 224 / 0.14);
   --color-success: #6e9b7e;
   --color-warning: #c9a96a;
-  --color-danger: #b87070;
+  --color-danger: #ff7a72;
   --color-add: #6e9b7e;
   --color-add-soft: rgb(110 155 126 / 0.12);
-  --color-del: #b07070;
-  --color-del-soft: rgb(176 112 112 / 0.12);
+  --color-del: #ff7a72;
+  --color-del-soft: rgb(255 122 114 / 0.12);
 
   --dot-running: #e0e0e0;
   --dot-approval: #c9a96a;
-  --dot-failed: #b87070;
+  --dot-failed: #ff7a72;
   --dot-completed: #9a9a9a;
   --dot-archived: #606060;
 

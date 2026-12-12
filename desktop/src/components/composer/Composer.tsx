@@ -462,6 +462,8 @@ export function Composer({
           <PermissionMenuButton
             currentId={state.permissionId}
             onSelect={(id) => dispatch({ type: "ui/set_permission", permissionId: id })}
+            sandboxId={state.sandboxMode}
+            onSandboxSelect={(id) => dispatch({ type: "ui/set_sandbox", sandboxMode: id })}
             className="h-7.5 shrink-0 rounded-full border border-[var(--color-line-strong)] px-3 text-[var(--color-primary)] transition-colors hover:bg-[var(--color-hover)]"
           />
           <ModeMenuButton

@@ -167,11 +167,11 @@ export const darkSemantics = {
   accentSoft: "rgb(224 224 224 / 0.14)",
   success: "#6e9b7e",
   warning: "#c9a96a",
-  danger: "#b87070",
+  danger: "#ff7a72",
   add: "#6e9b7e",
   addSoft: "rgb(110 155 126 / 0.12)",
-  del: "#b07070",
-  delSoft: "rgb(176 112 112 / 0.12)",
+  del: "#ff7a72",
+  delSoft: "rgb(255 122 114 / 0.12)",
 };
 
 export const lightSemantics = {
@@ -262,7 +262,7 @@ export const industrySemantics = {
 export const darkStatus = {
   running: "#e0e0e0",
   approval: "#c9a96a",
-  failed: "#b87070",
+  failed: "#ff7a72",
   completed: "#9a9a9a",
   archived: "#606060",
 };

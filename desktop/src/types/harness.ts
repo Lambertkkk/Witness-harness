@@ -440,6 +440,14 @@ export interface AppState {
   defaultProviderId: string;
   /** Custom endpoint URL override for the selected provider ("" = preset default). */
   providerBaseURL: string;
+  /** Provider the saved custom endpoint belongs to ("" = legacy/unowned:
+   *  never sent to any provider — a leftover endpoint from another
+   *  provider once routed DeepSeek selections to the Trae gateway). */
+  providerBaseURLOwner: string;
+  /** File sandbox tier sent with each prompt: "workspace" confines file
+   *  tools to the workspace, "trusted" (default) additionally allows
+   *  read-only access to skill/plugin dirs, "off" lifts confinement. */
+  sandboxMode: SandboxMode;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
   annotations: Record<string, FileAnnotation[]>;
   sidebarCollapsed: boolean;
@@ -467,6 +475,8 @@ export interface AppState {
   historyOldest: number | null;
 }
 
+export type SandboxMode = "workspace" | "trusted" | "off";
+
 export const EMPTY_STATE: AppState = {
   adapter: "real",
   connection: "connecting",
@@ -493,6 +503,8 @@ export const EMPTY_STATE: AppState = {
   defaultModelId: DEFAULT_MODEL_ID,
   defaultProviderId: DEFAULT_PROVIDER_ID,
   providerBaseURL: "",
+  providerBaseURLOwner: "",
+  sandboxMode: "trusted",
   annotations: {},
   sidebarCollapsed: false,
   runStartedAt: null,

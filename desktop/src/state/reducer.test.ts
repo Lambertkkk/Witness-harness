@@ -253,6 +253,15 @@ describe("reducer: selection & provider config", () => {
     });
     expect(state.providerId).toBe("openai");
     expect(state.providerBaseURL).toBe("https://api.openai.com/v1");
+    // The endpoint is owned by the provider it was saved under, so a
+    // later selection never sends it to a different provider's gateway.
+    expect(state.providerBaseURLOwner).toBe("openai");
+    // Sandbox tiers: trusted is the default, each tier sticks as-is.
+    expect(state.sandboxMode).toBe("trusted");
+    state = reducer(state, { type: "ui/set_sandbox", sandboxMode: "off" });
+    expect(state.sandboxMode).toBe("off");
+    state = reducer(state, { type: "ui/set_sandbox", sandboxMode: "workspace" });
+    expect(state.sandboxMode).toBe("workspace");
     // Prompt mode: only "expert" sticks; anything else is minimal.
     state = reducer(state, { type: "ui/set_mode", modeId: "expert" });
     expect(state.modeId).toBe("expert");

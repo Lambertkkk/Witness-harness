@@ -58,6 +58,8 @@ interface Prefs {
   defaultModelId: string;
   defaultProviderId: string;
   providerBaseURL: string;
+  providerBaseURLOwner: string;
+  sandboxMode: AppState["sandboxMode"];
 }
 
 function readPrefs(): Partial<Prefs> {
@@ -108,6 +110,12 @@ function initialPrefs(): Prefs {
           ? saved.providerId
           : DEFAULT_PROVIDER_ID,
     providerBaseURL: saved.providerBaseURL ?? "",
+    providerBaseURLOwner:
+      typeof saved.providerBaseURLOwner === "string" ? saved.providerBaseURLOwner : "",
+    sandboxMode:
+      saved.sandboxMode === "workspace" || saved.sandboxMode === "off"
+        ? saved.sandboxMode
+        : "trusted",
   };
 }
 
@@ -128,6 +136,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     defaultModelId: prefs.current.defaultModelId,
     defaultProviderId: prefs.current.defaultProviderId,
     providerBaseURL: prefs.current.providerBaseURL,
+    providerBaseURLOwner: prefs.current.providerBaseURLOwner,
+    sandboxMode: prefs.current.sandboxMode,
   });
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
@@ -207,6 +217,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       defaultModelId: state.defaultModelId,
       defaultProviderId: state.defaultProviderId,
       providerBaseURL: state.providerBaseURL,
+      providerBaseURLOwner: state.providerBaseURLOwner,
+      sandboxMode: state.sandboxMode,
     });
   }, [
     state.theme,
@@ -222,6 +234,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.defaultModelId,
     state.defaultProviderId,
     state.providerBaseURL,
+    state.providerBaseURLOwner,
+    state.sandboxMode,
   ]);
 
   // Persist pin changes (write only when the set actually changes).

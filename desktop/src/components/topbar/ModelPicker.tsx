@@ -7,13 +7,23 @@ import { mergeProviderModels, useCustomModels } from "../../lib/customModels";
 import { OPEN_SETTINGS_EVENT, useConfiguredProviders } from "../../lib/modelConfig";
 import { usePluginProviders } from "../../lib/pluginProviders";
 import { Segmented } from "../../ui/primitives/Segmented";
+import type { SandboxMode } from "../../types/harness";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
+
+/** File sandbox tiers (server confinePath): workspace-confined,
+ *  trusted-read (default; skill/plugin dirs readable), off. */
+const SANDBOXES: Array<{ id: SandboxMode; label: string; hint: string }> = [
+  { id: "workspace", label: "工作区沙箱", hint: "只限工作区" },
+  { id: "trusted", label: "信任目录只读", hint: "可读说明书" },
+  { id: "off", label: "关闭沙箱", hint: "任意读写" },
+];
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
 /**
@@ -306,14 +316,39 @@ export function PermissionMenuButton({
   className,
   withIcon,
   align = "start",
+  sandboxId,
+  onSandboxSelect,
 }: {
   currentId: string;
   onSelect: (id: string) => void;
   className?: string;
   withIcon?: boolean;
   align?: "start" | "end";
+  /** File sandbox tier; when provided the menu also lists the tiers. */
+  sandboxId?: SandboxMode;
+  onSandboxSelect?: (id: SandboxMode) => void;
 }) {
   const current = PERMISSIONS.find((m) => m.id === currentId);
+  // Full Access means unrestricted: it lifts the default "trusted"
+  // tier to "off" automatically (an explicit "workspace" confinement
+  // choice is respected), and leaving Full Access restores "trusted"
+  // from "off" so the lift never outlives the permission that caused it.
+  const selectPermission = (id: string) => {
+    onSelect(id);
+    if (!onSandboxSelect || !sandboxId) return;
+    if (id === "full" && sandboxId === "trusted") {
+      onSandboxSelect("off");
+      toast.warning("Full Access：沙箱已关闭，可读写任意位置文件（凭据文件仍拦截）");
+    } else if (id !== "full" && sandboxId === "off") {
+      onSandboxSelect("trusted");
+    }
+  };
+  const selectSandbox = (id: SandboxMode) => {
+    onSandboxSelect?.(id);
+    if (id === "off") {
+      toast.warning("沙箱已关闭：模型可读写任意位置文件（凭据文件仍拦截）");
+    }
+  };
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -333,7 +368,7 @@ export function PermissionMenuButton({
       <DropdownMenuContent align={align} className="min-w-[var(--popover-min)]">
         <DropdownMenuLabel>权限模式</DropdownMenuLabel>
         {PERMISSIONS.map((m) => (
-          <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
+          <DropdownMenuItem key={m.id} onSelect={() => selectPermission(m.id)}>
             <Check
               size={12}
               className={currentId === m.id ? "opacity-100" : "opacity-0"}
@@ -344,6 +379,24 @@ export function PermissionMenuButton({
             </span>
           </DropdownMenuItem>
         ))}
+        {onSandboxSelect && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>文件沙箱</DropdownMenuLabel>
+            {SANDBOXES.map((s) => (
+              <DropdownMenuItem key={s.id} onSelect={() => selectSandbox(s.id)}>
+                <Check
+                  size={12}
+                  className={sandboxId === s.id ? "opacity-100" : "opacity-0"}
+                />
+                {s.label}
+                <span className="ml-auto text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                  {s.hint}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -407,14 +460,20 @@ export function ModeMenuButton({
 export function PermissionPicker({
   currentId,
   onSelect,
+  sandboxId,
+  onSandboxSelect,
 }: {
   currentId: string;
   onSelect: (id: string) => void;
+  sandboxId?: SandboxMode;
+  onSandboxSelect?: (id: SandboxMode) => void;
 }) {
   return (
     <PermissionMenuButton
       currentId={currentId}
       onSelect={onSelect}
+      sandboxId={sandboxId}
+      onSandboxSelect={onSandboxSelect}
       className="h-6 rounded-[var(--radius-chip)] px-1.5 text-[var(--color-secondary)] hover:text-[var(--color-primary)]"
     />
   );

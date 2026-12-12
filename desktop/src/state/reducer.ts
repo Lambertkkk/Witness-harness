@@ -19,6 +19,7 @@ export type UiAction =
   | { type: "ui/set_fonts"; uiFont?: string; codeFont?: string }
   | { type: "ui/set_model"; modelId: string }
   | { type: "ui/set_permission"; permissionId: string }
+  | { type: "ui/set_sandbox"; sandboxMode: AppState["sandboxMode"] }
   | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
   | { type: "ui/set_reasoning"; reasoningId: string }
   | { type: "ui/set_mode"; modeId: string }
@@ -598,7 +599,11 @@ function uiReducer(state: AppState, action: UiAction): AppState {
         ...state,
         providerId: action.providerId,
         providerBaseURL: action.baseURL,
+        providerBaseURLOwner: action.providerId,
       };
+
+    case "ui/set_sandbox":
+      return { ...state, sandboxMode: action.sandboxMode };
 
     case "ui/set_reasoning":
       return { ...state, reasoningId: action.reasoningId };
