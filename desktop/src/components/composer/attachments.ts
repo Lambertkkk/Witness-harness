@@ -11,6 +11,47 @@ export function resolveFilePath(file: File): string {
   }
 }
 
+/** On-disk path only; "" when the File has no backing file (clipboard paste). */
+function realFilePath(file: File): string {
+  const legacy = (file as File & { path?: string }).path;
+  if (legacy) return legacy;
+  try {
+    return window.witness?.getPathForFile?.(file) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Resolve Files to attachment paths, materializing clipboard-pasted
+ * bytes (no backing file) through the main process. Previously a
+ * pasted screenshot degraded to its bare name ("image.png"): the chip
+ * showed, but the server found no such file and silently dropped the
+ * image — it never reached the model or the stored history.
+ */
+export async function filesToAttachmentPaths(
+  files: FileList | File[],
+): Promise<{ paths: string[]; failed: number }> {
+  const paths: string[] = [];
+  let failed = 0;
+  for (const file of Array.from(files)) {
+    const real = realFilePath(file);
+    if (real) {
+      paths.push(real);
+      continue;
+    }
+    try {
+      const data = await file.arrayBuffer();
+      const saved = await window.witness?.saveAttachmentFile?.(file.name || "pasted-file", data);
+      if (saved) paths.push(saved);
+      else failed++;
+    } catch {
+      failed++;
+    }
+  }
+  return { paths, failed };
+}
+
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 
 export function isImagePath(path: string): boolean {

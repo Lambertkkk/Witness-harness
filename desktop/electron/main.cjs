@@ -584,6 +584,35 @@ ipcMain.handle("app:reveal", (_event, target) => {
   const path = String(target ?? "");
   if (path) shell.showItemInFolder(path);
 });
+/* Clipboard-pasted files (screenshots) have no on-disk path:
+ * webUtils.getPathForFile returns "" for them, and the renderer used
+ * to fall back to the bare file name ("image.png"), which the server
+ * then silently dropped (no such file) — the sent image never reached
+ * the session log or the model. Materialize the bytes here instead so
+ * the attachment is a real file from the start. */
+ipcMain.handle("attachments:save-file", (_event, name, data) => {
+  const buf = Buffer.isBuffer(data)
+    ? data
+    : data instanceof ArrayBuffer
+      ? Buffer.from(data)
+      : Array.isArray(data)
+        ? Buffer.from(data)
+        : null;
+  if (!buf || buf.length === 0 || buf.length > 25 * 1024 * 1024) {
+    throw new Error("attachment bytes missing or too large");
+  }
+  const rawName = path.basename(String(name ?? "pasted-file"));
+  const ext = path.extname(rawName).toLowerCase().slice(0, 8) || ".bin";
+  const stem =
+    path.basename(rawName, path.extname(rawName)).replace(/[^\w.-]+/g, "_").slice(0, 40) ||
+    "pasted";
+  const dir = path.join(app.getPath("userData"), "attachments");
+  mkdirSync(dir, { recursive: true });
+  const file = `${stem}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}${ext}`;
+  const full = path.join(dir, file);
+  writeFileSync(full, buf);
+  return full;
+});
 ipcMain.handle("app:pick-file", async (_event, kind) => {
   const res = await dialog.showOpenDialog({
     properties: ["openFile"],

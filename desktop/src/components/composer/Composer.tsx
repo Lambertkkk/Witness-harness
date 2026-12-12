@@ -11,7 +11,7 @@ import { MentionMenu } from "./MentionMenu";
 import type { PanelId } from "../workpanel/WorkPanel";
 
 import { toast } from "sonner";
-import { addAttachmentsGated, appendAttachments, filesToPaths } from "./attachments";
+import { addAttachmentsGated, filesToAttachmentPaths } from "./attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { VoiceButton } from "./VoiceButton";
 import { useVoiceInput } from "../../hooks/useVoiceInput";
@@ -261,7 +261,19 @@ export function Composer({
     const replaced = upto.replace(/@([\w./-]*)$/, `@${file} `);
     const next = replaced + rest;
     setValue(next);
-    setAttachments((prev) => appendAttachments(prev, [file]));
+    // Same image gate as picker/drop/paste: an @-mentioned image on a
+    // text-only model is refused here with a toast instead of being
+    // queued and then blocking the whole submit (or silently dropped).
+    const { next: gated, blockedImages } = addAttachmentsGated(
+      attachments,
+      [file],
+      supportsImages,
+    );
+    if (blockedImages) {
+      toast.error("当前模型不支持图片，请切换支持图片的模型");
+    } else {
+      setAttachments(gated);
+    }
     setMenu(null);
     requestAnimationFrame(() => areaRef.current?.focus());
   };
@@ -319,29 +331,37 @@ export function Composer({
     setAttachments(next);
   };
 
-  const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
-    addPaths(filesToPaths(e.target.files ?? []));
+  const onPickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ?? [];
     e.target.value = "";
+    const { paths, failed } = await filesToAttachmentPaths(files);
+    if (failed) toast.error("有文件无法读取，未能添加");
+    addPaths(paths);
   };
 
   const dragCountRef = useRef(0);
 
-  const onDrop = (e: React.DragEvent) => {
+  const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     dragCountRef.current = 0;
     setDragging(false);
-    const paths = filesToPaths(e.dataTransfer.files);
+    const { paths, failed } = await filesToAttachmentPaths(e.dataTransfer.files);
+    if (failed) toast.error("有文件无法读取，未能添加");
     const text = e.dataTransfer.getData("text/plain");
     if (text && !paths.length) paths.push(text.trim());
     addPaths(paths);
   };
 
   // Paste images/files straight from the clipboard (screenshots included).
-  const onPaste = (e: React.ClipboardEvent) => {
+  // Pasted Files have no on-disk path; filesToAttachmentPaths writes
+  // their bytes to a real file so the image actually reaches the server.
+  const onPaste = async (e: React.ClipboardEvent) => {
     const files = Array.from(e.clipboardData.files);
     if (!files.length) return;
     e.preventDefault();
-    addPaths(filesToPaths(files));
+    const { paths, failed } = await filesToAttachmentPaths(files);
+    if (failed) toast.error("粘贴的图片无法读取，未能添加");
+    addPaths(paths);
   };
 
   const tokens = estimateTokens(value);

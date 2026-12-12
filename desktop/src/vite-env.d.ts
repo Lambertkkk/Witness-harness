@@ -29,6 +29,8 @@ export interface WitnessBridge {
   userInfo: () => Promise<{ username: string } | null>;
   /** Real filesystem path for a File (Electron webUtils); may be absent on old preloads. */
   getPathForFile?: (file: File) => string;
+  /** Write clipboard-paste bytes to a real file in userData/attachments; resolves to its absolute path. */
+  saveAttachmentFile?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** Native directory picker; absent outside Electron. */
   pickDirectory?: () => Promise<string | null>;
   /** Open a local file in its OS default application; resolves to "" on success. */

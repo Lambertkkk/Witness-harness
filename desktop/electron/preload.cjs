@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("witness", {
   },
   /** Real filesystem path for a dropped/picked File (File.path is deprecated). */
   getPathForFile: (file) => webUtils.getPathForFile(file),
+  /** Materialize in-memory bytes (clipboard paste) as a real file; resolves to its absolute path. */
+  saveAttachmentFile: (name, data) => ipcRenderer.invoke("attachments:save-file", name, data),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),
   windowControls: {
     minimize: () => ipcRenderer.invoke("window:minimize"),
