@@ -69,6 +69,8 @@ export interface AdapterCommands {
   removeMcpServer?(name: string): Promise<boolean>;
   /** Switch the live session (real adapter only); the server replays its history. */
   resumeSession?(sessionId: string): void;
+  /** Load the next older page of the active session's history (scroll-up paging). */
+  loadOlderHistory?(): Promise<boolean>;
   /** Persist an archive toggle server-side (thread/archive event). */
   archiveSession?(sessionId: string, archived: boolean): void;
   /** Persist a user rename server-side (thread/title event). */

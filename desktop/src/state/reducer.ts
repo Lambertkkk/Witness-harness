@@ -458,6 +458,40 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, todos: action.todos };
     }
 
+    case "history_page": {
+      if (!isActive(action.sessionId)) return state;
+      return {
+        ...state,
+        historyTotal: action.total,
+        historyHasMore: action.hasMore,
+        historyOldest: action.oldestIndex,
+      };
+    }
+
+    case "history_prepend": {
+      if (!isActive(action.sessionId)) return state;
+      // Fold the older page's events through the same reducer into a
+      // scratch transcript, settle its streaming flags, then prepend.
+      let tmp: AppState = { ...state, nodes: [] };
+      for (const ev of action.events) tmp = reducer(tmp, ev);
+      const older = settleEndedBlocks(tmp.nodes, { assistant: true });
+      if (!older.length) {
+        return {
+          ...state,
+          historyTotal: action.total,
+          historyHasMore: action.hasMore,
+          historyOldest: action.oldestIndex,
+        };
+      }
+      return {
+        ...state,
+        nodes: [...older, ...state.nodes],
+        historyTotal: action.total,
+        historyHasMore: action.hasMore,
+        historyOldest: action.oldestIndex,
+      };
+    }
+
     case "notice": {
       if (!isActive(action.sessionId)) return state;
       return {
@@ -640,7 +674,14 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       return { ...state, nodes: [], runStartedAt: null };
 
     case "ui/reset":
-      return { ...state, nodes: [], terminals: {} };
+      return {
+        ...state,
+        nodes: [],
+        terminals: {},
+        historyTotal: 0,
+        historyHasMore: false,
+        historyOldest: null,
+      };
 
     default:
       return state;

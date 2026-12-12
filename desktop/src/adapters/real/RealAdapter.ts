@@ -292,6 +292,15 @@ export class RealAdapter implements HarnessAdapter {
 
   private emit: ((e: HarnessEvent) => void) | null = null;
   private sessionId: string | null = null;
+  /** Oldest derived-message index the client currently holds (paging). */
+  private historyOldest: number | null = null;
+  /** While loading an older page, mapped events collect here instead
+   *  of emitting (they prepend as one batch when the page lands). */
+  private prependCollect: {
+    sessionId: string;
+    events: HarnessEvent[];
+    ids: MessageAssembler;
+  } | null = null;
   private pending = new Map<string | number, (m: RpcMessage) => void>();
   private nextId = 1;
   private approvalIds = new Map<string, string>(); // callId -> rpc id
@@ -473,7 +482,18 @@ export class RealAdapter implements HarnessAdapter {
     const previous = this.sessionId;
     this.sessionId = sessionId;
     this.ids = new MessageAssembler();
+    this.historyOldest = null;
     void this.request("session/resume", { sessionId, limit: 300 }).then((m) => {
+      if (!m.error && this.sessionId === sessionId) {
+        const r = m.result as
+          | { total?: unknown; hasMore?: unknown; oldestIndex?: unknown }
+          | undefined;
+        const total = typeof r?.total === "number" ? r.total : 0;
+        const hasMore = r?.hasMore === true;
+        const oldestIndex = typeof r?.oldestIndex === "number" ? r.oldestIndex : 0;
+        this.historyOldest = oldestIndex;
+        this.emit?.({ type: "history_page", sessionId, total, hasMore, oldestIndex });
+      }
       if (m.error && this.sessionId === sessionId) {
         this.sessionId = previous;
         this.emit?.({
@@ -486,6 +506,55 @@ export class RealAdapter implements HarnessAdapter {
         });
       }
     });
+  }
+
+  /** Load the next older page of the active session's history by
+   *  replaying the slice before the oldest held index; the mapped
+   *  events are collected (not emitted live) and prepended as one
+   *  batch so the transcript grows upward without layout jumps. */
+  async loadOlderHistory(): Promise<boolean> {
+    if (!window.witness || !this.sessionId || this.prependCollect) return false;
+    const before = this.historyOldest;
+    if (before === null || before <= 0) return false;
+    const sessionId = this.sessionId;
+    const collect: NonNullable<RealAdapter["prependCollect"]> = {
+      sessionId,
+      events: [],
+      ids: new MessageAssembler(),
+    };
+    this.prependCollect = collect;
+    try {
+      const m = await this.request(
+        "session/resume",
+        { sessionId, limit: 300, before },
+        30000,
+      );
+      this.prependCollect = null;
+      if (this.sessionId !== sessionId || m.error) return false;
+      const r = m.result as
+        | { total?: unknown; hasMore?: unknown; oldestIndex?: unknown }
+        | undefined;
+      const total = typeof r?.total === "number" ? r.total : before;
+      const hasMore = r?.hasMore === true;
+      const oldestIndex = typeof r?.oldestIndex === "number" ? r.oldestIndex : 0;
+      this.historyOldest = oldestIndex;
+      if (collect.events.length) {
+        this.emit?.({
+          type: "history_prepend",
+          sessionId,
+          events: collect.events,
+          total,
+          hasMore,
+          oldestIndex,
+        });
+      } else {
+        this.emit?.({ type: "history_page", sessionId, total, hasMore, oldestIndex });
+      }
+      return hasMore;
+    } catch {
+      this.prependCollect = null;
+      return false;
+    }
   }
 
   async searchFiles(query: string): Promise<FileAttachment[]> {
@@ -824,6 +893,7 @@ export class RealAdapter implements HarnessAdapter {
         return;
       }
       this.sessionId = result.sessionId;
+      this.historyOldest = 0;
       this.ids = new MessageAssembler();
       this.emit?.({
         type: "session_created",
@@ -1124,7 +1194,26 @@ export class RealAdapter implements HarnessAdapter {
     if (msg.method === "session/update") {
       const params = msg.params ?? {};
       const update = (params.update ?? {}) as Record<string, unknown>;
-      for (const e of mapUpdate(this.sessionId, update, Date.now(), this.ids)) emit(e);
+      const collect = this.prependCollect;
+      const ids = collect ? collect.ids : this.ids;
+      for (const e of mapUpdate(this.sessionId, update, Date.now(), ids)) {
+        if (collect) {
+          // Older-page replay: keep only transcript-shaping events;
+          // usage/status/title events must not re-apply.
+          if (
+            collect.sessionId === this.sessionId &&
+            (e.type === "message_delta" ||
+              e.type === "tool_call_start" ||
+              e.type === "tool_call_end" ||
+              e.type === "files_created")
+          ) {
+            collect.events.push(e);
+          }
+        } else {
+          emit(e);
+        }
+      }
+      if (collect) return;
 
       // Mirror bash tool output into the terminal buffer.
       if (update.type === "tool_start" && update.name === "bash") {

@@ -1,6 +1,6 @@
 import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle, ShieldCheck } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatElapsed } from "../../lib/format";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
@@ -33,6 +33,48 @@ export function Conversation() {
     adapter.sendPrompt("继续", []);
   };
 
+  // History paging: scrolling to the very top (or clicking the
+  // sentinel row) loads the next older page; scroll position is
+  // preserved across the prepend so the reading point doesn't jump.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const restoreHeightRef = useRef<number | null>(null);
+  const loadOlder = useCallback(async () => {
+    if (!state.historyHasMore || state.runStartedAt !== null) return;
+    const el = ref.current;
+    if (!el) return;
+    setLoadingOlder(true);
+    restoreHeightRef.current = el.scrollHeight;
+    try {
+      await adapter.loadOlderHistory?.();
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [adapter, ref, state.historyHasMore, state.runStartedAt]);
+
+  useEffect(() => {
+    const el = ref.current;
+    const prev = restoreHeightRef.current;
+    if (el && prev !== null) {
+      el.scrollTop += el.scrollHeight - prev;
+      restoreHeightRef.current = null;
+    }
+  }, [nodes, ref]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    const root = ref.current;
+    if (!sentinel || !root || !state.historyHasMore) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) void loadOlder();
+      },
+      { root, threshold: 0 },
+    );
+    obs.observe(sentinel);
+    return () => obs.disconnect();
+  }, [ref, loadOlder, state.historyHasMore]);
+
   return (
     <div className="canvas-dots relative min-h-0 flex-1 bg-[var(--color-canvas)]">
       <div
@@ -52,6 +94,20 @@ export function Conversation() {
             className="mx-auto flex w-full max-w-[var(--transcript-max)] flex-col px-6 py-4"
             style={{ gap: "var(--gap-block)" }}
           >
+            {(state.historyHasMore || loadingOlder) && (
+              <div ref={sentinelRef} className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  onClick={() => void loadOlder()}
+                  disabled={loadingOlder}
+                  className="rounded-full border border-[var(--color-line)] px-3 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:border-[var(--color-line-strong)] hover:text-[var(--color-secondary)] disabled:opacity-60"
+                >
+                  {loadingOlder
+                    ? "加载中…"
+                    : `上滑加载更早的消息（共 ${state.historyTotal} 条）`}
+                </button>
+              </div>
+            )}
             {renderItems(nodes, retryLast, reduce)}
             {state.runStartedAt !== null && <LiveActivity nodes={nodes} />}
             <div className="h-2" />

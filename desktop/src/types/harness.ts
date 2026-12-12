@@ -145,6 +145,25 @@ export type HarnessEvent =
       advice?: string;
       retryable: boolean;
       at: number;
+    }
+  | {
+      /** Resume paging metadata: total derived messages, whether
+       *  older pages exist, and the oldest index currently held. */
+      type: "history_page";
+      sessionId: string;
+      total: number;
+      hasMore: boolean;
+      oldestIndex: number;
+    }
+  | {
+      /** An older history page (already mapped to UI events) to fold
+       *  in BEFORE the current nodes, preserving scroll position. */
+      type: "history_prepend";
+      sessionId: string;
+      events: HarnessEvent[];
+      total: number;
+      hasMore: boolean;
+      oldestIndex: number;
     };
 
 export type HarnessEventType = HarnessEvent["type"];
@@ -434,6 +453,12 @@ export interface AppState {
   } | null;
   /** Current turn's todo list (Progress panel). */
   todos: Array<{ content: string; status: string }>;
+  /** History paging for the ACTIVE session transcript: total derived
+   *  messages on the server, whether older pages remain, and the
+   *  oldest message index currently rendered. */
+  historyTotal: number;
+  historyHasMore: boolean;
+  historyOldest: number | null;
 }
 
 export const EMPTY_STATE: AppState = {
@@ -468,4 +493,7 @@ export const EMPTY_STATE: AppState = {
   errorBanner: null,
   lastUsage: null,
   todos: [],
+  historyTotal: 0,
+  historyHasMore: false,
+  historyOldest: null,
 };
