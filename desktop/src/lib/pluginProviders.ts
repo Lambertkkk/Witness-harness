@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useHarness } from "../state/store";
 import type { ProviderPreset } from "./models";
 import { cachePluginProviders, readCachedPluginProviders } from "./customModels";
@@ -63,6 +63,7 @@ export function usePluginProviders(): ProviderPreset[] {
     const disabled = readDisabledPluginNames();
     return readCachedPluginProviders().filter((p) => !disabled.has(p.id.toLowerCase()));
   });
+  const healScheduledRef = useRef(false);
   useEffect(() => {
     let alive = true;
     let retries = 0;
@@ -97,6 +98,14 @@ export function usePluginProviders(): ProviderPreset[] {
         );
         cachePluginProviders(next);
         setPresets(next);
+        // One self-heal refetch: a cold-start discovery failure lands
+        // the tiny manifest fallback roster here (accepted above
+        // because it HAS providers); 20s later the gateway usually
+        // answers and the full discovered catalog replaces it.
+        if (!healScheduledRef.current) {
+          healScheduledRef.current = true;
+          timer = setTimeout(() => void attempt(), 20000);
+        }
       } catch {
         if (alive && retries < 8) {
           const delays = [1000, 2000, 3000, 5000, 8000, 13000, 21000, 30000];
