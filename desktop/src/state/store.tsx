@@ -83,17 +83,31 @@ function writePrefs(p: Prefs): void {
 
 function initialPrefs(): Prefs {
   const saved = readPrefs();
-  const migratedModelId =
-    saved.modelId === "deepseek-v4.1-flash"
+  let effProviderId = saved.providerId ?? DEFAULT_PROVIDER_ID;
+  // Keep the raw id when the saved provider's live roster lists it
+  // verbatim (WorkBuddy: "deepseek-v4.1-flash") — the display→wire
+  // migration below is only correct for the direct DeepSeek provider.
+  const savedPlugin = readCachedPluginProviders().find((p) => p.id === effProviderId);
+  const keepRawModelId =
+    savedPlugin?.models.some((m) => m.id === saved.modelId) ?? false;
+  const migratedModelId = keepRawModelId
+    ? (saved.modelId as string)
+    : saved.modelId === "deepseek-v4.1-flash"
       ? DEFAULT_MODEL_ID
       : (saved.modelId ?? DEFAULT_MODEL_ID);
-  let effProviderId = saved.providerId ?? DEFAULT_PROVIDER_ID;
   // Self-heal an inconsistent persisted pair (builtin model saved
   // under a plugin provider): sends would go to the plugin gateway
   // and die as bare "fetch failed". Mirror of the adapter-side rule.
   {
     const plugin = readCachedPluginProviders().find((p) => p.id === effProviderId);
-    if (plugin && !plugin.models.some((m) => m.id === migratedModelId)) {
+    // Accept the raw saved id too (WorkBuddy roster lists
+    // "deepseek-v4.1-flash" verbatim; migratedModelId is normalized).
+    if (
+      plugin &&
+      !plugin.models.some(
+        (m) => m.id === migratedModelId || m.id === saved.modelId,
+      )
+    ) {
       const owner = PROVIDERS_FRONTEND.find((p) =>
         p.models.some((m) => m.id === migratedModelId),
       );

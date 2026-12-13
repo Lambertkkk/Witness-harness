@@ -1545,7 +1545,14 @@ function readStoredSelection(): {
     let effModelId = rawModelId;
     if (providerId && normModelId) {
       const plugin = readCachedPluginProviders().find((p) => p.id === providerId);
-      if (plugin && !plugin.models.some((m) => m.id === normModelId)) {
+      // Roster check must accept BOTH the raw id and the normalized
+      // wire id: WorkBuddy's live catalog lists "deepseek-v4.1-flash"
+      // verbatim — normalizing first made it look unlisted and the
+      // selection was wrongly redirected to direct DeepSeek (402).
+      if (
+        plugin &&
+        !plugin.models.some((m) => m.id === normModelId || m.id === rawModelId)
+      ) {
         const owner = PROVIDERS_FRONTEND.find((p) =>
           p.models.some((m) => m.id === normModelId),
         );
