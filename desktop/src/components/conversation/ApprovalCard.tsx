@@ -10,7 +10,7 @@ import { Panel, PanelBody, PanelFooter, PanelHeader } from "../../ui/composites/
 const DECISION_LABEL: Record<string, string> = {
   accept: "已允许一次",
   decline: "已拒绝",
-  accept_session: "本会话始终允许",
+  accept_session: "已记住：始终允许（本工作区）",
   cancel: "已取消运行",
 };
 
@@ -61,8 +61,13 @@ export function ApprovalCard({ node }: { node: ApprovalNode }) {
           <Button size="sm" variant="secondary" onClick={() => decide("decline")}>
             拒绝
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => decide("accept_session")}>
-            本会话始终允许
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => decide("accept_session")}
+            title="按本次操作的范围（如某个 git 子命令、这段脚本内容）记住并保存到本工作区，跨会话生效"
+          >
+            始终允许（本工作区）
           </Button>
         </PanelFooter>
       ) : (

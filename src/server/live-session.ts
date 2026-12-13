@@ -76,6 +76,8 @@ type PendingApproval = {
   name: string;
   reason: string;
   turnId?: string;
+  /** Tool-declared approval scope (bash subcommand, script hash, …). */
+  scope?: string;
 };
 
 /**
@@ -325,7 +327,7 @@ export class LiveSession {
         signal: controller.signal,
         requestAbort: () => controller.abort(),
         askApproval: (callId, name, reason, opts) =>
-          this.askApproval(callId, name, reason, opts?.turnId),
+          this.askApproval(callId, name, reason, opts),
         steering: () => this.steerQueue.shift(),
         followUp: () => {
           const q = this.followQueue.shift();
@@ -433,9 +435,11 @@ export class LiveSession {
     callId: CallId,
     name: string,
     reason: string,
-    turnId?: string,
+    opts?: { turnId?: string; scope?: string },
   ): Promise<ApprovalAnswer> {
-    if (this.approvalPolicy?.allows(name, reason)) {
+    const turnId = opts?.turnId;
+    const scope = opts?.scope;
+    if (this.approvalPolicy?.allows(name, reason, scope)) {
       this.notify("session/update", {
         update: { type: "notice", level: "info", message: `已按记忆规则自动允许：${name}` },
       });
@@ -452,7 +456,7 @@ export class LiveSession {
         });
         resolve({ decision: "decline" });
       }, 5 * 60 * 1000);
-      this.pendingApprovals.set(id, { resolve, timer, name, reason, turnId });
+      this.pendingApprovals.set(id, { resolve, timer, name, reason, turnId, scope });
       this.writer.send({
         id,
         method: "session/request_permission",
@@ -474,7 +478,7 @@ export class LiveSession {
     if (p.timer) clearTimeout(p.timer);
     this.pendingApprovals.delete(id);
     if (answer.decision === "accept_session") {
-      this.approvalPolicy?.remember(p.name, p.reason);
+      this.approvalPolicy?.remember(p.name, p.reason, p.scope);
     }
     p.resolve(answer);
     return true;

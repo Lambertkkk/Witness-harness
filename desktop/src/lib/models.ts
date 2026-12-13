@@ -207,10 +207,37 @@ export interface ApprovalRule {
   addedAt: string;
 }
 
-/** API keys are stored locally per provider (never sent anywhere but the provider endpoint). */
+const ENC_PREFIX = "enc:v1:";
+
+/**
+ * API keys are stored locally per provider, encrypted at rest via the
+ * main process's safeStorage (DPAPI on Windows) since plaintext in
+ * localStorage was one XSS away from full disclosure. Legacy
+ * plaintext values are returned as-is and migrated in the background.
+ */
 export function getApiKey(providerId: string): string {
   try {
-    return localStorage.getItem(`witness:api-key:${providerId}`) ?? "";
+    const storageKey = `witness:api-key:${providerId}`;
+    const raw = localStorage.getItem(storageKey) ?? "";
+    if (!raw) return "";
+    if (!raw.startsWith(ENC_PREFIX)) {
+      void window.witness
+        ?.encryptSecret?.(raw)
+        .then((enc) => {
+          if (enc) {
+            try {
+              if (localStorage.getItem(storageKey) === raw)
+                localStorage.setItem(storageKey, enc);
+            } catch {
+              /* storage may be unavailable */
+            }
+          }
+        })
+        .catch(() => {});
+      return raw;
+    }
+    const plain = window.witness?.decryptSecretSync?.(raw.slice(ENC_PREFIX.length));
+    return typeof plain === "string" ? plain : "";
   } catch {
     return "";
   }
@@ -218,9 +245,28 @@ export function getApiKey(providerId: string): string {
 
 export function setApiKey(providerId: string, key: string): void {
   try {
+    const storageKey = `witness:api-key:${providerId}`;
     const trimmed = key.trim();
-    if (trimmed) localStorage.setItem(`witness:api-key:${providerId}`, trimmed);
-    else localStorage.removeItem(`witness:api-key:${providerId}`);
+    if (!trimmed) {
+      localStorage.removeItem(storageKey);
+      return;
+    }
+    // Store plaintext first so a crash mid-encryption never loses the
+    // key, then replace it with the encrypted form when main answers.
+    localStorage.setItem(storageKey, trimmed);
+    void window.witness
+      ?.encryptSecret?.(trimmed)
+      .then((enc) => {
+        if (enc) {
+          try {
+            if (localStorage.getItem(storageKey) === trimmed)
+              localStorage.setItem(storageKey, enc);
+          } catch {
+            /* storage may be unavailable */
+          }
+        }
+      })
+      .catch(() => {});
   } catch {
     /* storage may be unavailable */
   }

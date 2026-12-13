@@ -39,7 +39,9 @@ const bashSchema = z.object({
 
 /** Read-only commands that are safe to auto-allow (ADR 0002 / D8). */
 const READ_ONLY =
-  /^(ls|pwd|cat|head|tail|wc|which|where|echo|type|find|rg|grep|git\s+(status|log|diff|show|branch|remote\s+-v|ls-files)|node\s+--version|npm\s+--version|pnpm\s+--version|tsc\s+--version|tree|file|stat|du|df|date|whoami|hostname|uname|printenv|env)(\s|$)/i;
+  /^(ls|pwd|cat|head|tail|wc|which|where|echo|type|find|rg|grep|git\s+(status|log|diff|show|branch|remote\s+-v|ls-files)|node\s+--version|npm\s+--version|pnpm\s+--version|tsc\s+--version|tree|file|stat|du|df|date|whoami|hostname|uname)(\s|$)/i;
+// NOTE: `env`/`printenv` were removed from the allowlist — dumping the
+// environment hands credential-shaped variables to the model.
 
 /** Patterns that always require a one-shot approval, even in workspace-write. */
 const SENSITIVE =
@@ -229,6 +231,42 @@ export function guiLauncherHit(command: string): boolean {
   return false;
 }
 
+/**
+ * Argument-level traps inside nominally read-only commands. The
+ * program allowlist alone is not enough: `cat ~/.ssh/id_rsa` reads
+ * credentials, `rg --pre <cmd>` EXECUTES a processor command,
+ * `git diff --output=file` writes a file, and `find -exec` runs
+ * arbitrary programs — all previously auto-allowed in read-only
+ * mode (and prompt-free in agent mode) because the segment started
+ * with a whitelisted program name.
+ */
+function readOnlySegmentDenied(seg: string): boolean {
+  // Credential-shaped path arguments (home-relative or bare filenames).
+  if (
+    /(^|[\s"'=:(\/\\])(~|\$HOME|\$env:USERPROFILE|\$env:HOME)[\/\\](\.ssh|\.aws|\.gnupg)\b/i.test(
+      seg,
+    )
+  )
+    return true;
+  if (/\bid_(rsa|ed25519|ecdsa|dsa)\b/i.test(seg)) return true;
+  if (/(^|[\s\/\\])\.env($|[\/\\.\s"')])/i.test(seg) && !/\.env\.example\b/i.test(seg))
+    return true;
+  if (/(^|[\s\/\\])[^ \t"']*credential[^ \t"']*($|\s)/i.test(seg)) return true;
+  // rg/grep processor execution.
+  if (/^\s*(rg|grep)\b/i.test(seg) && /--pre(=|\s|--pre-glob\b)/.test(seg)) return true;
+  // git diff-family writing to a file instead of stdout.
+  if (/^\s*git\s+(diff|show|log)\b/i.test(seg) && /--output(=|\s)/.test(seg)) return true;
+  // find action flags that execute or write.
+  if (/^\s*find\b/i.test(seg) && /-(exec|execdir|delete|fprint|fprintf|fls)(\s|$)/.test(seg))
+    return true;
+  return false;
+}
+
+/** Read-only allowlist + argument traps + sensitive-command screen. */
+function isSafeReadOnlySegment(seg: string): boolean {
+  return READ_ONLY.test(seg) && !readOnlySegmentDenied(seg) && !isSensitiveCommand(seg);
+}
+
 export function classifyCommand(
   command: string,
   mode: Config["permissionMode"],
@@ -239,8 +277,7 @@ export function classifyCommand(
     if (!trimmed || hasUnquotedRedirect(trimmed)) return "deny";
     const segs = splitShellSegments(trimmed);
     const allReadOnly =
-      segs.length > 0 &&
-      segs.every((s) => READ_ONLY.test(s) && !isSensitiveCommand(s));
+      segs.length > 0 && segs.every((s) => isSafeReadOnlySegment(s));
     return allReadOnly ? "allow" : "deny";
   }
   if (hasUnquotedRedirect(trimmed)) return "ask";
@@ -252,14 +289,14 @@ export function classifyCommand(
     if (parts.some((p) => isSensitiveCommand(p))) return "ask";
     // ADR 0041: a compound is only as safe as its LEAST safe segment. A single
     // unknown command is now "ask" too, so a compound of unknowns must ask.
-    return parts.every((p) => READ_ONLY.test(p)) ? "allow" : "ask";
+    return parts.every((p) => isSafeReadOnlySegment(p)) ? "allow" : "ask";
   }
 
   // ADR 0041: deny-by-default. Only the explicit read-only allowlist runs
   // without a prompt; everything else (node scripts, npx, package scripts,
   // LOLBins, ...) requires confirmation. The old catch-all `return "allow"`
   // made "workspace-write" equivalent to "no sandbox at all".
-  return READ_ONLY.test(trimmed) ? "allow" : "ask";
+  return isSafeReadOnlySegment(trimmed) ? "allow" : "ask";
 }
 
 /**

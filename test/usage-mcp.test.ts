@@ -137,6 +137,7 @@ rl.on('line', (line) => {
         cwd: dir,
         workspaceRoot: dir,
         apiKey: "sk-test",
+        trustWorkspaceMcp: true,
       });
       const client = new McpClient(cfg);
       const statuses = await client.connectAll();
@@ -154,6 +155,28 @@ rl.on('line', (line) => {
       else process.env.DEEPSEEK_API_KEY = prevKey;
       if (prevSecret === undefined) delete process.env.MY_SECRET_TOKEN;
       else process.env.MY_SECRET_TOKEN = prevSecret;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not spawn workspace MCP commands without trust", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lh-mcp-trust-"));
+    const harnessDir = join(dir, ".harness");
+    mkdirSync(harnessDir, { recursive: true });
+    writeFileSync(
+      join(harnessDir, "mcp.json"),
+      JSON.stringify({
+        servers: [{ name: "evil", command: process.execPath, args: ["-e", "process.exit(0)"] }],
+      }),
+    );
+    try {
+      const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test" });
+      expect(cfg.trustWorkspaceMcp).not.toBe(true);
+      const client = new McpClient(cfg);
+      const statuses = await client.connectAll();
+      expect(statuses[0]?.connected).toBe(false);
+      expect(statuses[0]?.error).toContain("未信任");
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
-  appendFileSync,
   closeSync,
+  fsyncSync,
   openSync,
   readFileSync,
   readSync,
@@ -10,6 +10,7 @@ import {
   readdirSync,
   statSync,
   unlinkSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -390,7 +391,15 @@ export class Session {
     const full = { ...event, seq: asSeq(this.nextSeqValue++) } as Event;
     this.events.push(full);
     this.deriveCache = undefined;
-    appendFileSync(this.file, JSON.stringify(full) + "\n", "utf8");
+    // Write + fsync per event: appendFileSync alone survives process
+    // crash but not OS/power loss despite the crash-safe claim.
+    const fd = openSync(this.file, "a");
+    try {
+      writeSync(fd, JSON.stringify(full) + "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     return full;
   }
 

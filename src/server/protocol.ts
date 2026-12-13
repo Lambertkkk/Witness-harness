@@ -83,9 +83,24 @@ export function isNotification(msg: RpcMessage): msg is RpcNotification {
 export class JsonLineReader {
   private buf = "";
 
+  /** Hard cap on one undelimited frame (base64 image prompts included). */
+  static readonly MAX_FRAME_BYTES = 32 * 1024 * 1024;
+
   push(chunk: string | Buffer): RpcMessage[] {
     this.buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
     const out: RpcMessage[] = [];
+    if (this.buf.length > JsonLineReader.MAX_FRAME_BYTES && !this.buf.includes("\n")) {
+      // Unterminated garbage must not grow the buffer without bound.
+      this.buf = "";
+      out.push({
+        id: 0,
+        error: {
+          code: JSONRPC_ERRORS.PARSE_ERROR,
+          message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes without newline`,
+        },
+      } as RpcResponse);
+      return out;
+    }
     let nl: number;
     while ((nl = this.buf.indexOf("\n")) >= 0) {
       const raw = this.buf.slice(0, nl).trim();

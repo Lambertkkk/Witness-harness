@@ -387,6 +387,14 @@ export type Config = {
   sandboxMode?: "workspace" | "trusted" | "off";
   /** Read-only roots allowed outside the workspace in "trusted" mode. */
   extraReadRoots?: string[];
+  /**
+   * Whether commands declared in the workspace's `.harness/mcp.json`
+   * may be spawned. Default false: that file is repo-authored content,
+   * so merely opening an untrusted workspace must not execute its
+   * commands. Opt in via HARNESS_TRUST_WORKSPACE_MCP=1 (real env only —
+   * a repo .env cannot self-trust) or this config flag.
+   */
+  trustWorkspaceMcp?: boolean;
   permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;

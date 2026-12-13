@@ -590,7 +590,11 @@ describe("browser tools", () => {
     };
     const tools = buildBrowserTools(control);
     const byName = new Map(tools.map((t) => [t.name, t]));
-    const ctx = undefined as never;
+    // Full-access ctx: eval/private-navigate gates pass without prompts.
+    const ctx = {
+      permissionMode: "danger-full-access",
+      askApproval: async () => ({ decision: "accept" }),
+    } as never;
 
     const nav = await byName.get("browser_navigate")!.execute({ url: "example.com" }, ctx);
     expect(nav.content).toContain("Example");

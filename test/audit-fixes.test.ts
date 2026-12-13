@@ -74,6 +74,26 @@ describe("Security, guards, compaction, and user-config fixes", () => {
     expect(classifyCommand("powershell -c dir", "workspace-write")).toBe("ask");
   });
 
+  it("read-only allowlist does not leak credentials or execute via flags", () => {
+    // env dumps credential-shaped variables into model context.
+    expect(classifyCommand("env", "read-only")).toBe("deny");
+    expect(classifyCommand("printenv PATH", "read-only")).toBe("deny");
+    // Credential files as plain arguments.
+    expect(classifyCommand("cat ~/.ssh/id_rsa", "read-only")).toBe("deny");
+    expect(classifyCommand("cat .env", "read-only")).toBe("deny");
+    expect(classifyCommand("cat .env.example", "read-only")).toBe("allow");
+    // rg --pre runs a processor command.
+    expect(classifyCommand("rg --pre ./hook.sh foo", "read-only")).toBe("deny");
+    // git diff --output writes a file.
+    expect(classifyCommand("git diff --output=out.patch", "read-only")).toBe("deny");
+    // find action flags.
+    expect(classifyCommand("find . -name '*.log' -delete", "read-only")).toBe("deny");
+    // And in workspace-write these ask instead of silently allowing.
+    expect(classifyCommand("cat .env", "workspace-write")).toBe("ask");
+    expect(classifyCommand("rg --pre ./hook.sh foo", "workspace-write")).toBe("ask");
+    expect(classifyCommand("env", "workspace-write")).toBe("ask");
+  });
+
   it("enforces Read-Before-Edit and file staleness when readTimestamps is provided", async () => {
     const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test" });
     const tools = Object.fromEntries(

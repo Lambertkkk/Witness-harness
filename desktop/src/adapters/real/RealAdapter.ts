@@ -14,7 +14,7 @@ import type {
 } from "../../types/harness";
 import { effectiveSelection, readCachedPluginProviders } from "../../lib/customModels";
 import { appendTerminalOutput, clearTerminalBuffer } from "../../lib/terminalStore";
-import type { ApprovalRule } from "../../lib/models";
+import { getApiKey, type ApprovalRule } from "../../lib/models";
 
 /**
  * Maps harness JSON-RPC traffic onto the UI event contract.
@@ -1667,9 +1667,8 @@ function readStoredSelection(): {
           : raw.permissionId === "full"
             ? "off"
             : "trusted",
-      apiKey: effProviderId
-        ? (localStorage.getItem(`witness:api-key:${effProviderId}`) ?? undefined)
-        : undefined,
+      // Through getApiKey so encrypted-at-rest values are decrypted.
+      apiKey: effProviderId ? getApiKey(effProviderId) || undefined : undefined,
     };
   } catch {
     return {};

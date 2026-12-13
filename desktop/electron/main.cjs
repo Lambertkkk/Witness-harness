@@ -10,6 +10,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  safeStorage,
   screen,
   shell,
   Menu,
@@ -293,6 +294,10 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      // Sandboxed renderer: the preload gets only the curated bridge
+      // plus Chromium's sandboxed subset (ipcRenderer/contextBridge/
+      // webUtils); a renderer compromise loses OS-process privileges.
+      sandbox: true,
     },
   });
   win.setMenuBarVisibility(false);
@@ -716,9 +721,12 @@ function ensureScreenshotWindow() {
     hasShadow: false,
     backgroundColor: "#00000000",
     webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
+      // Dedicated minimal preload (screenshot actions only) — never
+      // the full main-window bridge.
+      preload: path.join(__dirname, "preload-screenshot.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
   screenshotWin.loadFile(path.join(__dirname, "screenshot.html")).catch(() => {});
@@ -923,6 +931,30 @@ app.on("will-quit", () => {
 ipcMain.handle("clipboard:write", (_event, text) => {
   clipboard.writeText(String(text ?? ""));
   return true;
+});
+
+/** Secret at-rest encryption for provider API keys (DPAPI on Windows
+ *  via safeStorage). Keys live encrypted in localStorage; decryption
+ *  is synchronous so the adapter's sync send path keeps working. */
+ipcMain.handle("secrets:encrypt", (_event, text) => {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    const plain = String(text ?? "");
+    if (!plain) return null;
+    return "enc:v1:" + safeStorage.encryptString(plain).toString("base64");
+  } catch {
+    return null;
+  }
+});
+ipcMain.on("secrets:decrypt-sync", (event, blob) => {
+  try {
+    event.returnValue =
+      typeof blob === "string" && blob && safeStorage.isEncryptionAvailable()
+        ? safeStorage.decryptString(Buffer.from(blob, "base64"))
+        : null;
+  } catch {
+    event.returnValue = null;
+  }
 });
 ipcMain.handle("browser:state", () => browserState());
 ipcMain.handle("browser:screenshot", () => browserScreenshot());
@@ -1160,16 +1192,33 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
   }
 });
 
-function downloadToFile(url, dest, redirects = 0) {
+const MODEL_DOWNLOAD_HOSTS = (host) =>
+  host === "hf-mirror.com" ||
+  host === "huggingface.co" ||
+  host.endsWith(".huggingface.co") ||
+  host.endsWith(".hf.co");
+
+function downloadToFile(url, dest, redirects = 0, maxBytes = Infinity) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, (res) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      reject(new Error("下载地址无效"));
+      return;
+    }
+    if (parsed.protocol !== "https:" || !MODEL_DOWNLOAD_HOSTS(parsed.hostname)) {
+      reject(new Error(`拒绝下载到非白名单主机：${parsed.hostname || url}`));
+      return;
+    }
+    const req = https.get(parsed, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirects > 5) {
           reject(new Error("下载重定向过多"));
           return;
         }
-        resolve(downloadToFile(res.headers.location, dest, redirects + 1));
+        resolve(downloadToFile(res.headers.location, dest, redirects + 1, maxBytes));
         return;
       }
       if (res.statusCode !== 200) {
@@ -1177,11 +1226,21 @@ function downloadToFile(url, dest, redirects = 0) {
         return;
       }
       const total = Number(res.headers["content-length"] ?? 0);
+      if (total > maxBytes) {
+        reject(new Error(`模型文件超出预期大小（${total} bytes），已拒绝下载`));
+        return;
+      }
       let received = 0;
       let lastSent = 0;
       const file = createWriteStream(dest);
       res.on("data", (chunk) => {
         received += chunk.length;
+        if (received > maxBytes) {
+          // Abort mid-stream: a hostile mirror must not fill the disk
+          // before the after-the-fact size/hash checks ever run.
+          req.destroy(new Error("模型下载超出预期大小，已中止"));
+          return;
+        }
         if (received - lastSent > 2 * 1024 * 1024) {
           lastSent = received;
           sendToRenderer("voice:model-progress", { received, total });
@@ -1216,7 +1275,7 @@ ipcMain.handle("voice:download-model", async (_event, args) => {
   let lastErr = null;
   for (const url of voiceModelUrls(spec)) {
     try {
-      await downloadToFile(url, tmp);
+      await downloadToFile(url, tmp, 0, spec.size + 1024 * 1024);
       lastErr = null;
       break;
     } catch (e) {
@@ -1354,7 +1413,8 @@ ipcMain.handle("window:is-maximized", () => win?.isMaximized() ?? false);
 /** Open a local file with the OS default application (preview panel).
  *  Executables are refused: paths can originate in model output, and
  *  one click must never become code execution. */
-const EXECUTABLE_EXTS = /\.(exe|bat|cmd|ps1|msi|scr|com|vbs|js|jse|wsf|wsh|lnk)$/i;
+const EXECUTABLE_EXTS =
+  /\.(exe|bat|cmd|ps1|psm1|msi|msp|scr|com|vbs|vbe|js|jse|wsf|wsc|wsh|lnk|hta|jar|msc|reg|url|cpl|ins|isp|gadget|application|xbap|sh|bash|zsh|py|pl|rb|php|dll|sys|drv|ocx|inf|scf|sct|pif|lib|mde|nsh|rgs|u3p|xnk)$/i;
 ipcMain.handle("app:open-path", async (_event, target) => {
   if (typeof target !== "string" || !target.trim()) return "invalid path";
   if (EXECUTABLE_EXTS.test(target)) return "refused: executable files cannot be opened from preview";
@@ -1374,6 +1434,7 @@ ipcMain.handle("app:user-info", () => {
 });
 
 ipcMain.on("server:send", (_event, line) => {
+  if (typeof line !== "string") return;
   if (!server || !server.stdin || server.killed || server.stdin.destroyed) return;
   try {
     server.stdin.write(line.endsWith("\n") ? line : line + "\n");

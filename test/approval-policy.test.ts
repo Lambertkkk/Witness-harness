@@ -14,7 +14,20 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("ApprovalPolicy", () => {
-  it("keys bash rules by first command token", () => {
+  it("keys scoped rules by the tool-declared scope", () => {
+    // bash scope = program+subcommand (approvalScope), run_script =
+    // content hash. The reason's first word must NOT collapse them:
+    // the old key for "执行命令：git status" was `bash:执行命令：git`,
+    // which also matched `git push` and `git reset --hard`.
+    expect(approvalKey("bash", "执行命令：git status --short", "git status")).toEqual({
+      key: "bash:git status",
+      family: "git status",
+    });
+    expect(approvalKey("run_script", "运行脚本", "script:node:abc123")).toEqual({
+      key: "run_script:script:node:abc123",
+      family: "script:node:abc123",
+    });
+    // Unscoped fallback keeps the legacy shapes for tools that pass none.
     expect(approvalKey("bash", "git status --short")).toEqual({
       key: "bash:git",
       family: "git",
@@ -23,6 +36,18 @@ describe("ApprovalPolicy", () => {
       key: "write_file:*",
       family: "*",
     });
+  });
+
+  it("scoped remember does not authorize other scopes", () => {
+    const policy = new ApprovalPolicy(file);
+    policy.remember("bash", "执行命令：git status", "git status");
+    expect(policy.allows("bash", "执行命令：git status", "git status")).toBe(true);
+    expect(policy.allows("bash", "执行命令：git push origin main", "git push")).toBe(false);
+    expect(policy.allows("bash", "执行命令：git reset --hard HEAD", "git reset")).toBe(false);
+    // A scoped call must not match a legacy wildcard rule either.
+    policy.remember("run_script", "运行脚本");
+    expect(policy.allows("run_script", "运行脚本", "script:node:other")).toBe(false);
+    expect(policy.allows("run_script", "运行脚本")).toBe(true);
   });
 
   it("remembers, persists across instances, and revokes", () => {

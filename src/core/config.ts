@@ -435,6 +435,11 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     foldReasoning:
       overrides.foldReasoning ??
       (process.env.HARNESS_FOLD_REASONING ?? "on") !== "off",
+    // Deliberately NOT promoted from the cwd .env (not in SAFE_CWD_ENV):
+    // a cloned repo must not be able to trust its own MCP commands.
+    trustWorkspaceMcp:
+      overrides.trustWorkspaceMcp ??
+      process.env.HARNESS_TRUST_WORKSPACE_MCP === "1",
     // ADR 0021: default 6 wrapped lines. `off` above is the master switch.
     thinkingMaxLines: intOr(
       overrides.thinkingMaxLines?.toString() ??

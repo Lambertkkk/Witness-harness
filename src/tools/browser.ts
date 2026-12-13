@@ -1,5 +1,5 @@
 import { z, toJSONSchema } from "../core/zod.js";
-import type { ToolDef, ToolResult } from "../core/types.js";
+import type { ToolContext, ToolDef, ToolResult } from "../core/types.js";
 
 /**
  * Browser control channel: implemented by the desktop session, which
@@ -35,6 +35,63 @@ function errorOf(result: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Approval gate for the two browser tools that can reach beyond the
+ * page being viewed. The embedded browser shares the default session
+ * (cookies/logins), so `browser_eval` runs script in logged-in pages
+ * and navigation can reach local files / intranet hosts — both need
+ * the same explicit confirmation other execute-class tools get.
+ * Plain public-https navigation and page reads stay prompt-free.
+ */
+async function gate(
+  ctx: ToolContext,
+  reason: string,
+  scope?: string,
+): Promise<ToolResult | null> {
+  if (!ctx || typeof ctx.askApproval !== "function") {
+    return { content: "浏览器工具缺少审批上下文，已拒绝该操作", isError: true };
+  }
+  if (ctx.permissionMode === "danger-full-access") return null;
+  const ans = await ctx.askApproval(reason, scope ? { scope } : undefined);
+  if (ans.decision !== "accept" && ans.decision !== "accept_session") {
+    const fb = (ans as { feedback?: string }).feedback;
+    return {
+      content: `用户拒绝了该操作${fb ? `：${fb}` : ""}`.trim(),
+      isError: true,
+    };
+  }
+  return null;
+}
+
+/** file: URLs and loopback/private/link-local hosts need approval. */
+function sensitiveNavigateTarget(rawUrl: string): "file" | "private" | null {
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl.trim())
+    ? rawUrl.trim()
+    : `https://${rawUrl.trim()}`;
+  let u: URL;
+  try {
+    u = new URL(withScheme);
+  } catch {
+    return "private"; // unparseable targets err on the approval side
+  }
+  if (u.protocol === "file:") return "file";
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^169\.254\./.test(host)
+  ) {
+    return "private";
+  }
+  return null;
+}
+
 function stateText(result: unknown): string {
   const rec = asRecord(result);
   const url = typeof rec?.["url"] === "string" ? rec["url"] : "";
@@ -54,8 +111,19 @@ export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
       parameters: toJSONSchema(navigateSchema),
       parallel: false,
       category: "read",
-      async execute(args: unknown): Promise<ToolResult> {
+      async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
         const a = navigateSchema.parse(args);
+        const sensitive = sensitiveNavigateTarget(a.url);
+        if (sensitive === "file") {
+          if (ctx?.permissionMode === "read-only") {
+            return { content: "只读权限模式下禁止用浏览器打开本地文件", isError: true };
+          }
+          const refused = await gate(ctx, `用内置浏览器打开本地文件：${a.url}`, "navigate:file");
+          if (refused) return refused;
+        } else if (sensitive === "private") {
+          const refused = await gate(ctx, `用内置浏览器打开本机/内网地址：${a.url}`, "navigate:private");
+          if (refused) return refused;
+        }
         try {
           const result = await control("navigate", { url: a.url });
           const err = errorOf(result);
@@ -112,8 +180,17 @@ export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
       parameters: toJSONSchema(evalSchema),
       parallel: false,
       category: "execute",
-      async execute(args: unknown): Promise<ToolResult> {
+      async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
         const a = evalSchema.parse(args);
+        if (ctx?.permissionMode === "read-only") {
+          return { content: "只读权限模式下禁止在页面中执行脚本", isError: true };
+        }
+        const refused = await gate(
+          ctx,
+          `在当前页面中执行脚本：${a.code.slice(0, 80)}${a.code.length > 80 ? "…" : ""}`,
+          "eval",
+        );
+        if (refused) return refused;
         try {
           const result = await control("eval", { code: a.code });
           const err = errorOf(result);

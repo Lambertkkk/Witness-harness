@@ -12,10 +12,11 @@
  * and mapped back to screen pixels via the scale captured at
  * screenshot time.
  *
- * Mutating actions (click/type/key/hotkey) are approval-gated unless the
- * session runs in danger-full-access, mirroring bash's posture; in
- * read-only mode they are refused outright. Screenshot/move/scroll/wait
- * need no approval. Windows only — other platforms register no tools.
+ * All actions except wait are approval-gated unless the session runs
+ * in danger-full-access, mirroring bash's posture; in read-only mode
+ * they are refused outright (including screenshot — the screen can
+ * show password managers/chat windows). Windows only — other
+ * platforms register no tools.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,6 +24,7 @@ import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
 import type { Config, ToolDef, ToolResult } from "../core/types.js";
 import { refusalResult } from "./helpers.js";
+import { cleanChildEnv } from "./env.js";
 
 export type ComputerRunner = (
   action: string,
@@ -235,7 +237,10 @@ export function buildComputerTools(
           "python",
           [pyScriptPath],
           {
-            env: { ...process.env, CU_ACTION: action, ...env },
+            // Same credential scrubbing as bash/run_script children:
+            // the parent env carries API keys that must never reach
+            // a helper a model-supplied action can read back.
+            env: cleanChildEnv({ CU_ACTION: action, ...env }),
             timeout: 30000,
             windowsHide: true,
             maxBuffer: 1024 * 1024,
@@ -262,12 +267,13 @@ export function buildComputerTools(
   const gate = async (
     ctx: Parameters<ToolDef["execute"]>[1],
     reason: string,
+    scope?: string,
   ): Promise<ToolResult | null> => {
     if (ctx.permissionMode === "read-only") {
       return { content: `只读权限模式下禁止操作电脑（${reason}）`, isError: true };
     }
     if (ctx.permissionMode !== "danger-full-access") {
-      const ans = await ctx.askApproval(reason);
+      const ans = await ctx.askApproval(reason, scope ? { scope } : undefined);
       if (ans.decision !== "accept" && ans.decision !== "accept_session") {
         return refusalResult(ans, "操作电脑");
       }
@@ -289,6 +295,8 @@ export function buildComputerTools(
       category: "read",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = screenshotSchema.parse(args);
+        const refusedShot = await gate(ctx, "截取屏幕画面并回传给模型查看", "screenshot");
+        if (refusedShot) return refusedShot;
         const dir = join(ctx.workspaceRoot, ".harness", "screenshots");
         mkdirSync(dir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -355,6 +363,7 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `在屏幕 (${p.x}, ${p.y}) ${button === "right" ? "右键" : button === "middle" ? "中键" : "左键"}${clicks > 1 ? `（${clicks} 连击）` : ""}`,
+          "click",
         );
         if (refused) return refused;
         try {
@@ -380,6 +389,8 @@ export function buildComputerTools(
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = moveSchema.parse(args);
         const p = mapPoint(a.x, a.y);
+        const refusedMove = await gate(ctx, `移动鼠标到 (${p.x}, ${p.y})`, "move");
+        if (refusedMove) return refusedMove;
         try {
           await run("move", { CU_X: envNum(p.x), CU_Y: envNum(p.y) });
           return { content: `鼠标已移动到 (${p.x}, ${p.y})` };
@@ -398,7 +409,7 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = typeSchema.parse(args);
-        const refused = await gate(ctx, `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`);
+        const refused = await gate(ctx, `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`, "type");
         if (refused) return refused;
         try {
           await run("type", { CU_TEXT: a.text });
@@ -417,7 +428,7 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = keySchema.parse(args);
-        const refused = await gate(ctx, `按键 ${a.key}`);
+        const refused = await gate(ctx, `按键 ${a.key}`, "key");
         if (refused) return refused;
         try {
           await run("key", { CU_KEYS: a.key });
@@ -436,7 +447,7 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = hotkeySchema.parse(args);
-        const refused = await gate(ctx, `快捷键 ${a.keys.join("+")}`);
+        const refused = await gate(ctx, `快捷键 ${a.keys.join("+")}`, "hotkey");
         if (refused) return refused;
         try {
           await run("key", { CU_KEYS: a.keys.join(",") });
@@ -461,6 +472,8 @@ export function buildComputerTools(
             : lastShot
               ? { x: Math.round(lastShot.screenW / 2), y: Math.round(lastShot.screenH / 2) }
               : { x: 0, y: 0 };
+        const refusedScroll = await gate(ctx, `滚动屏幕（${a.delta} 格）`, "scroll");
+        if (refusedScroll) return refusedScroll;
         try {
           await run("scroll", {
             CU_X: envNum(p.x),

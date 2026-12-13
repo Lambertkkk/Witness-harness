@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { basename } from "node:path";
 import type { IPty } from "node-pty";
 import type { JsonLineWriter } from "./protocol.js";
+import { cleanChildEnv } from "../tools/env.js";
 
 /**
  * node-pty is a native CommonJS addon, so it can only be loaded through
@@ -44,10 +45,13 @@ type Entry = {
   id: string;
   pty: IPty;
   buffer: string[];
+  bufferBytes: number;
   exited: boolean;
 };
 
-const MAX_BUFFERED_CHUNKS = 2000;
+/** Replay buffer cap is BYTES, not chunks: one huge chunk must not
+ *  retain unbounded output (2000 tiny chunks are fine). */
+const MAX_BUFFER_BYTES = 512 * 1024;
 
 /**
  * Owns real PTY sessions for the desktop client.
@@ -84,8 +88,11 @@ export class TerminalService {
       "fish",
     ]);
     const requested = opts.shell ? basename(opts.shell).toLowerCase() : undefined;
+    // Spawn the BASENAME only (PATH lookup): an allowlisted name must
+    // not smuggle in a same-named binary from an attacker directory
+    // via a full client-supplied path.
     const shell =
-      (requested && ALLOWED_SHELLS.has(requested) ? opts.shell : undefined) ??
+      (requested && ALLOWED_SHELLS.has(requested) ? basename(opts.shell!) : undefined) ??
       process.env.HARNESS_TERMINAL_SHELL ??
       (isWindows ? "powershell.exe" : process.env.SHELL ?? "/bin/bash");
 
@@ -96,16 +103,21 @@ export class TerminalService {
       cols: opts.cols ?? 80,
       rows: opts.rows ?? 24,
       cwd: opts.cwd ?? process.cwd(),
-      env: sanitizeEnv(process.env),
+      // Same credential scrubbing as every other child process.
+      env: cleanChildEnv(),
     });
 
-    const entry: Entry = { id, pty: proc, buffer: [], exited: false };
+    const entry: Entry = { id, pty: proc, buffer: [], bufferBytes: 0, exited: false };
     this.entries.set(id, entry);
 
     proc.onData((data) => {
       if (entry.exited) return;
       entry.buffer.push(data);
-      if (entry.buffer.length > MAX_BUFFERED_CHUNKS) entry.buffer.shift();
+      entry.bufferBytes += data.length;
+      while (entry.bufferBytes > MAX_BUFFER_BYTES && entry.buffer.length > 1) {
+        const dropped = entry.buffer.shift()!;
+        entry.bufferBytes -= dropped.length;
+      }
       try {
         this.writer.notify("terminal/output", { terminalId: id, data });
       } catch {
@@ -120,6 +132,9 @@ export class TerminalService {
       } catch {
         /* client went away */
       }
+      // Reap the entry: exited terminals must not accumulate (their
+      // replay buffer is useless once the client has the exit event).
+      this.entries.delete(id);
     });
 
     return { terminalId: id };
@@ -163,16 +178,4 @@ export class TerminalService {
   }
 }
 
-/**
- * Never hand the model's API keys to an interactive shell: a terminal is a
- * user-controlled surface and `env` is inherited by every command they type.
- */
-function sanitizeEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (v === undefined) continue;
-    if (/(_API_KEY|_TOKEN|_SECRET|^HARNESS_API_KEY$)/i.test(k)) continue;
-    out[k] = v;
-  }
-  return out;
-}
+

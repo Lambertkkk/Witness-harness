@@ -113,12 +113,23 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       // code (`f['rm'+'Sync'](...)`, `importlib`, ...). Every script now goes
       // through approval; the scan only decorates the prompt and decides
       // whether read-only mode hard-denies it.
+      // Read-only check FIRST: asking the user to approve a script
+      // that will then be refused anyway trains blind approval.
+      if (ctx.permissionMode === "read-only") {
+        return {
+          content: "[sandbox: read-only 模式禁止运行脚本]",
+          isError: true,
+        };
+      }
       const dangerHit = DANGEROUS.test(a.code);
-      const HEAD = 4000;
+      // Show head AND tail so a long script can't hide its payload
+      // past the truncation point.
+      const HEAD = 3000;
+      const TAIL = 1500;
       const shown =
-        a.code.length <= HEAD
+        a.code.length <= HEAD + TAIL
           ? a.code
-          : `${a.code.slice(0, HEAD)}\n… 后面还有 ${a.code.length - HEAD} 字符未显示（请确认后再批准）`;
+          : `${a.code.slice(0, HEAD)}\n… 中间省略 ${a.code.length - HEAD - TAIL} 字符 …\n${a.code.slice(-TAIL)}`;
       // ADR 0041: scope by CONTENT HASH, not by language. Approving one script
       // must never auto-approve every other script in the session.
       const { createHash } = await import("node:crypto");
@@ -131,12 +142,6 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       const accepted =
         ans.decision === "accept" || ans.decision === "accept_session";
       if (!accepted) return refusalResult(ans, "此脚本的运行");
-      if (ctx.permissionMode === "read-only") {
-        return {
-          content: "[sandbox: read-only 模式禁止运行脚本]",
-          isError: true,
-        };
-      }
 
       // Write the script into the workspace temp area so fs is confined.
       const dir = join(cfg.workspaceRoot, ".harness", "scripts");

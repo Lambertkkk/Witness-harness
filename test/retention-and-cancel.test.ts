@@ -179,7 +179,7 @@ process.stdin.on("data", (d) => {
       }),
     );
 
-    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test" });
+    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test", trustWorkspaceMcp: true });
     const client = new McpClient(cfg);
     const statuses = await client.connectAll();
     expect(statuses[0]?.connected).toBe(true);
@@ -226,7 +226,7 @@ process.stdin.on("data", (d) => {
         servers: [{ name: "hang-server", command: process.execPath, args: [script] }],
       }),
     );
-    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test" });
+    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test", trustWorkspaceMcp: true });
     const client = new McpClient(cfg);
     await client.connectAll();
     const tool = client.getTools().find((t) => t.name.endsWith("__slow"))!;
@@ -262,7 +262,7 @@ process.stdin.on("data", (d) => {
         servers: [{ name: "pre-aborted", command: process.execPath, args: [script] }],
       }),
     );
-    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test" });
+    const cfg = loadConfig({ cwd: dir, workspaceRoot: dir, apiKey: "sk-test", trustWorkspaceMcp: true });
     const client = new McpClient(cfg);
     await client.connectAll();
     const tool = client.getTools().find((t) => t.name.endsWith("__slow"))!;

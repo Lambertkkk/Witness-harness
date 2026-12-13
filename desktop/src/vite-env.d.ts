@@ -33,6 +33,10 @@ export interface WitnessBridge {
   saveAttachmentFile?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** Write text to the OS clipboard via main process; resolves true on success. */
   clipboardWrite?: (text: string) => Promise<boolean>;
+  /** Encrypt a secret for at-rest storage; resolves "enc:v1:…" or null when unavailable. */
+  encryptSecret?: (text: string) => Promise<string | null>;
+  /** Synchronous decrypt for the adapter's sync send path; null on failure. */
+  decryptSecretSync?: (blob: string) => string | null;
   /** Region screenshot overlay events + actions (screenshot.html). */
   onScreenshotShow?: (
     cb: (payload: { dataUrl: string; width: number; height: number }) => void,

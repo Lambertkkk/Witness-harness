@@ -1,5 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 export interface FileSearchHit {
@@ -216,12 +224,44 @@ function kindOf(absPath: string): WorkspaceFileKind {
   return "text";
 }
 
-/** Resolve `rel` inside `root`; undefined when it escapes (or is absolute elsewhere). */
+function isInsidePath(root: string, p: string): boolean {
+  const r = process.platform === "win32" ? root.toLowerCase() : root;
+  const v = process.platform === "win32" ? p.toLowerCase() : p;
+  return v === r || v.startsWith(r + sep);
+}
+
+/**
+ * Resolve `rel` inside `root`; undefined when it escapes (or is absolute
+ * elsewhere). Lexical containment is not enough: a symlink inside the
+ * workspace can point outside it, so the REAL path (of the target, or
+ * of its nearest existing ancestor for not-yet-created writes) must
+ * also stay inside the real root. Returns the real path so later IO
+ * cannot re-cross a link.
+ */
 export function confineToRoot(root: string, rel: string): string | undefined {
   const absRoot = resolve(root);
   const abs = resolve(absRoot, rel);
-  if (abs !== absRoot && !abs.startsWith(absRoot + sep)) return undefined;
-  return abs;
+  if (!isInsidePath(absRoot, abs)) return undefined;
+  try {
+    const realRoot = realpathSync(absRoot);
+    let realTarget: string;
+    if (existsSync(abs)) {
+      realTarget = realpathSync(abs);
+    } else {
+      let ancestor = dirname(abs);
+      const rest: string[] = [];
+      while (!existsSync(ancestor)) {
+        rest.unshift(basename(ancestor));
+        const parent = dirname(ancestor);
+        if (parent === ancestor) return undefined;
+        ancestor = parent;
+      }
+      realTarget = join(realpathSync(ancestor), ...rest, basename(abs));
+    }
+    return isInsidePath(realRoot, realTarget) ? realTarget : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function readWorkspaceFile(root: string, rel: string): WorkspaceFileRead | undefined {
@@ -287,7 +327,11 @@ function readZipMember(buf: Buffer, wanted: string): string | undefined {
       const localExtraLen = buf.readUInt16LE(localOffset + 28);
       const dataStart = localOffset + 30 + localNameLen + localExtraLen;
       const data = buf.subarray(dataStart, dataStart + compressedSize);
-      const raw = method === 8 ? inflateRawSync(data) : data;
+      // Cap inflated size: a crafted docx must not expand unbounded.
+      const raw =
+        method === 8
+          ? inflateRawSync(data, { maxOutputLength: 16 * 1024 * 1024 })
+          : data;
       return raw.toString("utf8");
     }
     offset += 46 + nameLen + extraLen + commentLen;
@@ -316,7 +360,13 @@ function extractDocxText(absPath: string): string | undefined {
   }
 }
 
+/** Basenames the preview editor must never write, symlink or not. */
+const SENSITIVE_BASENAME =
+  /^(\.env|\.env\..+|id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials(\..+)?|.*\.(pem|key|p12|pfx))$/i;
+
 export function writeWorkspaceFile(root: string, rel: string, content: string): boolean {
+  if (SENSITIVE_BASENAME.test(basename(rel)) && !/\.env\.example$/i.test(basename(rel)))
+    return false;
   const abs = confineToRoot(root, rel);
   if (!abs) return false;
   try {

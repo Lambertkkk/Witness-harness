@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld("witness", {
   saveAttachmentFile: (name, data) => ipcRenderer.invoke("attachments:save-file", name, data),
   /** Write text to the OS clipboard via main (renderer clipboard API is unreliable here). */
   clipboardWrite: (text) => ipcRenderer.invoke("clipboard:write", text),
+  /** API-key encryption at rest (main-process safeStorage). */
+  encryptSecret: (text) => ipcRenderer.invoke("secrets:encrypt", text),
+  decryptSecretSync: (blob) => ipcRenderer.sendSync("secrets:decrypt-sync", blob),
   /** Region screenshot overlay: push payloads + actions. */
   onScreenshotShow: (cb) => {
     const listener = (_event, payload) => cb(payload);

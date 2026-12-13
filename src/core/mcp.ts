@@ -110,6 +110,19 @@ export class McpClient {
     this.statuses = [];
     const configFile = join(this.cfg.workspaceRoot, ".harness", "mcp.json");
     if (!existsSync(configFile)) return this.statuses;
+    // The workspace file is repo-authored: spawning its commands on
+    // mere startup/probe would turn "open an untrusted repo" into
+    // code execution. Require explicit trust (env or config flag).
+    if (!this.cfg.trustWorkspaceMcp && process.env.HARNESS_TRUST_WORKSPACE_MCP !== "1") {
+      this.statuses.push({
+        name: "workspace",
+        connected: false,
+        toolCount: 0,
+        error:
+          "工作区 MCP 未信任，未启动其中声明的命令（设置 HARNESS_TRUST_WORKSPACE_MCP=1 或配置 trustWorkspaceMcp 后重启）",
+      });
+      return this.statuses;
+    }
 
     let config: { servers?: McpServerConfig[] };
     try {

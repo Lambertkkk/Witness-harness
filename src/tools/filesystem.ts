@@ -7,8 +7,12 @@ import {
   openSync,
   readSync,
   closeSync,
+  createReadStream,
+  renameSync,
+  unlinkSync,
 } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { dirname, join, relative, sep } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
 import type {
   Config,
@@ -180,6 +184,26 @@ const MAX_TEXT_READ_BYTES = 5 * 1024 * 1024; // 5MB
  * A NUL byte is the classic binary tell; also treat a high ratio of control
  * characters as binary.
  */
+/** Atomic write via same-directory temp file + rename. */
+export function writeFileAtomic(file: string, content: string): void {
+  ensureParentDir(file);
+  const tmp = join(
+    dirname(file),
+    `.witness-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  try {
+    writeFileSync(tmp, content, "utf8");
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* temp may not exist */
+    }
+    throw e;
+  }
+}
+
 export function sniffBinary(file: string): boolean {
   let fd: number | undefined;
   try {
@@ -223,6 +247,11 @@ function walk(
   }
   for (const e of entries) {
     if (IGNORE_DIRS.has(e.name)) continue;
+    // Never follow symlinks: a link inside the workspace can point
+    // anywhere on disk, and grep/glob must stay inside the root the
+    // caller confined. (Dirent.isDirectory() is false for links, but
+    // link FILES were previously pushed and read through.)
+    if (e.isSymbolicLink()) continue;
     const full = join(root, e.name);
     if (e.isDirectory()) walk(full, cfg, out, depth + 1);
     else if (!isSensitiveFilePath(full)) out.push(full);
@@ -476,7 +505,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
     execute(args: unknown, ctx: ToolContext): ToolResult | Promise<ToolResult> {
       const a = readFileSchema.parse(args);
       const file = ctx.resolvePath(a.path, { mustExist: true, readOnly: true });
-      return withFileLock(file, false, "read", () => {
+      return withFileLock(file, false, "read", async () => {
         if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
 
         // Binary / oversized guard (before any utf8 decode).
@@ -494,12 +523,31 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
             isError: true,
           };
         }
-        const all = readFileSync(file, "utf8").split(/\r?\n/);
-        ctx.readTimestamps?.set(file, size >= 0 ? statSync(file).mtimeMs : 0);
         const offset = (a.offset ?? 1) - 1;
         const limit = a.limit ?? 2000;
-        const slice = all.slice(offset, offset + limit);
-        const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
+        ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
+        if (size <= MAX_TEXT_READ_BYTES) {
+          const all = readFileSync(file, "utf8").split(/\r?\n/);
+          const slice = all.slice(offset, offset + limit);
+          const header = `[文件 ${toRel(file, cfg)}，共 ${all.length} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
+          return finalizeResult(header + slice.join("\n"), cfg, false, "read");
+        }
+        // Large file with an explicit window: stream lines and keep
+        // only the window in memory instead of loading the whole file
+        // (the previous path read it all even with offset/limit).
+        const slice: string[] = [];
+        let total = 0;
+        const rl = createInterface({
+          input: createReadStream(file, { encoding: "utf8" }),
+          crlfDelay: Infinity,
+        });
+        for await (const line of rl) {
+          if (total >= offset && slice.length < limit) slice.push(line);
+          total++;
+          if (ctx.signal.aborted) break;
+        }
+        if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
+        const header = `[文件 ${toRel(file, cfg)}，共 ${total} 行，显示 ${offset + 1}–${offset + slice.length} 行]\n`;
         return finalizeResult(header + slice.join("\n"), cfg, false, "read");
       }, ctx.signal);
     },
@@ -538,8 +586,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
             oldText = "";
           }
         }
-        ensureParentDir(file);
-        writeFileSync(file, a.content, "utf8");
+        writeFileAtomic(file, a.content);
         ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
         if (isNew && !isHarnessOwn) ctx.onFileCreated?.(rel);
         return {
@@ -608,7 +655,7 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
           text.slice(0, found.index) +
           a.new_string +
           text.slice(found.index + found.length);
-        writeFileSync(file, newText, "utf8");
+        writeFileAtomic(file, newText);
         ctx.readTimestamps?.set(file, statSync(file).mtimeMs);
         const note =
           found.mode === "exact"
@@ -670,6 +717,11 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = grepSchema.parse(args);
       const root = ctx.resolvePath(a.path ?? cfg.cwd, { readOnly: true });
       return withFileLock(root, true, "read", () => {
+        // Bound pattern complexity up front (partial ReDoS hygiene;
+        // true protection needs a RE2-style engine, out of scope).
+        if (a.pattern.length > 500) {
+          return { content: "拒绝搜索：正则过长（上限 500 字符）。请拆成多次简单搜索。", isError: true };
+        }
         let re: RegExp;
         try {
           re = new RegExp(a.pattern);
@@ -688,6 +740,9 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
             continue;
           let lines: string[];
           try {
+            // Skip oversized files instead of loading each whole into
+            // memory (grep over a tree of logs/binaries).
+            if (statSync(file).size > 5 * 1024 * 1024) continue;
             lines = readFileSync(file, "utf8").split(/\r?\n/);
           } catch {
             continue;
