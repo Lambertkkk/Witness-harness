@@ -27,7 +27,11 @@ export function Conversation() {
 
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
   const loading = state.connection === "connecting" && nodes.length === 0;
-  const empty = !loading && nodes.length === 0;
+  // Switching to a session with persisted history: nodes are cleared
+  // and the replay batch lands a beat later — show the skeleton, not
+  // the Welcome page flashing in between.
+  const resuming = nodes.length === 0 && !!session && !session.empty;
+  const empty = !loading && !resuming && nodes.length === 0;
 
   // Stable identity so memoized row components actually bail out
   // during replay/streaming re-renders.
@@ -110,7 +114,7 @@ export function Conversation() {
         aria-live="polite"
         aria-relevant="additions text"
       >
-        {loading ? (
+        {loading || resuming ? (
           <ConversationSkeleton />
         ) : empty ? (
           <Welcome />

@@ -579,7 +579,11 @@ export class RealAdapter implements HarnessAdapter {
       ids: new MessageAssembler(),
     };
     this.prependCollect = collect;
-    void this.request("session/resume", { sessionId, limit: 300 }).then((m) => {
+    // Initial tail is 120 (not 300): switching sessions mounts the
+    // whole replay at once, and 300 nodes with markdown parsing +
+    // image decode was the visible freeze. Older pages paginate in
+    // at 300/page via loadOlderHistory.
+    void this.request("session/resume", { sessionId, limit: 120 }).then((m) => {
       if (this.prependCollect === collect) this.prependCollect = null;
       if (!m.error && this.sessionId === sessionId) {
         const r = m.result as

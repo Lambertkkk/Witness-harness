@@ -52,6 +52,8 @@ function SentImage({
   const img = (
     <img
       src={src}
+      loading="lazy"
+      decoding="async"
       alt={attachment.name}
       title={attachment.dataUrl ? attachment.name : attachment.path}
       className="max-h-56 max-w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] object-contain"
