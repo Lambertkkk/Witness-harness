@@ -8,6 +8,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 import { EMPTY_STATE, type AppState, type HarnessEvent } from "../types/harness";
 import { reducer, settleStreaming, type Action } from "./reducer";
 import type { HarnessAdapter } from "../adapters/types";
@@ -238,6 +239,14 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // The emit callback is stable so adapters never capture a stale dispatch.
   emitRef.current = (e: HarnessEvent) => {
     dispatch(e);
+    // A background session's approval has no card in the visible
+    // transcript (nodes are active-session only) — surface it so the
+    // user knows to switch and answer it instead of hanging blind.
+    if (e.type === "approval_request" && e.sessionId !== activeIdRef.current) {
+      toast.warning("另一个会话需要审批确认", {
+        description: "切换到该会话即可看到审批卡片并处理。",
+      });
+    }
     // Settle only when the ACTIVE session ends/fails: a background
     // session finishing must not freeze (and split) the transcript
     // being watched. "failed" settles too — otherwise the caret and
@@ -269,12 +278,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "ui/pin_session", sessionId: e.sessionId, pinned: true });
       }
     }
+    // A fatal error for the ACTIVE session must settle streaming
+    // (spinner/caret/run clock) even if no agent_end follows it —
+    // transport death after a turn started otherwise spins forever.
+    if (e.type === "error" && e.sessionId && e.sessionId === activeIdRef.current) {
+      dispatch({ type: "ui/settle_streaming" });
+    }
     if (e.type === "error" && e.sessionId === "") {
       // Only transport failures mark the connection closed; app-level
       // errors with an empty session (new-session failure, terminal
       // start failure) keep the healthy socket usable. All of them
       // surface as a banner.
       if (e.transport) {
+        // Reconnect must re-run the handshake-phase signals below
+        // (connection open + banner clear), so forget listing state.
+        listedRef.current = false;
         dispatch({ type: "ui/set_connection", connection: "closed" });
       }
       dispatch({

@@ -84,11 +84,13 @@ export const SessionRow = React.memo(function SessionRow({
   highlightQuery,
   active,
   runStartedAt,
+  nowMs,
 }: {
   session: SessionSummary;
   highlightQuery?: string;
   active: boolean;
   runStartedAt: number | null;
+  nowMs: number;
 }) {
   const { dispatch, adapter } = useHarnessActions();
   const running = session.status === "running";
@@ -280,6 +282,7 @@ export const SessionRow = React.memo(function SessionRow({
             }
           }}
           data-active={active || undefined}
+          data-session-row
           className={cn(
             "session-row group/row relative flex cursor-pointer items-center gap-2",
             "rounded-[var(--sidebar-item-radius)]",
@@ -317,7 +320,18 @@ export const SessionRow = React.memo(function SessionRow({
                   if (e.key === "Enter") commitRename(false);
                   else if (e.key === "Escape") commitRename(true);
                 }}
-                onBlur={() => commitRename(false)}
+                onBlur={(e) => {
+                  // Focus returning to the row's own menu trigger
+                  // (Radix restores focus after the rename menu
+                  // closes) must not instantly commit/close the editor.
+                  if (
+                    e.relatedTarget instanceof Node &&
+                    e.currentTarget.closest("[data-session-row]")?.contains(e.relatedTarget)
+                  ) {
+                    return;
+                  }
+                  commitRename(false);
+                }}
                 className="h-6 w-full min-w-0 rounded-[var(--radius-chip)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] px-1.5 text-[length:var(--font-size-body)] text-[var(--color-primary)] outline-none focus:border-[var(--color-accent)]"
               />
             ) : (
@@ -368,7 +382,7 @@ export const SessionRow = React.memo(function SessionRow({
             </span>
           ) : (
             <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-opacity duration-[var(--dur-fast)] group-hover/row:opacity-0 group-focus-within/row:opacity-0">
-              {formatRelative(session.updatedAt, Date.now())}
+              {formatRelative(session.updatedAt, nowMs)}
             </span>
           )}
 

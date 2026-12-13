@@ -301,6 +301,7 @@ describe("reducer: errors", () => {
       sessionId: SESSION,
       message: "402 Usage limit reached",
       retryable: true,
+      fatal: true,
       at: 0,
     };
     const state = applyAll(boot(), [err, err, err]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDuration, formatRelative, formatTimestamp } from "./format";
+import { formatDuration, formatRelative, formatTimestamp, todoKeys } from "./format";
 
 describe("formatDuration", () => {
   it("formats sub-minute values at 1dp", () => {
@@ -37,6 +37,16 @@ describe("formatRelative", () => {
   });
   it("future timestamps clamp to just-now", () => {
     expect(formatRelative(NOW + 60_000, NOW)).toBe("刚刚");
+  });
+});
+
+describe("todoKeys", () => {
+  it("keys by content + occurrence, stable across status flips", () => {
+    const a = [{ content: "step one" }, { content: "step two" }, { content: "step one" }];
+    const keys = todoKeys(a);
+    expect(keys).toEqual(["step one::0", "step two::0", "step one::1"]);
+    // Reorder keeps identity with content, not position.
+    expect(todoKeys([a[1]!, a[0]!])).toEqual(["step two::0", "step one::0"]);
   });
 });
 

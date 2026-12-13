@@ -51,6 +51,7 @@
   --color-hover: #3f3f3f;
   --color-active: #4d4d4d;
   --color-surface: #202020;
+  --color-overlay: rgba(0, 0, 0, 0.55);
 
   --color-primary: #ffffff;
   --color-secondary: #d9d9d9;
@@ -101,7 +102,6 @@
   --icon-size: 16px;
   --icon-size-sm: 14px;
   --icon-size-lg: 20px;
-  --icon-stroke: 1.5;
   --chip-height: 32px;
   --composer-min-height: 72px;
   --composer-pad-y: 14px;
@@ -122,6 +122,9 @@
   --menu-max-height: 320px;
   --dialog-max: 560px;
   --dialog-max-height: calc(100vh - 48px);
+  --indicator: 2px;
+  --select-min: 160px;
+  --caret-width: 2px;
   --radius-tiny: 3px;
   --shadow-tooltip: 0 4px 16px rgb(0 0 0 / 0.28);
   --shadow-menu: 0 8px 28px rgb(0 0 0 / 0.34);
@@ -155,10 +158,11 @@
   --color-hover: #e4e4e4;
   --color-active: #d7d7d7;
   --color-surface: #efefef;
+  --color-overlay: rgba(24, 24, 27, 0.35);
 
   --color-primary: #171717;
   --color-secondary: #444444;
-  --color-muted: #6e6e6e;
+  --color-muted: #595959;
 
   --code-keyword: #c2435a;
   --code-string: #5d8a3c;
@@ -205,10 +209,11 @@
   --color-hover: #eceae6;
   --color-active: #e0dcd4;
   --color-surface: #faf9f7;
+  --color-overlay: rgba(24, 24, 27, 0.35);
 
   --color-primary: #1c1a17;
   --color-secondary: #4a463f;
-  --color-muted: #8a857c;
+  --color-muted: #6b665d;
 
   --code-keyword: #b8325a;
   --code-string: #4f7d32;
@@ -248,6 +253,7 @@
   --radius-chip: 2px;
   --radius-control: 2px;
   --radius-block: 2px;
+  --radius-card: 2px;
   --radius-composer: 2px;
 
   --color-base: #dcdcd8;
@@ -259,10 +265,11 @@
   --color-hover: #e4e4df;
   --color-active: #d8d8d2;
   --color-surface: #f4f4f1;
+  --color-overlay: rgba(24, 24, 27, 0.35);
 
   --color-primary: #111111;
   --color-secondary: #3d3d3a;
-  --color-muted: #76766e;
+  --color-muted: #5f5f58;
 
   --code-keyword: #d40000;
   --code-string: #007a3d;
@@ -309,6 +316,7 @@
   --color-hover: #1f1f24;
   --color-active: #282830;
   --color-surface: #131315;
+  --color-overlay: rgba(0, 0, 0, 0.55);
 
   --color-primary: #f2f2f3;
   --color-secondary: #a8a8b3;
@@ -352,6 +360,7 @@
   --radius-chip: 2px;
   --radius-control: 2px;
   --radius-block: 2px;
+  --radius-card: 2px;
   --radius-composer: 2px;
 
   --color-base: #cfcfca;
@@ -363,10 +372,11 @@
   --color-hover: #dbdbd5;
   --color-active: #c8c8c2;
   --color-surface: #e4e4df;
+  --color-overlay: rgba(24, 24, 27, 0.35);
 
   --color-primary: #141414;
   --color-secondary: #3f3f3a;
-  --color-muted: #7a7a72;
+  --color-muted: #625f56;
 
   --code-keyword: #141414;
   --code-string: #1e7a46;
@@ -406,6 +416,7 @@
   --radius-chip: 6px;
   --radius-control: 10px;
   --radius-block: 14px;
+  --radius-card: 14px;
   --radius-composer: 20px;
 
   --color-base: #0a0908;
@@ -417,6 +428,7 @@
   --color-hover: #38342f;
   --color-active: #45403a;
   --color-surface: #0f0e0d;
+  --color-overlay: rgba(0, 0, 0, 0.55);
 
   --color-primary: #ece7df;
   --color-secondary: #b8b1a5;
@@ -460,6 +472,7 @@
   --radius-chip: 4px;
   --radius-control: 4px;
   --radius-block: 6px;
+  --radius-card: 6px;
   --radius-composer: 8px;
 
   --color-base: #e8e8e6;
@@ -471,10 +484,11 @@
   --color-hover: #f0f0ec;
   --color-active: #e6e6e0;
   --color-surface: #ffffff;
+  --color-overlay: rgba(24, 24, 27, 0.35);
 
   --color-primary: #111111;
   --color-secondary: #44443f;
-  --color-muted: #8b8b84;
+  --color-muted: #66665e;
 
   --code-keyword: #111111;
   --code-string: #14795c;

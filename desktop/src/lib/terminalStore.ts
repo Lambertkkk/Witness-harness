@@ -18,6 +18,12 @@ const chunksById = new Map<string, string[]>();
  *  (writtenRef == length, pending always empty). */
 const droppedById = new Map<string, number>();
 const listenersById = new Map<string, Set<() => void>>();
+/** Immutable snapshots for useSyncExternalStore, rebuilt lazily on
+ *  read after a version bump. Appends mutate the internal array in
+ *  place (O(1) amortized) — previously every append copied up to
+ *  2000 entries even when nobody was subscribed yet. */
+const versionById = new Map<string, number>();
+const snapshotById = new Map<string, { version: number; chunks: string[] }>();
 
 function notify(id: string): void {
   const set = listenersById.get(id);
@@ -27,15 +33,18 @@ function notify(id: string): void {
 
 export function appendTerminalOutput(terminalId: string, data: string): void {
   if (!data) return;
-  const prev = chunksById.get(terminalId) ?? EMPTY;
-  const next = [...prev, data];
-  if (next.length > MAX_CHUNKS) {
-    const trimmed = next.length - MAX_CHUNKS;
-    chunksById.set(terminalId, next.slice(trimmed));
-    droppedById.set(terminalId, (droppedById.get(terminalId) ?? 0) + trimmed);
-  } else {
-    chunksById.set(terminalId, next);
+  let buf = chunksById.get(terminalId);
+  if (!buf) {
+    buf = [];
+    chunksById.set(terminalId, buf);
   }
+  buf.push(data);
+  if (buf.length > MAX_CHUNKS) {
+    const trimmed = buf.length - MAX_CHUNKS;
+    buf.splice(0, trimmed);
+    droppedById.set(terminalId, (droppedById.get(terminalId) ?? 0) + trimmed);
+  }
+  versionById.set(terminalId, (versionById.get(terminalId) ?? 0) + 1);
   notify(terminalId);
 }
 
@@ -45,10 +54,18 @@ export function getTerminalDropped(terminalId: string | null | undefined): numbe
   return droppedById.get(terminalId) ?? 0;
 }
 
-/** Stable snapshot reference for useSyncExternalStore (EMPTY when unknown). */
+/** Stable snapshot reference for useSyncExternalStore (EMPTY when unknown).
+ *  Rebuilt only when the buffer changed since the last read. */
 export function getTerminalChunks(terminalId: string | null | undefined): string[] {
   if (!terminalId) return EMPTY;
-  return chunksById.get(terminalId) ?? EMPTY;
+  const buf = chunksById.get(terminalId);
+  if (!buf) return EMPTY;
+  const version = versionById.get(terminalId) ?? 0;
+  const snap = snapshotById.get(terminalId);
+  if (snap && snap.version === version) return snap.chunks;
+  const chunks = [...buf];
+  snapshotById.set(terminalId, { version, chunks });
+  return chunks;
 }
 
 export function subscribeTerminalChunks(
@@ -70,6 +87,8 @@ export function subscribeTerminalChunks(
 /** Drop a closed terminal's buffer (exit event; ids are never reused). */
 export function clearTerminalBuffer(terminalId: string): void {
   droppedById.delete(terminalId);
+  versionById.delete(terminalId);
+  snapshotById.delete(terminalId);
   if (!chunksById.delete(terminalId)) return;
   notify(terminalId);
 }

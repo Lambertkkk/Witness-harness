@@ -30,7 +30,18 @@ module.exports = async function afterPack(context) {
     path.join(appOutDir, "Contents", "Resources", "server"),
   ];
   const serverDir = candidates.find((p) => existsSync(path.join(p, "dist", "server", "cli.js")));
-  if (!serverDir) return; // different layout/platform — nothing to verify
+  if (!serverDir) {
+    // On win32 the layout is known: a missing staged server is a
+    // broken pack, not "nothing to verify" (the old silent return
+    // let exactly that ship).
+    if (context.electronPlatformName === "win32") {
+      throw new Error(
+        `[after-pack] staged server not found in pack output (${candidates.join(", ")}) — ` +
+          `check scripts/stage-server.mjs staging destination`,
+      );
+    }
+    return; // different layout/platform — nothing to verify
+  }
   const ptyPkg = path.join(serverDir, "external", "node-pty");
   if (!existsSync(path.join(ptyPkg, "package.json")) || !hasNativeBinary(ptyPkg)) {
     throw new Error(

@@ -52,6 +52,9 @@ package.json 的 `pnpm` 字段），`pnpm install` 后不应再出现 `ERR_PNPM_
 2. 发一轮真实对话、点开历史会话（回放截断提示是否符合预期）、终端敲命令、
    触发一次审批。
 3. 卸载重装确认无残留进程（任务管理器无 witness-server 残留）。
+4. 语音：设置里SenseVoice 模型状态为已下载（或点下载走完），麦克风
+   说一句话确认实时文字上屏；确认 `<resources>/sherpa` 存在
+   （`sherpa-onnx-node` + `sherpa-onnx-win-x64/sherpa-onnx.node`）。
 
 ## 已知边界
 

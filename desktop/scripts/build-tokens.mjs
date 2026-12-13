@@ -40,6 +40,7 @@ function cssVars(theme, focusColor, focus) {
   lines.push(`  --color-hover: ${s.hover};`);
   lines.push(`  --color-active: ${s.active};`);
   lines.push(`  --color-surface: ${s.canvas};`);
+  lines.push(`  --color-overlay: ${s.overlay};`);
   lines.push("");
   lines.push(`  --color-primary: ${theme.text.primary};`);
   lines.push(`  --color-secondary: ${theme.text.secondary};`);
@@ -86,7 +87,7 @@ function main() {
     process.exit(1);
   }
   loadTokens().then((T) => {
-    const { themes, radius, space, fontSize, fontWeight, fontFamily, lineHeight, motion, size, rhythm, densities, layout, overlayShadows, focus } = T;
+    const { themes, radius, space, fontSize, fontWeight, fontFamily, lineHeight, motion, size, rhythm, densities, layout, overlayShadows, focus, proseSizes } = T;
 
     const out = `/* ==========================================================================
    GENERATED FILE — DO NOT EDIT.
@@ -148,7 +149,6 @@ ${cssVars(themes.dark, focus.colorDark, focus)}
   --icon-size: ${size.iconSize};
   --icon-size-sm: ${size.iconSizeSm};
   --icon-size-lg: ${size.iconSizeLg};
-  --icon-stroke: ${size.iconStroke};
   --chip-height: ${size.chip};
   --composer-min-height: ${size.composerMin};
   --composer-pad-y: ${size.composerPadY};
@@ -169,6 +169,9 @@ ${cssVars(themes.dark, focus.colorDark, focus)}
   --menu-max-height: ${layout.menuMaxHeight};
   --dialog-max: ${layout.dialogMax};
   --dialog-max-height: ${layout.dialogMaxHeight};
+  --indicator: ${layout.indicator};
+  --select-min: ${layout.selectMin};
+  --caret-width: ${layout.caretWidth};
   --radius-tiny: ${layout.radiusTiny};
   --shadow-tooltip: ${overlayShadows.tooltip};
   --shadow-menu: ${overlayShadows.menu};
@@ -209,6 +212,7 @@ ${cssVars(themes.paper, focus.colorPaper ?? focus.colorLight, focus)}
   --radius-chip: 2px;
   --radius-control: 2px;
   --radius-block: 2px;
+  --radius-card: 2px;
   --radius-composer: 2px;
 
 ${cssVars(themes.swiss, focus.colorSwiss ?? focus.colorLight, focus)}
@@ -227,6 +231,7 @@ ${cssVars(themes.graphite, focus.colorGraphite ?? focus.colorDark, focus)}
   --radius-chip: 2px;
   --radius-control: 2px;
   --radius-block: 2px;
+  --radius-card: 2px;
   --radius-composer: 2px;
 
 ${cssVars(themes.industry, focus.colorIndustry ?? focus.colorLight, focus)}
@@ -238,6 +243,7 @@ ${cssVars(themes.industry, focus.colorIndustry ?? focus.colorLight, focus)}
   --radius-chip: 6px;
   --radius-control: 10px;
   --radius-block: 14px;
+  --radius-card: 14px;
   --radius-composer: 20px;
 
 ${cssVars(themes.codex, focus.colorCodex ?? focus.colorDark, focus)}
@@ -249,6 +255,7 @@ ${cssVars(themes.codex, focus.colorCodex ?? focus.colorDark, focus)}
   --radius-chip: 4px;
   --radius-control: 4px;
   --radius-block: 6px;
+  --radius-card: 6px;
   --radius-composer: 8px;
 
 ${cssVars(themes.grid, focus.colorGrid ?? focus.colorLight, focus)}
@@ -260,25 +267,25 @@ ${cssVars(themes.grid, focus.colorGrid ?? focus.colorLight, focus)}
   --col-foot-height: ${densities.compact.colFoot};
   --sidebar-item-height: ${densities.compact.sidebarItem};
   --composer-min-height: ${densities.compact.composerMin};
-  --gap-block: 10px;
-  --gap-tight: 8px;
+  --gap-block: ${densities.compact.gapBlock};
+  --gap-tight: ${densities.compact.gapTight};
   --ui-font-size: ${densities.compact.body};
   --code-font-size: ${densities.compact.code};
   --font-size-body: ${densities.compact.body};
   --font-size-meta: ${densities.compact.meta};
-  --font-size-prose: 16px;
+  --font-size-prose: ${densities.compact.prose};
 }
 
 /* ---- conversation prose size (after compact: explicit setting wins,
    md included so compact density cannot silently override the default) ---- */
 [data-prose-size="sm"] {
-  --font-size-prose: 16px;
+  --font-size-prose: ${proseSizes.sm};
 }
 [data-prose-size="md"] {
-  --font-size-prose: 18px;
+  --font-size-prose: ${proseSizes.md};
 }
 [data-prose-size="lg"] {
-  --font-size-prose: 20px;
+  --font-size-prose: ${proseSizes.lg};
 }
 `;
 

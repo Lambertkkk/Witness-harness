@@ -38,6 +38,7 @@ export const codexSemantics: Record<string, string>;
 export const codexStatus: Record<string, string>;
 export const codexSurfaces: Record<string, string>;
 export const codexText: Record<string, string>;
+export const proseSizes: { sm: string; md: string; lg: string };
 export const radius: Record<string, string>;
 export const rhythm: Record<string, string>;
 export const shadows: Record<string, string>;

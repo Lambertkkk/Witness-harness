@@ -159,10 +159,6 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
 
 export const MODELS: ModelOption[] = PROVIDERS_FRONTEND.flatMap((p) => p.models);
 
-export function providerOfModel(modelId: string): ProviderPreset | undefined {
-  return PROVIDERS_FRONTEND.find((p) => p.models.some((m) => m.id === modelId));
-}
-
 export interface PermissionOption {
   id: string;
   label: string;
@@ -264,31 +260,54 @@ export function getApiKey(providerId: string): string {
   }
 }
 
-export function setApiKey(providerId: string, key: string): void {
+/** True when a stored key exists but cannot be decrypted (e.g. the
+ *  OS account changed since it was encrypted). Settings must treat
+ *  this as "key present but unreadable", never as "no key" — saving
+ *  an empty draft would otherwise silently delete the stored key. */
+export function apiKeyDecryptFailed(providerId: string): boolean {
   try {
-    const storageKey = `witness:api-key:${providerId}`;
-    const trimmed = key.trim();
-    if (!trimmed) {
-      localStorage.removeItem(storageKey);
-      return;
-    }
-    // Store plaintext first so a crash mid-encryption never loses the
-    // key, then replace it with the encrypted form when main answers.
-    localStorage.setItem(storageKey, trimmed);
-    void window.witness
-      ?.encryptSecret?.(trimmed)
-      .then((enc) => {
-        if (enc) {
-          try {
-            if (localStorage.getItem(storageKey) === trimmed)
-              localStorage.setItem(storageKey, enc);
-          } catch {
-            /* storage may be unavailable */
-          }
-        }
-      })
-      .catch(() => {});
+    const raw = localStorage.getItem(`witness:api-key:${providerId}`) ?? "";
+    if (!raw.startsWith(ENC_PREFIX)) return false;
+    const plain = window.witness?.decryptSecretSync?.(raw.slice(ENC_PREFIX.length));
+    return typeof plain !== "string";
   } catch {
-    /* storage may be unavailable */
+    return false;
   }
+}
+
+const encryptSeqByProvider = new Map<string, number>();
+
+export function setApiKey(providerId: string, key: string): Promise<void> {
+  const trimmed = key.trim();
+  // Sequence guard: a clear/retype racing the async encrypt must not
+  // resurrect the previous value.
+  const seq = (encryptSeqByProvider.get(providerId) ?? 0) + 1;
+  encryptSeqByProvider.set(providerId, seq);
+  const storageKey = `witness:api-key:${providerId}`;
+  if (!trimmed) {
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      /* storage may be unavailable */
+    }
+    return Promise.resolve();
+  }
+  // Encrypt BEFORE writing: when safeStorage is available the
+  // plaintext never touches localStorage at all (the previous
+  // write-plaintext-then-encrypt flow left a plaintext window).
+  // Plaintext is stored only when encryption is unavailable.
+  return (async () => {
+    let stored: string | null = null;
+    try {
+      stored = (await window.witness?.encryptSecret?.(trimmed).catch(() => null)) ?? null;
+    } catch {
+      stored = null;
+    }
+    if (encryptSeqByProvider.get(providerId) !== seq) return;
+    try {
+      localStorage.setItem(storageKey, stored ?? trimmed);
+    } catch {
+      /* storage may be unavailable */
+    }
+  })();
 }

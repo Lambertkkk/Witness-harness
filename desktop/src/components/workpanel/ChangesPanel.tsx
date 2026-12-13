@@ -175,6 +175,7 @@ export function ChangesPanel() {
                           setDrafts((d) => ({ ...d, [file.path]: e.target.value }))
                         }
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") commitAnnotation(file.path);
                         }}
                         placeholder={

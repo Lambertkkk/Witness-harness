@@ -23,6 +23,7 @@ const {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -33,6 +34,22 @@ const os = require("node:os");
 const path = require("node:path");
 
 let win = null;
+
+/** IPC sender discipline: the full bridge is for the main window
+ *  only; the screenshot overlay gets its own minimal preload and
+ *  only its five channels. Any other frame (preview iframe, browser
+ *  view) must never reach privileged handlers. */
+function isMainSender(event) {
+  return !!win && !win.isDestroyed() && event.sender === win.webContents;
+}
+function isScreenshotSender(event) {
+  return (
+    !!screenshotWin &&
+    !screenshotWin.isDestroyed() &&
+    event.sender === screenshotWin.webContents
+  );
+}
+
 let server = null;
 let serverLineBuf = "";
 // Ring buffer of recent server stderr lines. The server is spawned before
@@ -128,7 +145,9 @@ function serverCommand() {
     return {
       cmd: process.execPath,
       args: [path.join(serverDir, "dist", "server", "cli.js")],
-      cwd: serverDir,
+      // NOT the install dir: server-relative state (.harness/…)
+      // would land in the replaced-on-upgrade resources tree.
+      cwd: workspaceDir,
       env,
     };
   }
@@ -501,8 +520,24 @@ function ensureBrowserView() {
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url }) => {
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(String(url ?? ""))?.[1]?.toLowerCase();
-    if (scheme === "http" || scheme === "https" || scheme === "file") {
+    if (scheme === "http" || scheme === "https") {
       void wc.loadURL(url).catch(() => {});
+    } else if (scheme === "file") {
+      // Page-initiated file: popups are fenced to the app's userData
+      // tree (workspace renders, attachments). A main-process
+      // loadURL bypasses Chromium's http→file block, so the fence
+      // has to live here — the model-tool path is fenced server-side
+      // at the workspace roots.
+      try {
+        const target = pathToFileURL(url).pathname;
+        const root = app.getPath("userData").replace(/\\/g, "/").toLowerCase();
+        const norm = decodeURIComponent(target).replace(/\\/g, "/").toLowerCase();
+        if (norm === root || norm.startsWith(root + "/")) {
+          void wc.loadURL(url).catch(() => {});
+        }
+      } catch {
+        /* malformed file URL — deny */
+      }
     }
     return { action: "deny" };
   });
@@ -739,7 +774,8 @@ async function browserControl(op, args = {}) {
 // an `on` listener — registering it with `handle` silently drops every
 // bounds update and leaves the view at its creation rect (covering the
 // panel toolbar), which is exactly the bug this fixes.
-ipcMain.on("browser:set-bounds", (_event, bounds, visible) => {
+ipcMain.on("browser:set-bounds", (event, bounds, visible) => {
+  if (!isMainSender(event)) return;
   applyingBrowserBoundsSafe(bounds, visible);
 });
 
@@ -751,7 +787,9 @@ function applyingBrowserBoundsSafe(bounds, visible) {
   }
 }
 
-ipcMain.handle("browser:control", (_event, op, args) => browserControl(op, args ?? {}));
+ipcMain.handle("browser:control", (event, op, args) =>
+  isMainSender(event) ? browserControl(op, args ?? {}) : { error: "unauthorized sender" },
+);
 
 /* ---------------- Region screenshot (QQ/WeChat style) ----------------
  * Ctrl+Alt+A toggles a fullscreen transparent overlay (its own tiny
@@ -876,7 +914,8 @@ async function toggleScreenshot() {
   w.focus();
 }
 
-ipcMain.handle("screenshot:ready", () => {
+ipcMain.handle("screenshot:ready", (event) => {
+  if (!isScreenshotSender(event)) return null;
   screenshotReadyResolve?.();
   return screenshotPayload ? { seq: screenshotPayloadSeq, ...screenshotPayload } : null;
 });
@@ -892,7 +931,8 @@ const SCREENSHOT_ACCELERATOR_CANDIDATES = [
   "Alt+A",
 ];
 
-ipcMain.handle("screenshot:set-hotkey", (_event, enabled) => {
+ipcMain.handle("screenshot:set-hotkey", (event, enabled) => {
+  if (!isMainSender(event)) return false;
   try {
     if (enabled) {
       if (!screenshotHotkeyOn) {
@@ -922,17 +962,20 @@ ipcMain.handle("screenshot:set-hotkey", (_event, enabled) => {
   }
 });
 
-ipcMain.handle("screenshot:toggle", () => {
+ipcMain.handle("screenshot:toggle", (event) => {
+  if (!isMainSender(event)) return false;
   void toggleScreenshot().catch(() => {});
   return true;
 });
 
-ipcMain.handle("screenshot:close", () => {
+ipcMain.handle("screenshot:close", (event) => {
+  if (!isScreenshotSender(event)) return false;
   screenshotWin?.hide();
   return true;
 });
 
-ipcMain.handle("screenshot:copy", (_event, dataUrl) => {
+ipcMain.handle("screenshot:copy", (event, dataUrl) => {
+  if (!isScreenshotSender(event)) return false;
   const png = nativeImage.createFromDataURL(String(dataUrl ?? "")).toPNG();
   // Electron 45 removed clipboard.writeImage/write({image}): image
   // writes now go through clipboard.write([ClipboardItem]) with PNG
@@ -946,7 +989,8 @@ ipcMain.handle("screenshot:copy", (_event, dataUrl) => {
   return true;
 });
 
-ipcMain.handle("screenshot:save", async (_event, dataUrl) => {
+ipcMain.handle("screenshot:save", async (event, dataUrl) => {
+  if (!isScreenshotSender(event)) return false;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   // The always-on-top overlay would cover the native dialog (it felt
   // like Save did nothing). Hide first; re-show on cancel so the
@@ -970,7 +1014,8 @@ ipcMain.handle("screenshot:save", async (_event, dataUrl) => {
   return true;
 });
 
-ipcMain.handle("screenshot:pin", (_event, dataUrl, w, h) => {
+ipcMain.handle("screenshot:pin", (event, dataUrl, w, h) => {
+  if (!isScreenshotSender(event)) return false;
   const width = Math.max(80, Math.min(560, Math.round(Number(w) || 320)));
   const height = Math.max(60, Math.round((Number(h) || 200) * (width / Math.max(1, Number(w) || 1))));
   const display = screen.getPrimaryDisplay();
@@ -987,9 +1032,14 @@ ipcMain.handle("screenshot:pin", (_event, dataUrl, w, h) => {
     backgroundColor: "#111113",
     webPreferences: { contextIsolation: true, sandbox: true },
   });
+  // Validate + escape: the data URL is interpolated into HTML —
+  // only accept the exact shape our own canvas produces, and pin
+  // the page with a CSP so even a crafted value can't navigate out.
+  const safeDataUrl = String(dataUrl ?? "");
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(safeDataUrl)) return false;
   const html =
-    "<!doctype html><html><body style='margin:0;background:#111;display:flex;align-items:center;justify-content:center;height:100vh;-webkit-app-region:drag'>" +
-    "<img src='" + String(dataUrl ?? "") + "' style='width:100%;height:100%;object-fit:contain' draggable='false'>" +
+    "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"></head><body style='margin:0;background:#111;display:flex;align-items:center;justify-content:center;height:100vh;-webkit-app-region:drag'>" +
+    "<img src='" + safeDataUrl + "' style='width:100%;height:100%;object-fit:contain' draggable='false'>" +
     "<span onclick='window.close()' title='关闭' style='position:fixed;top:6px;right:8px;color:#fff;background:rgba(0,0,0,.55);border-radius:6px;padding:2px 8px;font:12px system-ui;cursor:pointer;-webkit-app-region:no-drag'>✕</span>" +
     "</body></html>";
   pin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch(() => {});
@@ -1002,12 +1052,14 @@ app.on("will-quit", () => {
   } catch {
     /* noop */
   }
+  stopVoiceWorker();
 });
 
 // Clipboard writes go through main: renderer navigator.clipboard is
 // subject to the session permission handler + focus rules and
 // silently failed in this app (copy buttons appeared inert).
-ipcMain.handle("clipboard:write", (_event, text) => {
+ipcMain.handle("clipboard:write", (event, text) => {
+  if (!isMainSender(event)) return false;
   clipboard.writeText(String(text ?? ""));
   return true;
 });
@@ -1015,7 +1067,8 @@ ipcMain.handle("clipboard:write", (_event, text) => {
 /** Secret at-rest encryption for provider API keys (DPAPI on Windows
  *  via safeStorage). Keys live encrypted in localStorage; decryption
  *  is synchronous so the adapter's sync send path keeps working. */
-ipcMain.handle("secrets:encrypt", (_event, text) => {
+ipcMain.handle("secrets:encrypt", (event, text) => {
+  if (!isMainSender(event)) return null;
   try {
     if (!safeStorage.isEncryptionAvailable()) return null;
     const plain = String(text ?? "");
@@ -1026,6 +1079,7 @@ ipcMain.handle("secrets:encrypt", (_event, text) => {
   }
 });
 ipcMain.on("secrets:decrypt-sync", (event, blob) => {
+  if (!isMainSender(event)) { event.returnValue = null; return; }
   try {
     event.returnValue =
       typeof blob === "string" && blob && safeStorage.isEncryptionAvailable()
@@ -1035,18 +1089,26 @@ ipcMain.on("secrets:decrypt-sync", (event, blob) => {
     event.returnValue = null;
   }
 });
-ipcMain.handle("browser:state", () => browserState());
-ipcMain.handle("browser:screenshot", () => browserScreenshot());
-ipcMain.handle("app:open-external", (_event, url) => {
+ipcMain.handle("browser:state", (event) =>
+  isMainSender(event) ? browserState() : { error: "unauthorized sender" },
+);
+ipcMain.handle("browser:screenshot", (event) =>
+  isMainSender(event) ? browserScreenshot() : { error: "unauthorized sender" },
+);
+ipcMain.handle("app:open-external", (event, url) => {
+  if (!isMainSender(event)) return Promise.resolve();
   // Scheme allowlist: page-controlled URLs must never reach OS
   // protocol handlers (ms-*, file:, custom app schemes…).
   const u = String(url ?? "").trim();
   if (!/^(https?|mailto):/i.test(u)) return Promise.resolve();
   return shell.openExternal(u);
 });
-ipcMain.handle("app:reveal", (_event, target) => {
-  const path = String(target ?? "");
-  if (path) shell.showItemInFolder(path);
+ipcMain.handle("app:reveal", (event, target) => {
+  if (!isMainSender(event)) return;
+  const raw = typeof target === "string" ? target.trim().replace(/[. ]+$/, "") : "";
+  // Absolute local paths only (no relative/app-cwd resolution, no UNC share roots trickery).
+  if (!raw || !/^[a-zA-Z]:[\\/]/.test(raw)) return;
+  shell.showItemInFolder(raw);
 });
 /* Clipboard-pasted files (screenshots) have no on-disk path:
  * webUtils.getPathForFile returns "" for them, and the renderer used
@@ -1054,7 +1116,8 @@ ipcMain.handle("app:reveal", (_event, target) => {
  * then silently dropped (no such file) — the sent image never reached
  * the session log or the model. Materialize the bytes here instead so
  * the attachment is a real file from the start. */
-ipcMain.handle("attachments:save-file", (_event, name, data) => {
+ipcMain.handle("attachments:save-file", (event, name, data) => {
+  if (!isMainSender(event)) return null;
   const buf = Buffer.isBuffer(data)
     ? data
     : data instanceof ArrayBuffer
@@ -1084,7 +1147,8 @@ ipcMain.handle("attachments:save-file", (_event, name, data) => {
   writeFileSync(full, buf);
   return full;
 });
-ipcMain.handle("app:pick-file", async (_event, kind) => {
+ipcMain.handle("app:pick-file", async (event, kind) => {
+  if (!isMainSender(event)) return null;
   const res = await dialog.showOpenDialog({
     properties: ["openFile"],
     filters:
@@ -1279,7 +1343,8 @@ function transcribeViaWorker(wavPath, language) {
   return result;
 }
 
-ipcMain.handle("voice:status", () => {
+ipcMain.handle("voice:status", (event) => {
+  if (!isMainSender(event)) return null;
   const paths = senseVoicePaths();
   return {
     engine: "sensevoice",
@@ -1294,7 +1359,8 @@ ipcMain.handle("voice:status", () => {
 /* Streaming dictation: renderer feeds PCM16 chunks as they're
  * captured; the worker VAD-segments live and streams committed +
  * provisional text back via "voice:stream-update" pushes. */
-ipcMain.handle("voice:stream-start", async (_event, args) => {
+ipcMain.handle("voice:stream-start", async (event, args) => {
+  if (!isMainSender(event)) return false;
   if (!senseVoiceReady()) {
     throw new Error("未找到 SenseVoice 模型，请在「设置 → 通用 → 语音输入」里下载模型");
   }
@@ -1314,7 +1380,8 @@ ipcMain.handle("voice:stream-start", async (_event, args) => {
   return true;
 });
 
-ipcMain.on("voice:stream-chunk", (_event, samples) => {
+ipcMain.on("voice:stream-chunk", (event, samples) => {
+  if (!isMainSender(event)) return;
   if (!voiceWorker || !(samples instanceof ArrayBuffer) || samples.byteLength === 0) return;
   try {
     voiceWorker.send({ type: "stream-chunk", samples });
@@ -1323,7 +1390,8 @@ ipcMain.on("voice:stream-chunk", (_event, samples) => {
   }
 });
 
-ipcMain.handle("voice:stream-stop", async () => {
+ipcMain.handle("voice:stream-stop", async (event) => {
+  if (!isMainSender(event)) return { text: "" };
   if (!voiceWorker) return { text: "" };
   const final = new Promise((res) => {
     voiceStreamFinalResolve = res;
@@ -1340,7 +1408,8 @@ ipcMain.handle("voice:stream-stop", async () => {
   return { text };
 });
 
-ipcMain.on("voice:stream-cancel", () => {
+ipcMain.on("voice:stream-cancel", (event) => {
+  if (!isMainSender(event)) return undefined;
   try {
     voiceWorker?.send({ type: "stream-cancel" });
   } catch {
@@ -1348,7 +1417,8 @@ ipcMain.on("voice:stream-cancel", () => {
   }
 });
 
-ipcMain.handle("voice:transcribe", async (_event, args) => {
+ipcMain.handle("voice:transcribe", async (event, args) => {
+  if (!isMainSender(event)) throw new Error("unauthorized sender");
   if (!senseVoiceReady()) {
     throw new Error("未找到 SenseVoice 模型，请在「设置 → 通用 → 语音输入」里下载模型");
   }
@@ -1449,12 +1519,14 @@ function downloadToFile(url, dest, redirects = 0, maxBytes = Infinity) {
   });
 }
 
-ipcMain.handle("voice:download-cancel", () => {
+ipcMain.handle("voice:download-cancel", (event) => {
+  if (!isMainSender(event)) return false;
   downloadAbortRequested = true;
   return true;
 });
 
-ipcMain.handle("voice:download-model", async () => {
+ipcMain.handle("voice:download-model", async (event) => {
+  if (!isMainSender(event)) return null;
   downloadAbortRequested = false;
   if (senseVoiceReady()) {
     return { exists: true, modelPath: senseVoicePaths().model };
@@ -1560,6 +1632,39 @@ if (!gotSingleInstanceLock) {
     }
   });
   app.whenReady().then(() => {
+    // Reap pasted-attachment files older than 30 days (they were
+    // previously kept forever in userData/attachments).
+    try {
+      const attDir = path.join(app.getPath("userData"), "attachments");
+      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      for (const name of readdirSync(attDir)) {
+        const p = path.join(attDir, name);
+        try {
+          if (statSync(p).mtimeMs < cutoff) unlinkSync(p);
+        } catch {
+          /* raced deletion — fine */
+        }
+      }
+    } catch {
+      /* no attachments dir yet */
+    }
+    // Same TTL for model-captured browser screenshots (written by
+    // browserScreenshot into userData/workspace/screenshots).
+    try {
+      const shotDir = path.join(app.getPath("userData"), "workspace", "screenshots");
+      const shotCutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      for (const name of readdirSync(shotDir)) {
+        if (!name.startsWith("browser-")) continue;
+        const p = path.join(shotDir, name);
+        try {
+          if (statSync(p).mtimeMs < shotCutoff) unlinkSync(p);
+        } catch {
+          /* raced deletion — fine */
+        }
+      }
+    } catch {
+      /* no screenshots dir yet */
+    }
     // Remove the default application menu entirely so only our titlebar shows.
     Menu.setApplicationMenu(null);
     ensureAppShortcuts();
@@ -1577,7 +1682,8 @@ process.stdout?.on?.("error", () => {});
 process.stderr?.on?.("error", () => {});
 
 /** Native directory picker for workspace switching (TopBar cwd). */
-ipcMain.handle("app:pick-directory", async () => {
+ipcMain.handle("app:pick-directory", async (event) => {
+  if (!isMainSender(event)) return null;
   const result = await dialog.showOpenDialog({
     properties: ["openDirectory", "createDirectory"],
   });
@@ -1586,26 +1692,32 @@ ipcMain.handle("app:pick-directory", async () => {
 
 /** Self-drawn caption buttons (frameless window): window controls for
  *  the renderer's CaptionButtons component. */
-ipcMain.handle("window:minimize", () => {
+ipcMain.handle("window:minimize", (event) => {
+  if (!isMainSender(event)) return undefined;
   win?.minimize();
 });
-ipcMain.handle("window:toggle-maximize", () => {
+ipcMain.handle("window:toggle-maximize", (event) => {
+  if (!isMainSender(event)) return false;
   if (!win || win.isDestroyed()) return false;
   if (win.isMaximized()) win.unmaximize();
   else win.maximize();
   return win.isMaximized();
 });
-ipcMain.handle("window:close", () => {
+ipcMain.handle("window:close", (event) => {
+  if (!isMainSender(event)) return undefined;
   win?.close();
 });
-ipcMain.handle("window:is-maximized", () => win?.isMaximized() ?? false);
+ipcMain.handle("window:is-maximized", (event) =>
+  isMainSender(event) ? (win?.isMaximized() ?? false) : false,
+);
 
 /** Open a local file with the OS default application (preview panel).
  *  Executables are refused: paths can originate in model output, and
  *  one click must never become code execution. */
 const EXECUTABLE_EXTS =
   /\.(exe|bat|cmd|ps1|psm1|msi|msp|scr|com|vbs|vbe|js|jse|wsf|wsc|wsh|lnk|hta|jar|msc|reg|url|cpl|ins|isp|gadget|application|xbap|sh|bash|zsh|py|pl|rb|php|dll|sys|drv|ocx|inf|scf|sct|pif|lib|mde|nsh|rgs|u3p|xnk)$/i;
-ipcMain.handle("app:open-path", async (_event, target) => {
+ipcMain.handle("app:open-path", async (event, target) => {
+  if (!isMainSender(event)) return "unauthorized";
   if (typeof target !== "string" || !target.trim()) return "invalid path";
   // Win32 strips trailing dots/spaces when resolving, so test the
   // normalized form ("evil.exe " must not slip past the $ anchor).
@@ -1615,10 +1727,13 @@ ipcMain.handle("app:open-path", async (_event, target) => {
 });
 
 /** Buffered server stderr lines (startup diagnostics) for the renderer to pull. */
-ipcMain.handle("app:server-stderr", () => serverStderrBuffer);
+ipcMain.handle("app:server-stderr", (event) =>
+  isMainSender(event) ? serverStderrBuffer : [],
+);
 
 /** Local (no-login) user info for the sidebar identity row. */
-ipcMain.handle("app:user-info", () => {
+ipcMain.handle("app:user-info", (event) => {
+  if (!isMainSender(event)) return null;
   try {
     return { username: os.userInfo().username };
   } catch {
@@ -1626,8 +1741,27 @@ ipcMain.handle("app:user-info", () => {
   }
 });
 
-ipcMain.on("server:send", (_event, line) => {
-  if (typeof line !== "string") return;
+/* Token bucket for server:send: legit renderer traffic is prompts,
+ * RPCs and keystrokes (tens/sec worst case); a runaway loop in the
+ * renderer must not be able to flood the server's stdin unbounded. */
+let serverSendTokens = 300;
+let serverSendLastRefill = Date.now();
+function serverSendAllowed() {
+  const now = Date.now();
+  const refill = ((now - serverSendLastRefill) / 1000) * 50;
+  if (refill > 0) {
+    serverSendTokens = Math.min(300, serverSendTokens + refill);
+    serverSendLastRefill = now;
+  }
+  if (serverSendTokens < 1) return false;
+  serverSendTokens -= 1;
+  return true;
+}
+
+ipcMain.on("server:send", (event, line) => {
+  if (!isMainSender(event)) return;
+  if (typeof line !== "string" || line.length > 10 * 1024 * 1024) return;
+  if (!serverSendAllowed()) return;
   if (!server || !server.stdin || server.killed || server.stdin.destroyed) return;
   try {
     server.stdin.write(line.endsWith("\n") ? line : line + "\n");

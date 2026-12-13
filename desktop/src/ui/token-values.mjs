@@ -21,6 +21,7 @@ export const darkSurfaces = {
   composer: "#282828",
   hover: "#3f3f3f",
   active: "#4d4d4d",
+  overlay: "rgba(0, 0, 0, 0.55)",
 };
 
 export const lightSurfaces = {
@@ -32,6 +33,7 @@ export const lightSurfaces = {
   composer: "#ffffff",
   hover: "#e4e4e4",
   active: "#d7d7d7",
+  overlay: "rgba(24, 24, 27, 0.35)",
 };
 
 /* Paper: warm-white light theme (user-approved preview values).
@@ -46,6 +48,7 @@ export const paperSurfaces = {
   composer: "#ffffff",
   hover: "#eceae6",
   active: "#e0dcd4",
+  overlay: "rgba(24, 24, 27, 0.35)",
 };
 
 /* Swiss: print-poster flat — white ground, black rules, one red. */
@@ -58,6 +61,7 @@ export const swissSurfaces = {
   composer: "#ffffff",
   hover: "#e4e4df",
   active: "#d8d8d2",
+  overlay: "rgba(24, 24, 27, 0.35)",
 };
 
 /* Graphite line: near-black planes separated by hairlines only. */
@@ -70,6 +74,7 @@ export const graphiteSurfaces = {
   composer: "#17171a",
   hover: "#1f1f24",
   active: "#282830",
+  overlay: "rgba(0, 0, 0, 0.55)",
 };
 
 /* Grid: blueprint white — dotted canvas, black rules, ink accent. */
@@ -82,6 +87,7 @@ export const gridSurfaces = {
   composer: "#ffffff",
   hover: "#f0f0ec",
   active: "#e6e6e0",
+  overlay: "rgba(24, 24, 27, 0.35)",
 };
 
 /* Codex: warm stone-black. Canvas is the darkest plane; the sidebar
@@ -96,6 +102,7 @@ export const codexSurfaces = {
   composer: "#2e2a26",
   hover: "#38342f",
   active: "#45403a",
+  overlay: "rgba(0, 0, 0, 0.55)",
 };
 
 /* Industry: light machine grey, black frames, signal orange. */
@@ -108,6 +115,7 @@ export const industrySurfaces = {
   composer: "#ecece7",
   hover: "#dbdbd5",
   active: "#c8c8c2",
+  overlay: "rgba(24, 24, 27, 0.35)",
 };
 
 /* ---- text: exactly three tiers ---- */
@@ -122,25 +130,25 @@ export const darkText = {
 export const lightText = {
   primary: "#171717",
   secondary: "#444444",
-  muted: "#6e6e6e",
+  muted: "#595959",
 };
 
 export const paperText = {
   primary: "#1c1a17",
   secondary: "#4a463f",
-  muted: "#8a857c",
+  muted: "#6b665d",
 };
 
 export const swissText = {
   primary: "#111111",
   secondary: "#3d3d3a",
-  muted: "#76766e",
+  muted: "#5f5f58",
 };
 
 export const gridText = {
   primary: "#111111",
   secondary: "#44443f",
-  muted: "#8b8b84",
+  muted: "#66665e",
 };
 
 export const codexText = {
@@ -158,7 +166,7 @@ export const graphiteText = {
 export const industryText = {
   primary: "#141414",
   secondary: "#3f3f3a",
-  muted: "#7a7a72",
+  muted: "#625f56",
 };
 
 /* ---- one accent; semantics stay desaturated ---- */
@@ -417,7 +425,6 @@ export const size = {
   iconSize: "16px",
   iconSizeSm: "14px",
   iconSizeLg: "20px",
-  iconStroke: "1.5",
   chip: "32px",
   composerMin: "72px",
   composerPadY: "14px",
@@ -491,8 +498,14 @@ export const densities = {
     body: "13px",
     meta: "12px",
     code: "12.5px",
+    gapBlock: "10px",
+    gapTight: "8px",
+    prose: "16px",
   },
 };
+
+/* Conversation prose size steps (Settings → 对话字号). */
+export const proseSizes = { sm: "16px", md: "18px", lg: "20px" };
 
 /* ---- code syntax tones: five vivid-but-balanced colours, text only ---- */
 export const darkCode = {

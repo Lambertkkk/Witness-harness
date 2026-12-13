@@ -99,5 +99,7 @@ Enter 发送做了 IME 保护（`isComposing` + `keyCode 229`），中文输入�
 
 ## 已知限制
 
-见 [SELF-CHECK.md](./SELF-CHECK.md) H 节。要点：面板标签拖出成独立窗格、
-`@`/`/` 接真实文件系统、Preview 加载真实页面、会话历史回放、打包分发 未做。
+见 [SELF-CHECK.md](./SELF-CHECK.md) H 节。要点：面板标签拖出成独立窗格未做；
+安装包未签名（SmartScreen 可能提示）；Trae/WorkBuddy 登录插件与
+PPT Master 技能只从本机目录加载、安装包不内置；语音 SenseVoice
+模型（约 242MB）首次使用时按需下载。

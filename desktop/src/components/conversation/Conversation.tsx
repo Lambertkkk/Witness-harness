@@ -100,6 +100,8 @@ export function Conversation() {
   const loadingOlderRef = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const restoreHeightRef = useRef<number | null>(null);
+  const nodesLenRef = useRef(nodes.length);
+  nodesLenRef.current = nodes.length;
   const loadOlder = useCallback(async () => {
     if (!state.historyHasMore || state.runStartedAt !== null) return;
     // Synchronous in-flight guard: the IntersectionObserver and the
@@ -111,11 +113,15 @@ export function Conversation() {
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     restoreHeightRef.current = el.scrollHeight;
+    const nodesBefore = nodesLenRef.current;
     try {
       await adapter.loadOlderHistory?.();
     } finally {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
+      // A failed/no-op load must not leave the compensation marker
+      // armed: the next unrelated nodes change would then jump.
+      if (nodesLenRef.current === nodesBefore) restoreHeightRef.current = null;
     }
   }, [adapter, ref, state.historyHasMore, state.runStartedAt]);
 

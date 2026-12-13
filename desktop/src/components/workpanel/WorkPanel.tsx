@@ -12,7 +12,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useHarness } from "../../state/store";
 import { cn } from "../../lib/cn";
 import { ColumnBody, ColumnHead } from "../layout/Column";
@@ -93,6 +93,15 @@ export function WorkPanel({
     onChange("preview");
   };
 
+  // Keep the terminal slot mounted (hidden) after first activation:
+  // conditional rendering here unmounted the portal target on every
+  // panel switch, destroying xterm state (the PTY survives server-
+  // side, but scrollback/selection were rebuilt from replay).
+  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
+  useEffect(() => {
+    if (active === "terminal") setTerminalEverOpened(true);
+  }, [active]);
+
   const progressCount = state.todos.filter((t) => t.status !== "completed").length;
   const tabs = useMemo(
     () =>
@@ -140,8 +149,11 @@ export function WorkPanel({
         )}
         {active === "changes" && <ChangesPanel />}
         {active === "files" && <FilesPanel onLeafClick={openPreview} />}
-        {active === "terminal" && (
-          <div ref={terminalSlotRef} className="h-full w-full" />
+        {terminalEverOpened && (
+          <div
+            ref={terminalSlotRef}
+            className={active === "terminal" ? "h-full w-full" : "hidden"}
+          />
         )}
         {active === "browser" && <BrowserPanel covered={overlayOpen} />}
         {active === "deliverables" && (

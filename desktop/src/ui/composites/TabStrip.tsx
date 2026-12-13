@@ -74,7 +74,6 @@ export function TabStrip<T extends string>({
             aria-selected={selected}
             aria-label={iconOnly ? tip : undefined}
             title={iconOnly ? tip : undefined}
-            aria-controls={`tabpanel-${tab.id}`}
             tabIndex={selected ? 0 : -1}
             disabled={tab.disabled}
             onClick={() => onChange(tab.id)}
@@ -105,7 +104,7 @@ export function TabStrip<T extends string>({
           >
             {TabIcon && (
               <TabIcon
-                size={15}
+                size={16}
                 strokeWidth={1.5}
                 aria-hidden
                 className={cn("shrink-0", selected ? "text-[var(--color-primary)]" : "text-[var(--color-muted)]")}

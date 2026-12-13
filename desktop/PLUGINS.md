@@ -9,7 +9,11 @@
 - 工作区：`<项目>/.harness/plugins/<name>/plugin.json`
 - 用户级：`~/.witness/plugins/<name>/plugin.json`（所有项目可用）
 
-## 自带插件
+## 本地登录插件（不随安装包分发）
+
+仓库 `plugins/` 下的 trae/workbuddy 清单只是开发机上的本地副本，
+**安装包不内置插件**：终端用户需把整个文件夹拷到上面任一安装位置
+后才会出现在服务商名单里。
 
 - `trae/`：复用本机 Trae 登录态直连插件（服务商 id `trae`；读取
   `~/.trae-cn/trae-jwt-token` 发往 `api.trae.cn`，消耗 Trae 账号额度）

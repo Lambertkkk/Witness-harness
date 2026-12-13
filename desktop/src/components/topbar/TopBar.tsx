@@ -53,7 +53,10 @@ export function TopBar({
   // On the empty (welcome) state the composer owns model/permission
   // selection; showing a second, disagreeing pair of pickers up here
   // ("未选择" vs the composer's model) is exactly the incoherence to avoid.
-  const empty = state.nodes.length === 0;
+  // Welcome-empty only when truly idle-empty: during a session
+  // switch's resume window (nodes cleared, resuming) the pickers
+  // must not vanish and reappear.
+  const empty = state.nodes.length === 0 && !state.resuming;
 
   return (
     <ColumnHead className="drag gap-2 px-4">

@@ -32,7 +32,21 @@ export function parseUnifiedDiff(patch: string): ParsedDiff {
   let additions = 0;
   let deletions = 0;
 
-  for (const raw of patch.split(/\r?\n/)) {
+  const rawLines = patch.split(/\r?\n/);
+  // A trailing newline would otherwise become a phantom context
+  // line consuming a line number at the end of the last hunk.
+  if (rawLines.at(-1) === "") rawLines.pop();
+  for (const raw of rawLines) {
+    // A new file section resets hunk state. File headers are only
+    // valid OUTSIDE hunks: inside a hunk, a deletion whose content
+    // starts with "-- " arrives as "--- …" and an addition of "++…"
+    // as "+++…" — treating those as headers swallowed real lines,
+    // under-counted deletions, and shifted every later line number
+    // (annotations are keyed by line number, so they landed wrong).
+    if (raw.startsWith("diff --git")) {
+      current = null;
+      continue;
+    }
     const m = HUNK_RE.exec(raw);
     if (m) {
       oldNo = Number(m[1]);
@@ -41,7 +55,6 @@ export function parseUnifiedDiff(patch: string): ParsedDiff {
       hunks.push(current);
       continue;
     }
-    if (FILE_HEADER_RE.test(raw)) continue;
     if (!current) continue;
 
     if (raw.startsWith("+")) {

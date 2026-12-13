@@ -16,7 +16,7 @@ export const DialogContent = React.forwardRef<
   <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay
       className={cn(
-        "fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]",
+        "fixed inset-0 z-50 bg-[var(--color-overlay)]",
         "data-[state=open]:animate-in data-[state=closed]:animate-out",
       )}
     />

@@ -280,6 +280,7 @@ export function mapUpdate(
         message: String(update.message ?? update.text ?? "unknown error"),
         advice: typeof update.advice === "string" ? update.advice : undefined,
         retryable: true,
+        fatal: true,
         at,
       });
       break;
@@ -366,7 +367,7 @@ export class RealAdapter implements HarnessAdapter {
     { resolve: (m: RpcMessage) => void; timer: ReturnType<typeof setTimeout> }
   >();
   private nextId = 1;
-  private approvalIds = new Map<string, string>(); // callId -> rpc id
+  private approvalIds = new Map<string, { rpcId: string; sessionId: string }>(); // card id -> rpc id + owner session
   /** Server approval id (approval-<callId>-<uuid>) -> client card id
    *  (ap-<callId>): approval_timeout notifications carry the SERVER id,
    *  so without this reverse map they never match the card node. */
@@ -416,11 +417,13 @@ export class RealAdapter implements HarnessAdapter {
     this.activeTerminalId = terminalId;
   }
 
-  private mirrorTerminalId(): string {
+  private mirrorTerminalId(): string | null {
     if (this.activeTerminalId && this.terminalIds.has(this.activeTerminalId)) {
       return this.activeTerminalId;
     }
-    return this.lastTerminalId ?? "term-1";
+    // No live PTY: mirror nowhere instead of inventing a synthetic
+    // term-1 buffer that no tab ever renders or cleans up.
+    return this.lastTerminalId;
   }
   /** In-flight terminal/create, shared so rapid clicks spawn one PTY. */
   private terminalCreatePending: Promise<string | null> | null = null;
@@ -619,15 +622,18 @@ export class RealAdapter implements HarnessAdapter {
   }
 
   decide(approvalId: string, decision: ApprovalDecision): boolean {
-    const rpcId = this.approvalIds.get(approvalId);
-    if (!rpcId) return false;
+    const entry = this.approvalIds.get(approvalId);
+    if (!entry) return false;
+    const { rpcId, sessionId } = entry;
     this.approvalIds.delete(approvalId);
     this.approvalServerIds.delete(rpcId);
     window.witness?.send(JSON.stringify({ id: rpcId, result: { decision } }));
-    if (this.sessionId) {
+    // Stamp the OWNING session, not whichever is current now.
+    const ownerSessionId = sessionId || this.sessionId;
+    if (ownerSessionId) {
       this.emit?.({
         type: "approval_resolved",
-        sessionId: this.sessionId,
+        sessionId: ownerSessionId,
         approvalId,
         decision,
         at: Date.now(),
@@ -1061,6 +1067,12 @@ export class RealAdapter implements HarnessAdapter {
     return (m.result as { ok?: unknown } | undefined)?.ok === true;
   }
 
+  async trustMcpWorkspace(cwd?: string): Promise<boolean> {
+    if (!window.witness) return false;
+    const m = await this.request("witness/mcp/trust-workspace", cwd ? { cwd } : {});
+    return (m.result as { ok?: unknown } | undefined)?.ok === true;
+  }
+
   async listFiles(cwd?: string): Promise<string[]> {
     if (!window.witness) return [];
     const m = await this.request("witness/files/list", cwd ? { cwd } : {});
@@ -1219,13 +1231,25 @@ export class RealAdapter implements HarnessAdapter {
     this.preferredShell = shell || undefined;
     const target = this.resolveTerminalId(terminalId);
     if (target) this.closeTerminal(target);
-    void this.createTerminal(shell);
+    void (async () => {
+      // A create already in flight would swallow this restart (and
+      // its shell choice): let it settle first, then really create.
+      if (this.terminalCreatePending) {
+        try {
+          await this.terminalCreatePending;
+        } catch {
+          /* creation failed — fall through and retry creation */
+        }
+      }
+      await this.createTerminal(shell);
+    })();
   }
 
   /** Close one PTY tab locally and on the server (idempotent). */
   closeTerminal(terminalId: string): void {
     if (!this.terminalIds.has(terminalId)) return;
     this.terminalIds.delete(terminalId);
+    clearTerminalBuffer(terminalId);
     if (this.lastTerminalId === terminalId) {
       this.lastTerminalId = [...this.terminalIds].at(-1) ?? null;
     }
@@ -1472,6 +1496,7 @@ export class RealAdapter implements HarnessAdapter {
         sessionId: String(params.sessionId ?? ""),
         message: String(params.message ?? "服务端错误"),
         retryable: true,
+        fatal: true,
         at: Date.now(),
       });
       return;
@@ -1562,18 +1587,21 @@ export class RealAdapter implements HarnessAdapter {
       ) {
         const args = String(update.args ?? "");
         const command = extractCommand(args);
-        this.queueTerminalOutput(
-          this.mirrorTerminalId(),
-          `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
-        );
+        const mirrorId = this.mirrorTerminalId();
+        if (mirrorId) {
+          this.queueTerminalOutput(
+            mirrorId,
+            `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
+          );
+        }
       }
       if (realId === this.sessionId && update.type === "tool_end") {
         const summary = String(update.summary ?? "");
         if (summary) {
-          this.queueTerminalOutput(
-            this.mirrorTerminalId(),
-            `${summary}\r\n`,
-          );
+          const mirrorId = this.mirrorTerminalId();
+          if (mirrorId) {
+            this.queueTerminalOutput(mirrorId, `${summary}\r\n`);
+          }
         }
       }
       return;
@@ -1590,7 +1618,7 @@ export class RealAdapter implements HarnessAdapter {
       // sessions (call_0…), and background approvals must not
       // overwrite the current session's pending entry.
       const approvalId = ownerId ? `ap-${ownerId}-${callId}` : `ap-${callId}`;
-      this.approvalIds.set(approvalId, String(msg.id));
+      this.approvalIds.set(approvalId, { rpcId: String(msg.id), sessionId: ownerId });
       this.approvalServerIds.set(String(msg.id), approvalId);
       const reason = String(params.reason ?? "");
       emit({

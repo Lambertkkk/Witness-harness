@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z, toJSONSchema } from "../core/zod.js";
@@ -131,6 +132,59 @@ function sensitiveNavigateTarget(rawUrl: string): { kind: "file" | "private"; ho
   return null;
 }
 
+function isPrivateIp(addr: string): boolean {
+  const v4 = parseLooseIpv4(addr);
+  if (v4 !== null) return isPrivateIpv4(v4);
+  const a = addr.toLowerCase();
+  if (a === "::1" || a === "::") return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(a)) return true; // fc00::/7 unique-local
+  if (/^fe[89ab][0-9a-f]:/.test(a)) return true; // fe80::/10 link-local
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (mapped) {
+    const ip = parseLooseIpv4(mapped[1]!);
+    return ip !== null && isPrivateIpv4(ip);
+  }
+  return false;
+}
+
+/**
+ * DNS-rebinding mitigation at the tool layer: a public-looking
+ * hostname that resolves to a loopback/private address is gated
+ * exactly like a literal private host. This cannot fully close the
+ * TOCTOU window (Chromium re-resolves on navigation), but it stops
+ * the straightforward "evil.example → 127.0.0.1" first-resolution
+ * attack. Lookup failure/timeout proceeds ungated — the navigation
+ * itself will fail in the browser, and gating typos offline would
+ * be pure friction.
+ */
+async function resolvesToPrivateHost(rawUrl: string): Promise<string | null> {
+  let u: URL;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl.trim())
+      ? rawUrl.trim()
+      : `https://${rawUrl.trim()}`;
+    u = new URL(withScheme);
+  } catch {
+    return null; // sync check already classified unparseable URLs
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!host || parseLooseIpv4(host) !== null) return null;
+  if (host.includes(":")) return isPrivateIp(host) ? host : null; // IPv6 literal
+  try {
+    const rows = await Promise.race([
+      lookup(host, { all: true, verbatim: true }),
+      new Promise<never>((_res, rej) => setTimeout(() => rej(new Error("dns timeout")), 1500)),
+    ]);
+    for (const r of rows) {
+      if (isPrivateIp(r.address)) return host;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function stateText(result: unknown): string {
   const rec = asRecord(result);
   const url = typeof rec?.["url"] === "string" ? rec["url"] : "";
@@ -195,6 +249,18 @@ export function buildBrowserTools(
             `navigate:private:${sensitive.host || a.url}`,
           );
           if (refused) return refused;
+        } else if (ctx?.permissionMode !== "danger-full-access") {
+          // Public-looking hostname may still resolve into the
+          // loopback/private range (DNS rebinding first resolution).
+          const resolvedPrivate = await resolvesToPrivateHost(a.url);
+          if (resolvedPrivate) {
+            const refused = await gate(
+              ctx,
+              `用内置浏览器打开本机/内网地址：${a.url}`,
+              `navigate:private:${resolvedPrivate}`,
+            );
+            if (refused) return refused;
+          }
         }
         try {
           const result = await control("navigate", { url: a.url });

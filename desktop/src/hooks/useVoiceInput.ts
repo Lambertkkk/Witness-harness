@@ -149,6 +149,9 @@ export function useVoiceInput(
       toast.error("当前环境没有麦克风访问能力");
       return;
     }
+    // Claim the session BEFORE the await: an unmount during
+    // getUserMedia bumps the seq, which the post-await check sees.
+    const sessionSeq = ++sessionSeqRef.current;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -157,7 +160,13 @@ export function useVoiceInput(
       toast.error("麦克风权限被拒绝，请允许 Witness 使用麦克风");
       return;
     }
-    const sessionSeq = ++sessionSeqRef.current;
+    // Unmount/restart during the getUserMedia await bumps the seq:
+    // release this just-acquired mic stream instead of leaking it.
+    if (sessionSeqRef.current !== sessionSeq) {
+      stream.getTracks().forEach((t) => t.stop());
+      startingRef.current = false;
+      return;
+    }
     discardRef.current = false;
     try {
       const ctx = new AudioContext({ sampleRate: 16000 });

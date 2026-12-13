@@ -2,12 +2,14 @@ import { CheckCircle2, Circle, LoaderCircle, ListTodo } from "lucide-react";
 import { useHarness } from "../../state/store";
 import { EmptyState } from "../../ui/composites/EmptyState";
 import { cn } from "../../lib/cn";
+import { todoKeys } from "../../lib/format";
 
 /** Current turn's todo list (live from the agent's todo_write tool). */
 export function ProgressPanel() {
   const { state } = useHarness();
   const todos = state.todos;
   const done = todos.filter((t) => t.status === "completed").length;
+  const todoKeyList = todoKeys(todos);
 
   return (
     <div className="flex h-full flex-col">
@@ -34,7 +36,7 @@ export function ProgressPanel() {
               const status = todo.status;
               return (
                 <li
-                  key={`${i}:${todo.content}`}
+                  key={todoKeyList[i]}
                   className="flex items-start gap-2 rounded-[var(--radius-chip)] px-2 py-1.5 transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
                 >
                   {status === "completed" ? (

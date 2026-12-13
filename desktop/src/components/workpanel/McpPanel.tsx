@@ -1,8 +1,8 @@
 import { ChevronRight, Network, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { useHarnessActions } from "../../state/store";
+import { useHarness } from "../../state/store";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { Button } from "../../ui/primitives/Button";
 import { EmptyState } from "../../ui/composites/EmptyState";
@@ -27,7 +27,7 @@ const INPUT_CLASS =
  * to test them; the add form writes back to the workspace config only.
  */
 export function McpPanel() {
-  const { adapter } = useHarnessActions();
+  const { adapter, state } = useHarness();
   const [result, setResult] = useState<McpListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [probingName, setProbingName] = useState<string | "all" | null>(null);
@@ -39,12 +39,17 @@ export function McpPanel() {
   const [draftEnv, setDraftEnv] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setResult((await adapter.listMcpServers?.(false)) ?? { servers: [] });
+      const r = (await adapter.listMcpServers?.(false)) ?? { servers: [] };
+      if (loadSeqRef.current !== seq) return;
+      setResult(r);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (loadSeqRef.current === seq)
+        setError(e instanceof Error ? e.message : String(e));
     }
   }, [adapter]);
 
@@ -53,9 +58,11 @@ export function McpPanel() {
   }, [load, nonce]);
 
   const probe = async (onlyName?: string) => {
+    const seq = ++loadSeqRef.current;
     setProbingName(onlyName ?? "all");
     try {
       const probed = (await adapter.listMcpServers?.(true, onlyName)) ?? { servers: [] };
+      if (loadSeqRef.current !== seq) return;
       setResult((prev) => {
         if (!prev) return probed;
         const byName = new Map(probed.servers.map((s) => [s.name, s]));
@@ -81,6 +88,19 @@ export function McpPanel() {
       void load();
     } else {
       toast.error("安装失败");
+    }
+  };
+
+  const trustWorkspace = async () => {
+    const cwd = state.activeId ? state.sessions[state.activeId]?.cwd : undefined;
+    const ok =
+      (await adapter.trustMcpWorkspace?.(cwd).catch(() => false)) ?? false;
+    if (ok) {
+      toast.success("已信任此工作区，重新检测即可连接其 MCP 服务器");
+      void load();
+      void probe();
+    } else {
+      toast.error("信任保存失败");
     }
   };
 
@@ -263,6 +283,7 @@ export function McpPanel() {
                 onProbe={() => void probe(s.name)}
                 onRemove={() => void remove(s.name)}
                 onInstall={() => void install(s)}
+                onTrust={() => void trustWorkspace()}
               />
             ))}
             <p className="m-0 px-2.5 py-2 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
@@ -281,12 +302,14 @@ function ServerRow({
   onProbe,
   onRemove,
   onInstall,
+  onTrust,
 }: {
   server: McpServerSummary;
   probing: boolean;
   onProbe: () => void;
   onRemove: () => void;
   onInstall: () => void;
+  onTrust: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Two-step remove: first click arms (“再次点击确认移除”), second
@@ -383,6 +406,16 @@ function ServerRow({
             >
               {probing ? "检测中…" : "检测连接"}
             </Button>
+            {isWorkspace && server.error?.includes("未信任") && (
+              <Button
+                size="sm"
+                variant="primary"
+                title="允许此工作区 .harness/mcp.json 中声明的命令在本机启动"
+                onClick={onTrust}
+              >
+                信任此工作区
+              </Button>
+            )}
             {server.source === "bundled" && (
               <Button size="sm" variant="primary" onClick={onInstall}>
                 安装到工作区

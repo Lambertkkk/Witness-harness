@@ -44,6 +44,20 @@ export function DiffView({
   const end = Math.min(rows.length, start + visibleCount);
   const slice = rows.slice(start, end);
 
+  // Pinned hunk header: virtualization makes CSS sticky unusable
+  // (rows live in an absolutely positioned slice), so when the
+  // active hunk's header row has scrolled above the window, overlay
+  // a copy pinned to the viewport top of the scroll content.
+  let activeHunk: { index: number; text: string } | null = null;
+  for (let i = Math.min(start, rows.length - 1); i >= 0; i--) {
+    if (rows[i]!.kind === "hunk") {
+      activeHunk = { index: i, text: rows[i]!.text };
+      break;
+    }
+  }
+  const pinnedHunk =
+    activeHunk !== null && activeHunk.index < start ? activeHunk : null;
+
   if (!rows.length) {
     return (
       <p className="m-0 px-3 py-2 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
@@ -69,12 +83,34 @@ export function DiffView({
           }}
         >
           {slice.map((row, i) => (
-            <DiffRow key={start + i} row={row} onAnnotateLine={onAnnotateLine} />
+            <DiffRow key={diffRowKey(row, start + i)} row={row} onAnnotateLine={onAnnotateLine} />
           ))}
         </div>
+        {pinnedHunk && (
+          <div
+            aria-hidden
+            className="pointer-events-none flex items-center border-b border-[var(--color-line)] bg-[var(--color-elevated)] px-2 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
+            style={{
+              position: "absolute",
+              top: scrollTop,
+              left: 0,
+              right: 0,
+              height: ROW_HEIGHT,
+              zIndex: 5,
+            }}
+          >
+            {pinnedHunk.text}
+          </div>
+        )}
       </div>
     </div>
   );
+}
+
+function diffRowKey(row: FlatDiffRow, fallbackIndex: number): string {
+  if (row.kind === "hunk") return `hunk:${row.text}`;
+  const no = row.oldNo ?? row.newNo;
+  return no !== undefined ? `${row.kind}:${no}` : `row:${fallbackIndex}`;
 }
 
 function DiffRow({
@@ -87,7 +123,7 @@ function DiffRow({
   if (row.kind === "hunk") {
     return (
       <div
-        className="sticky top-0 z-10 flex items-center bg-[var(--color-elevated)] px-2 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
+        className="flex items-center bg-[var(--color-elevated)] px-2 font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]"
         style={{ height: ROW_HEIGHT }}
       >
         {row.text}

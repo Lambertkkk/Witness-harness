@@ -38,6 +38,7 @@ export type UiAction =
   | { type: "ui/resolve_approval"; approvalId: string; decision: ApprovalDecision }
   | { type: "ui/set_error_banner"; message: string | null }
   | { type: "ui/settle_streaming" }
+  | { type: "ui/clear_search_snippets" }
   | { type: "ui/clear_nodes" }
   | { type: "ui/reset" };
 
@@ -608,7 +609,18 @@ export function reducer(state: AppState, action: Action): AppState {
     }
 
     case "error": {
-      const next = patchSession(state, action.sessionId, { status: "failed" });
+      // Transport death reopens the handshake window: listing must
+      // complete again before pin persistence may write (and the
+      // store re-arms its connection-open signals via listedRef).
+      if (action.transport && action.sessionId === "") {
+        return state.listed ? { ...state, listed: false } : state;
+      }
+      // Only fatal (server turn-death) errors mark the session
+      // failed; adapter-local request failures (send/cancel/archive)
+      // must not strand it in "failed" with no agent_end to reset.
+      const next = action.fatal
+        ? patchSession(state, action.sessionId, { status: "failed" })
+        : state;
       if (!isActive(action.sessionId)) return next;
       return {
         ...next,
@@ -809,6 +821,15 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/settle_streaming":
       return { ...state, nodes: settleStreaming(state.nodes), runStartedAt: null };
+
+    case "ui/clear_search_snippets": {
+      if (!Object.values(state.sessions).some((s) => s.snippet)) return state;
+      const sessions: AppState["sessions"] = {};
+      for (const [id, s] of Object.entries(state.sessions)) {
+        sessions[id] = s.snippet ? { ...s, snippet: undefined } : s;
+      }
+      return { ...state, sessions };
+    }
 
     case "ui/clear_nodes":
       return { ...state, ...sessionViewReset() };

@@ -29,13 +29,14 @@ export function readCustomModels(): CustomModels {
   }
 }
 
-function writeCustomModels(models: CustomModels): void {
+function writeCustomModels(models: CustomModels): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify(models));
   } catch {
-    /* storage unavailable — list still works in-memory for this session */
+    return false;
   }
   window.dispatchEvent(new Event(CUSTOM_MODELS_CHANGED_EVENT));
+  return true;
 }
 
 /** Add a model id to a provider's custom list. Returns true when added. */
@@ -46,8 +47,7 @@ export function addCustomModel(providerId: string, modelId: string): boolean {
   const list = all[providerId] ?? [];
   if (list.includes(id)) return false;
   all[providerId] = [...list, id];
-  writeCustomModels(all);
-  return true;
+  return writeCustomModels(all);
 }
 
 export function removeCustomModel(providerId: string, modelId: string): void {
@@ -94,31 +94,31 @@ export function effectiveSelection(
     );
     return owner ? { modelId: norm, providerId: owner.id } : { modelId, providerId };
   }
+  // Unknown non-builtin provider with no cached roster yet (cold
+  // start: plugin list hasn't landed): never guess-redirect — the
+  // model may well be listed verbatim once discovery completes.
+  const knownBuiltin =
+    providerId === "custom" ||
+    PROVIDERS_FRONTEND.some((p) => p.id === providerId);
+  if (!knownBuiltin) return { modelId, providerId };
   const owner = PROVIDERS_FRONTEND.find((p) =>
     p.models.some((m) => m.id === norm),
   );
+  const isUserCustom = (readCustomModels()[providerId] ?? []).includes(modelId);
   if (
     owner &&
     owner.id !== providerId &&
-    !(readCustomModels()[providerId] ?? []).includes(modelId)
+    !isUserCustom
   ) {
     return { modelId: norm, providerId: owner.id };
   }
+  // Same-provider normalization: deepseek-v4.1-flash saved under the
+  // deepseek provider must still go out as the wire id
+  // deepseek-flash (the API rejects the display id).
+  if (owner && owner.id === providerId && norm !== modelId && !isUserCustom) {
+    return { modelId: norm, providerId };
+  }
   return { modelId, providerId };
-}
-
-/** Provider id owning a model (preset, custom, or plugin), if known. */
-export function providerOfModel(modelId: string): string | undefined {
-  const preset = PROVIDERS_FRONTEND.find((p) => p.models.some((m) => m.id === modelId));
-  if (preset) return preset.id;
-  const customs = readCustomModels();
-  const customOwner = Object.entries(customs).find(([, ids]) =>
-    ids.includes(modelId),
-  )?.[0];
-  if (customOwner) return customOwner;
-  return readCachedPluginProviders().find((p) =>
-    p.models.some((m) => m.id === modelId),
-  )?.id;
 }
 
 /* ---- plugin provider cache (shared with the transport layer) ---- */

@@ -49,7 +49,14 @@ describe("terminalStore", () => {
 
   it("snapshot reference is stable between appends", () => {
     appendTerminalOutput("ts-snap", "x");
-    expect(getTerminalChunks("ts-snap")).toBe(getTerminalChunks("ts-snap"));
+    const first = getTerminalChunks("ts-snap");
+    expect(first).toBe(getTerminalChunks("ts-snap"));
+    appendTerminalOutput("ts-snap", "y");
+    const second = getTerminalChunks("ts-snap");
+    expect(second).not.toBe(first);
+    expect(second).toEqual(["x", "y"]);
+    // Earlier snapshot is not mutated by later appends.
+    expect(first).toEqual(["x"]);
     clearTerminalBuffer("ts-snap");
   });
 });

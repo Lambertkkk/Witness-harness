@@ -61,18 +61,25 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3.2);
 }
 
-export function shortId(id: string): string {
-  return id.length > 10 ? id.slice(0, 8) : id;
+/**
+ * Stable React keys for a todo list. The wire protocol carries no
+ * todo id, so key by content plus an occurrence ordinal among
+ * identical contents: reordering or status flips keep each row's
+ * identity, unlike a bare array index. (Two identical-content todos
+ * with different statuses can still swap identity on reorder —
+ * indistinguishable without server ids.)
+ */
+export function todoKeys(todos: ReadonlyArray<{ content: string }>): string[] {
+  const seen = new Map<string, number>();
+  return todos.map((t) => {
+    const occ = seen.get(t.content) ?? 0;
+    seen.set(t.content, occ + 1);
+    return `${t.content}::${occ}`;
+  });
 }
 
 /** Works with both Windows and POSIX separators. */
 export function basename(p: string): string {
   if (!p) return "";
   return p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-}
-
-export function dirname(p: string): string {
-  const parts = p.split(/[\\/]/);
-  parts.pop();
-  return parts.join("/");
 }

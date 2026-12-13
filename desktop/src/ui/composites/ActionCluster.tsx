@@ -1,7 +1,6 @@
 import { cn } from "../../lib/cn";
 import { Button } from "../primitives/Button";
 import { Icon, type IconSize } from "../primitives/Icon";
-import { Tip } from "../../components/ui/tooltip";
 import { Check, Copy, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -51,19 +50,19 @@ export function ActionCluster({
       )}
     >
       {actions.map((action) => (
-        <Tip key={action.id} label={action.label}>
-          <Button
-            size={size === "xs" ? "iconSm" : "iconSm"}
-            variant="ghost"
-            onClick={action.onClick}
-            aria-label={action.label}
-            aria-pressed={action.active}
-            disabled={action.disabled}
-            className={cn(action.active && "text-[var(--color-accent)]")}
-          >
-            <Icon icon={action.icon} size={size === "xs" ? "sm" : "md"} />
-          </Button>
-        </Tip>
+        <Button
+          key={action.id}
+          size={size === "xs" ? "iconSm" : "iconSm"}
+          variant="ghost"
+          onClick={action.onClick}
+          aria-label={action.label}
+          title={action.label}
+          aria-pressed={action.active}
+          disabled={action.disabled}
+          className={cn(action.active && "text-[var(--color-accent)]")}
+        >
+          <Icon icon={action.icon} size={size === "xs" ? "sm" : "md"} />
+        </Button>
       ))}
     </div>
   );
@@ -96,17 +95,16 @@ export function CopyAction({
   };
 
   return (
-    <Tip label={copied ? "已复制" : label}>
-      <Button
-        size="iconSm"
-        variant="ghost"
-        onClick={copy}
-        aria-label={copied ? "已复制" : label}
-        className={cn(copied && "text-[var(--color-success)]", className)}
-      >
-        <CopyGlyph copied={copied} />
-      </Button>
-    </Tip>
+    <Button
+      size="iconSm"
+      variant="ghost"
+      onClick={copy}
+      aria-label={copied ? "已复制" : label}
+      title={copied ? "已复制" : label}
+      className={cn(copied && "text-[var(--color-success)]", className)}
+    >
+      <CopyGlyph copied={copied} />
+    </Button>
   );
 }
 

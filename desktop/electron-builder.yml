@@ -21,6 +21,10 @@ files:
   - dist/**
   - electron/**
   - package.json
+  # Production deps are either bundled into dist/ by Vite or shipped
+  # as extraResources (server/, sherpa/) — never copy node_modules
+  # into app.asar (it tripled the asar to ~74MB with stale copies).
+  - "!**/node_modules/**"
 
 extraResources:
   - from: build/server

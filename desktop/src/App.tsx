@@ -236,6 +236,16 @@ function Shell() {
   // when the user opted in (默认后台运行：模型在隐藏视图里浏览/截图，
   // 不弹面板打扰对话)。
   const seenBrowserSeq = useRef(state.browserOpenSeq);
+  // Active terminal-drag cleanup so unmount/settings-switch mid-drag
+  // cannot leak window pointer listeners calling setState on a dead tree.
+  const terminalDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      terminalDragCleanupRef.current?.();
+      terminalDragCleanupRef.current = null;
+    },
+    [],
+  );
   useEffect(() => {
     if (state.browserOpenSeq === seenBrowserSeq.current) return;
     seenBrowserSeq.current = state.browserOpenSeq;
@@ -617,6 +627,7 @@ function Shell() {
                 className="h-1.5 w-full shrink-0 cursor-row-resize transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-line-strong)] focus-visible:bg-[var(--color-line-strong)] focus:outline-none"
                 onPointerDown={(e) => {
                   e.preventDefault();
+                  terminalDragCleanupRef.current?.();
                   try {
                     e.currentTarget.setPointerCapture(e.pointerId);
                   } catch {
@@ -638,9 +649,15 @@ function Shell() {
                   function up() {
                     window.removeEventListener("pointermove", move);
                     window.removeEventListener("pointerup", up);
+                    window.removeEventListener("pointercancel", up);
+                    if (terminalDragCleanupRef.current === up) {
+                      terminalDragCleanupRef.current = null;
+                    }
                   }
+                  terminalDragCleanupRef.current = up;
                   window.addEventListener("pointermove", move);
                   window.addEventListener("pointerup", up);
+                  window.addEventListener("pointercancel", up);
                 }}
                 onDoubleClick={() => setBottomTerminalHeight(220)}
                 onKeyDown={(e) => {

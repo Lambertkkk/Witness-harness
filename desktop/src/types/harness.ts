@@ -161,6 +161,10 @@ export type HarnessEvent =
        *  flips connection to "closed" ONLY for these. App-level errors
        *  with an empty sessionId must not mark a healthy socket dead. */
       transport?: boolean;
+      /** Server-side fatal turn error (the turn died): marks the
+       *  session "failed". Adapter-local request failures must NOT
+       *  set this — they don't kill the session. */
+      fatal?: boolean;
     }
   /** The persisted session list has been fully emitted; pin-write
    *  gating keys off this (the handshake creates a fresh session

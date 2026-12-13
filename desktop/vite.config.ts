@@ -2,12 +2,35 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwind from "@tailwindcss/vite";
 
+/**
+ * Production CSP tightening: index.html carries a dev-friendly policy
+ * (HMR websocket + React-refresh eval). At build time (no dev server)
+ * swap in a strict policy — no unsafe-inline/unsafe-eval scripts, no
+ * websocket connect-src — so the packaged renderer can't execute
+ * injected inline code even if markup injection ever occurs.
+ */
+const prodCsp = {
+  name: "witness-prod-csp",
+  transformIndexHtml(html: string, ctx: { server?: unknown }) {
+    if (ctx.server) return html;
+    const strict =
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; ` +
+      `script-src 'self'; style-src 'self' 'unsafe-inline'; ` +
+      `img-src 'self' data: blob: https:; font-src 'self' data:; ` +
+      `connect-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'" />`;
+    return html.replace(
+      /<meta\s+http-equiv="Content-Security-Policy"[^>]*\/?>/,
+      strict,
+    );
+  },
+};
+
 export default defineConfig({
   // Relative asset paths are mandatory for the packaged app: Electron
   // loadFile()s dist/index.html, where the default "/" base would resolve
   // /assets/* against the filesystem root and black-screen the window.
   base: "./",
-  plugins: [react(), tailwind()],
+  plugins: [react(), tailwind(), prodCsp],
   server: { port: 5173, strictPort: true },
   build: {
     target: "chrome120",

@@ -11,7 +11,12 @@ import { MentionMenu } from "./MentionMenu";
 import type { PanelId } from "../workpanel/WorkPanel";
 
 import { toast } from "sonner";
-import { addAttachmentsGated, filesToAttachmentPaths, looksLikePath } from "./attachments";
+import {
+  addAttachmentsGated,
+  filesToAttachmentPaths,
+  isImagePath,
+  looksLikePath,
+} from "./attachments";
 import { requestScrollToBottom } from "../../lib/scrollBridge";
 import { AttachmentChips } from "./AttachmentChips";
 import { VoiceButton } from "./VoiceButton";
@@ -20,7 +25,7 @@ import { SlashMenu } from "./SlashMenu";
 import { SkillMenu } from "./SkillMenu";
 import type { SkillSummary } from "../../types/harness";
 import { ModeMenuButton, ModelMenuButton, PermissionMenuButton } from "../topbar/ModelPicker";
-import { modelSupportsImages } from "../../lib/models";
+import { getProviderBaseURL, modelSupportsImages } from "../../lib/models";
 import { usePluginProviders } from "../../lib/pluginProviders";
 
 /** One label/value line inside the footer stats popovers. */
@@ -358,11 +363,15 @@ export function Composer({
   };
 
   const addPaths = (paths: string[]) => {
-    const { next, blockedImages } = addAttachmentsGated(attachments, paths, supportsImages);
+    // Functional update: pickers await file reads first, and an
+    // @-mention during that await must not be clobbered by the
+    // stale `attachments` captured in this closure.
+    const blockedImages =
+      supportsImages === false && paths.some((p) => isImagePath(p));
     if (blockedImages) {
       toast.error("当前模型不支持图片，请切换支持图片的模型");
     }
-    setAttachments(next);
+    setAttachments((prev) => addAttachmentsGated(prev, paths, supportsImages).next);
   };
 
   const onPickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -564,7 +573,7 @@ export function Composer({
                   dispatch({
                     type: "ui/set_provider_config",
                     providerId: provId,
-                    baseURL: plugin?.baseURL ?? "",
+                    baseURL: plugin?.baseURL ?? getProviderBaseURL(provId),
                   });
                 }
               }}

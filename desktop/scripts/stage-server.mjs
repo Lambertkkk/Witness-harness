@@ -100,10 +100,21 @@ function stageNodePty() {
       filter: (p) => !/\.test\.(js|ts)$/.test(p),
     });
   }
+  // Only the win32-x64 prebuild ships (target platform/arch), and
+  // never *.pdb/*.map debug symbols (≈53MB of the old 59MB payload).
   if (existsSync(join(src, "prebuilds"))) {
     cpSync(join(src, "prebuilds"), join(dst, "prebuilds"), {
       recursive: true,
       dereference: true,
+      filter: (p) => {
+        if (/\.(pdb|map)$/i.test(p)) return false;
+        const segments = p.split(/[\\/]/);
+        const inPrebuilds = segments.includes("prebuilds");
+        const platformDirs = segments.filter((s) =>
+          /^(win32|darwin|linux)-(x64|arm64|ia32)$/.test(s),
+        );
+        return !inPrebuilds || platformDirs.length === 0 || platformDirs.includes("win32-x64");
+      },
     });
   }
   if (existsSync(join(src, "build", "Release"))) {
@@ -111,6 +122,7 @@ function stageNodePty() {
     cpSync(join(src, "build", "Release"), join(dst, "build", "Release"), {
       recursive: true,
       dereference: true,
+      filter: (p) => !/\.(pdb|map)$/i.test(p),
     });
   }
   const nativeBins = [
@@ -185,7 +197,13 @@ function copyBuiltDist() {
   cpSync(join(harnessDir, "package.json"), join(dest, "package.json"));
 
   const modulesSrc = join(harnessDir, "node_modules");
-  const modulesDest = join(dest, "node_modules");
+  // NOT build/server/node_modules: electron-builder silently drops
+  // node_modules dirs from extraResources, which produced a pack
+  // that passed afterPack yet crashed on launch (Cannot find
+  // module). Stage under external/node_modules instead — the
+  // server is launched with NODE_PATH=<server>/external, so bare
+  // imports resolve from there (same trick as node-pty).
+  const modulesDest = join(dest, "external", "node_modules");
   if (!existsSync(modulesSrc)) {
     console.error("[stage-server] node_modules missing — run `pnpm install` in llm-harness");
     process.exit(1);

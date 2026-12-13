@@ -68,6 +68,8 @@ export interface AdapterCommands {
   }): Promise<boolean>;
   /** Remove a server from the workspace config. */
   removeMcpServer?(name: string): Promise<boolean>;
+  /** Explicitly trust a workspace's .harness/mcp.json commands. */
+  trustMcpWorkspace?(cwd?: string): Promise<boolean>;
   /** Switch the live session (real adapter only); the server replays its history. */
   resumeSession?(sessionId: string): void;
   /** Load the next older page of the active session's history (scroll-up paging). */

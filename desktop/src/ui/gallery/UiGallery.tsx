@@ -145,7 +145,7 @@ export function UiGallery() {
       {/* ---------------------------------------------------------------- left */}
       <Surface surface="sidebar" width="var(--sidebar-width)">
         <SurfaceHead className="px-3">
-          <Text size="meta" weight="semibold" tone="primary" className="tracking-[0.02em]">
+          <Text size="meta" weight="semibold" tone="primary" className="tracking-wide">
             Witness UI
           </Text>
           <span className="ml-auto">

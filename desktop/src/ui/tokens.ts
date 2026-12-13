@@ -63,6 +63,7 @@ import {
   codexStatus,
   codexSurfaces,
   codexText,
+  proseSizes,
   radius,
   rhythm,
   shadows,
@@ -195,6 +196,7 @@ export {
   codexStatus,
   codexSurfaces,
   codexText,
+  proseSizes,
   radius,
   rhythm,
   shadows,
@@ -205,6 +207,7 @@ export {
 };
 
 export type DensityName = keyof typeof densities;
+export type ProseSizeName = keyof typeof proseSizes;
 
 /** Flat lookup used by JS consumers (xterm, canvas) for a given theme. */
 export function resolveTheme(name: ThemeName) {

@@ -8,7 +8,7 @@ import { cn } from "../../lib/cn";
  * component refuses a `fontSize` prop on purpose: adding a size means adding a
  * step to the scale in token-values.mjs.
  *
- *   sizes  caption 10 · group 11 · meta 12 · body 13 · section 15 · welcome 22
+ *   sizes  caption 11 · group 12 · meta 12.5 · body 14 · section 16 · welcome 22
  *   tones  primary · secondary · muted
  *   weight regular 400 · medium 500 · semibold 600
  */

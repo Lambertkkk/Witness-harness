@@ -12,7 +12,14 @@ export function useAutoScroll<T extends HTMLElement>(deps: unknown[]) {
   const onScroll = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    // A queued pin-frame must not yank the user back down after
+    // they deliberately scrolled up into history.
+    if (!nearBottom && pendingRef.current !== null) {
+      cancelAnimationFrame(pendingRef.current);
+      pendingRef.current = null;
+    }
+    setAtBottom(nearBottom);
   }, []);
 
   const pendingRef = useRef<number | null>(null);

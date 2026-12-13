@@ -90,27 +90,51 @@ function init(config) {
 /** Parse a PCM16 mono WAV (our renderer always writes 16kHz PCM16). */
 function readWavSamples(wavPath) {
   const buf = fs.readFileSync(wavPath);
-  if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF") {
+  if (
+    buf.length < 44 ||
+    buf.toString("ascii", 0, 4) !== "RIFF" ||
+    buf.toString("ascii", 8, 12) !== "WAVE"
+  ) {
     throw new Error("无效的 WAV 文件");
   }
-  // Walk chunks to `data` (fmt chunk sizes can vary).
+  // Walk chunks to `data` (fmt chunk sizes can vary), validating the
+  // format fields we depend on instead of assuming PCM16 layout.
   let offset = 12;
   let dataStart = -1;
   let dataBytes = 0;
-  let channels = 1;
-  let sampleRate = 16000;
+  let haveFmt = false;
+  let audioFormat = 0;
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
   while (offset + 8 <= buf.length) {
     const id = buf.toString("ascii", offset, offset + 4);
     const size = buf.readUInt32LE(offset + 4);
+    if (offset + 8 + size > buf.length && id !== "data") break;
     if (id === "fmt ") {
-      channels = buf.readUInt16LE(offset + 10);
-      sampleRate = buf.readUInt32LE(offset + 12);
+      const fmtStart = offset + 8;
+      if (size < 16 || fmtStart + 16 > buf.length) {
+        throw new Error("WAV fmt 数据块损坏");
+      }
+      audioFormat = buf.readUInt16LE(fmtStart);
+      channels = buf.readUInt16LE(fmtStart + 2);
+      sampleRate = buf.readUInt32LE(fmtStart + 4);
+      bitsPerSample = buf.readUInt16LE(fmtStart + 14);
+      haveFmt = true;
     } else if (id === "data") {
       dataStart = offset + 8;
-      dataBytes = size;
+      // Clamp to bytes actually present (truncated writes).
+      dataBytes = Math.min(size, buf.length - dataStart);
       break;
     }
     offset += 8 + size + (size % 2);
+  }
+  if (!haveFmt) throw new Error("WAV 缺少 fmt 数据块");
+  if (audioFormat !== 1 || bitsPerSample !== 16) {
+    throw new Error(`仅支持 16 位 PCM WAV（收到格式 ${audioFormat}/${bitsPerSample} 位）`);
+  }
+  if (channels < 1 || channels > 2) {
+    throw new Error(`WAV 声道数不支持（收到 ${channels}）`);
   }
   if (dataStart < 0) throw new Error("WAV 缺少 data 数据块");
   if (sampleRate !== 16000) {
@@ -189,6 +213,31 @@ function streamDecode(samples, language) {
   return recognizer.getResult(s).text.trim();
 }
 
+/** Materialize an absolute [fromAbs, toAbs) range from the chunk list.
+ *  Chunks are kept as received (no whole-history copy per 128ms chunk);
+ *  only the requested window — onset padding or the provisional decode
+ *  window — is copied, once, at decode time. */
+function streamSlice(st, fromAbs, toAbs) {
+  const start = Math.max(fromAbs, st.baseAbs);
+  const end = Math.min(toAbs, st.baseAbs + st.historyLen);
+  if (end <= start) return new Float32Array(0);
+  const out = new Float32Array(end - start);
+  let cursor = st.baseAbs;
+  let written = 0;
+  for (const chunk of st.chunks) {
+    const chunkEnd = cursor + chunk.length;
+    if (chunkEnd > start && cursor < end) {
+      const s = Math.max(0, start - cursor);
+      const e = Math.min(chunk.length, end - cursor);
+      out.set(chunk.subarray(s, e), written);
+      written += e - s;
+    }
+    cursor = chunkEnd;
+    if (cursor >= end) break;
+  }
+  return out;
+}
+
 function streamDrain(st) {
   const onsetPadding = Math.round(ONSET_PADDING_SECONDS * 16000);
   while (!detector.isEmpty()) {
@@ -196,11 +245,12 @@ function streamDrain(st) {
     let speech = segment.samples;
     if (st.firstSegment) {
       st.firstSegment = false;
-      const from = Math.max(0, segment.start - onsetPadding);
+      const from = Math.max(st.baseAbs, segment.start - onsetPadding);
       if (from < segment.start) {
-        const restored = new Float32Array(segment.start - from + speech.length);
-        restored.set(st.history.subarray(from - st.baseAbs, segment.start - st.baseAbs));
-        restored.set(speech, segment.start - from);
+        const prefix = streamSlice(st, from, segment.start);
+        const restored = new Float32Array(prefix.length + speech.length);
+        restored.set(prefix);
+        restored.set(speech, prefix.length);
         speech = restored;
       }
     }
@@ -212,8 +262,7 @@ function streamDrain(st) {
 }
 
 function streamProvisional(st) {
-  const startIdx = st.lastSegEndAbs - st.baseAbs;
-  const window = st.history.subarray(Math.max(0, startIdx));
+  const window = streamSlice(st, st.lastSegEndAbs, st.fedAbs);
   if (window.length < 8000) return "";
   try {
     return streamDecode(window, st.language);
@@ -224,10 +273,13 @@ function streamProvisional(st) {
 
 function streamTrimHistory(st) {
   const MAX_HISTORY = 180 * 16000;
-  if (st.history.length <= MAX_HISTORY) return;
-  const drop = 60 * 16000;
-  st.history = st.history.slice(drop);
-  st.baseAbs += drop;
+  const KEEP = 120 * 16000;
+  if (st.historyLen <= MAX_HISTORY) return;
+  while (st.historyLen > KEEP && st.chunks.length > 1) {
+    const dropped = st.chunks.shift();
+    st.baseAbs += dropped.length;
+    st.historyLen -= dropped.length;
+  }
 }
 
 function streamStart(language) {
@@ -238,7 +290,8 @@ function streamStart(language) {
   }
   streamState = {
     language: language || "auto",
-    history: new Float32Array(0),
+    chunks: [],
+    historyLen: 0,
     baseAbs: 0,
     fedAbs: 0,
     lastSegEndAbs: 0,
@@ -256,10 +309,8 @@ function streamChunk(pcmArrayBuffer) {
   const int16 = new Int16Array(pcmArrayBuffer);
   const samples = new Float32Array(int16.length);
   for (let i = 0; i < int16.length; i++) samples[i] = int16[i] / 32768;
-  const merged = new Float32Array(st.history.length + samples.length);
-  merged.set(st.history);
-  merged.set(samples, st.history.length);
-  st.history = merged;
+  st.chunks.push(samples);
+  st.historyLen += samples.length;
   st.fedAbs += samples.length;
   for (let offset = 0; offset < samples.length; offset += 512) {
     detector.acceptWaveform(samples.subarray(offset, offset + 512));
@@ -289,8 +340,7 @@ function streamStop() {
   if (!st) return "";
   detector.flush();
   streamDrain(st);
-  const startIdx = st.lastSegEndAbs - st.baseAbs;
-  const leftover = st.history.subarray(Math.max(0, startIdx));
+  const leftover = streamSlice(st, st.lastSegEndAbs, st.fedAbs);
   if (leftover.length >= 8000) {
     const tail = streamDecode(leftover, st.language);
     if (tail && !st.committed.includes(tail)) st.committed.push(tail);

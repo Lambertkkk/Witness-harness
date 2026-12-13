@@ -15,7 +15,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getProfileName, PROFILE_CHANGED_EVENT } from "../../lib/profile";
 import { cn } from "../../lib/cn";
 import { useHarness } from "../../state/store";
@@ -73,19 +73,37 @@ export function Sidebar({
   const displayInitial = displayName.trim().charAt(0).toUpperCase() || "本";
 
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
+  // Bound DOM size per project (rows are memoized, but thousands of
+  // sessions would still mount thousands of nodes). Overflow gets an
+  // explicit expander; the active session is always rendered.
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  // Relative times ("刚刚/几分钟前") must keep advancing for
+  // background sessions that otherwise never re-render.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   // Content search: debounced server-side hits merge into the list as
   // summarized sessions carrying a snippet (reducer dedups by id).
+  // Monotonic seq guard: a slow earlier query must never overwrite a
+  // newer query's hits (alive flag alone raced across effect runs).
+  const searchSeqRef = useRef(0);
   useEffect(() => {
     const q = query.trim();
-    if (!q) return;
+    const seq = ++searchSeqRef.current;
+    if (!q) {
+      dispatch({ type: "ui/clear_search_snippets" });
+      return;
+    }
     let alive = true;
     const timer = setTimeout(() => {
       adapter
         .searchSessions?.(q)
         .then((hits) => {
-          if (!alive) return;
+          if (!alive || searchSeqRef.current !== seq) return;
           for (const h of hits) {
             dispatch({
               type: "session_created",
@@ -147,6 +165,16 @@ export function Sidebar({
     }
     return [...map.entries()];
   }, [visible]);
+
+  const PROJECT_ROW_CAP = 50;
+  const toggleProjectExpanded = (p: string) => {
+    setExpandedProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
 
   const toggleProject = (p: string) => {
     setCollapsedProjects((prev) => {
@@ -296,15 +324,32 @@ export function Sidebar({
                 </button>
                 {!collapsed && (
                   <div className="flex flex-col gap-px">
-                    {items.map((s) => (
-                      <SessionRow
-                        key={s.sessionId}
-                        session={s}
-                        highlightQuery={query.trim() || undefined}
-                        active={s.sessionId === state.activeId}
-                        runStartedAt={state.runStartedAt}
-                      />
-                    ))}
+                    {items
+                      .filter(
+                        (_s, idx) =>
+                          expandedProjects.has(project) ||
+                          idx < PROJECT_ROW_CAP ||
+                          _s.sessionId === state.activeId,
+                      )
+                      .map((s) => (
+                        <SessionRow
+                          key={s.sessionId}
+                          session={s}
+                          highlightQuery={query.trim() || undefined}
+                          active={s.sessionId === state.activeId}
+                          runStartedAt={state.runStartedAt}
+                          nowMs={now}
+                        />
+                      ))}
+                    {!expandedProjects.has(project) && items.length > PROJECT_ROW_CAP && (
+                      <button
+                        type="button"
+                        onClick={() => toggleProjectExpanded(project)}
+                        className="px-2 py-1 text-left text-[length:var(--font-size-meta)] text-[var(--color-muted)] transition-colors hover:text-[var(--color-primary)]"
+                      >
+                        显示其余 {items.length - PROJECT_ROW_CAP} 个会话
+                      </button>
+                    )}
                   </div>
                 )}
               </section>

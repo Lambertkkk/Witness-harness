@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
-import { basename } from "../../lib/format";
+import { basename, todoKeys } from "../../lib/format";
 import { useHarness } from "../../state/store";
 
 const STATUS_LABEL = {
@@ -35,6 +35,7 @@ export function OverviewPanel({
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
   const todos = state.todos;
   const done = todos.filter((t) => t.status === "completed").length;
+  const todoKeyList = todoKeys(todos);
   const files = session?.diff ?? [];
   const workspaceName = (session?.cwd ? basename(session.cwd) : "") || session?.project || "workspace";
 
@@ -59,7 +60,7 @@ export function OverviewPanel({
           ) : (
             <ul className="m-0 flex list-none flex-col gap-0.5 px-1.5 pb-2">
               {todos.map((todo, i) => (
-                <li key={`${i}:${todo.content}`} className="flex items-start gap-2 px-1.5 py-1">
+                <li key={todoKeyList[i]} className="flex items-start gap-2 px-1.5 py-1">
                   {todo.status === "completed" ? (
                     <CheckCircle2 size={14} strokeWidth={1.5} className="mt-0.5 shrink-0 text-[var(--color-success)]" aria-hidden />
                   ) : todo.status === "in_progress" ? (

@@ -198,7 +198,7 @@ export function ModelMenuButton({
         >
           {flat.length === 0 ? (
             effectiveConfigured.size === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-3 py-4 text-center">
+              <div role="presentation" className="flex flex-col items-center gap-2 px-3 py-4 text-center">
                 <span className="text-[length:var(--font-size-meta)] leading-relaxed text-[var(--color-muted)]">
                   尚未配置模型服务。在设置里选择服务商、填写 API Key 并应用后，模型会出现在这里。
                 </span>
@@ -214,14 +214,14 @@ export function ModelMenuButton({
                 </button>
               </div>
             ) : (
-              <div className="px-2 py-3 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+              <div role="presentation" className="px-2 py-3 text-center text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
                 没有匹配的模型
               </div>
             )
           ) : (
             filtered.map((p) => (
               <div key={p.id}>
-                <div className="px-2 py-1 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+                <div role="presentation" className="px-2 py-1 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
                   {p.label}
                 </div>
                 {p.models.map((m) => {

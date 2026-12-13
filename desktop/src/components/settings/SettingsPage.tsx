@@ -38,6 +38,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { getProfileName, setProfileName } from "../../lib/profile";
 import {
+  apiKeyDecryptFailed,
   getApiKey,
   getProviderBaseURL,
   PROVIDERS_FRONTEND,
@@ -933,14 +934,24 @@ function ModelPage({ open }: { open: boolean }) {
     const p = allProviders.find((x) => x.id === id);
     setModelDraft(p?.models[0]?.id ?? "");
     setCustomModel("");
-    setBaseURLDraft(state.providerId === id ? state.providerBaseURL : "");
+    setBaseURLDraft(
+      state.providerId === id
+        ? state.providerBaseURL
+        : getProviderBaseURL(id) || p?.baseURL || "",
+    );
     setApiKeyDraft(getApiKey(id));
   };
 
-  const applyModelConfig = () => {
+  const applyModelConfig = async () => {
     const modelId = customModel.trim() || modelDraft;
     if (!modelId) {
       toast.error("请先选择或填写模型 ID");
+      return;
+    }
+    // An undecryptable stored key reads back as "" — saving now would
+    // silently delete it. Require an explicit retype first.
+    if (!apiKeyDraft.trim() && apiKeyDecryptFailed(providerDraft)) {
+      toast.error("已保存的密钥无法解密（可能已切换系统账户），请重新填写密钥");
       return;
     }
     const isPluginProvider = pluginProviders.some((p) => p.id === providerDraft);
@@ -967,7 +978,7 @@ function ModelPage({ open }: { open: boolean }) {
     });
     dispatch({ type: "ui/set_model", modelId });
     dispatch({ type: "ui/set_default_model", providerId: providerDraft, modelId });
-    setApiKey(providerDraft, apiKeyDraft.trim());
+    await setApiKey(providerDraft, apiKeyDraft.trim());
     // Only mark configured when credentials actually exist (a key was
     // entered, a plugin local-login is available, or the provider
     // needs no key) — an empty key must not badge the provider ready.
@@ -1013,7 +1024,17 @@ function ModelPage({ open }: { open: boolean }) {
     // Only overwrite when the user actually typed a new key.
     const trimmedKey = addKey.trim();
     if (trimmedKey) setApiKey(id, trimmedKey);
-    markProviderConfigured(id);
+    // Same rule as the main apply path: only badge "configured" when
+    // credentials actually exist (typed/stored key, usable local
+    // login, or a keyless local provider). Saving the selection alone
+    // must not make an unconfigured provider's models selectable.
+    const ready =
+      trimmedKey !== "" ||
+      getApiKey(id).trim() !== "" ||
+      p.authAvailable === true ||
+      !p.keyEnv ||
+      id === "ollama";
+    if (ready) markProviderConfigured(id);
     changeProvider(id);
     setApiKeyDraft(trimmedKey || getApiKey(id));
     setBaseURLDraft(addBaseURL.trim());
@@ -1021,7 +1042,13 @@ function ModelPage({ open }: { open: boolean }) {
     setAddOpen(false);
     setAddKey("");
     setAddBaseURL("");
-    toast.success(`已保存 ${p.label} 的配置，在展开区点「应用配置」即可使用`);
+    if (ready) {
+      toast.success(`已保存 ${p.label} 的配置，在展开区点「应用配置」即可使用`);
+    } else {
+      toast.warning(`已选中 ${p.label}，但尚未配置密钥`, {
+        description: "在展开区填写 API Key 并点「应用配置」后，其模型才会出现在选择器中。",
+      });
+    }
   };
 
   return (

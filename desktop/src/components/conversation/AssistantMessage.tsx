@@ -26,7 +26,8 @@ export const AssistantMessage = memo(
           <MarkdownView text={node.text} />
           {node.streaming && (
             <span
-              className="ml-0.5 inline-block h-[1em] w-[var(--indicator)] translate-y-[0.15em] animate-pulse bg-[var(--color-accent)] align-baseline"
+              className="ml-0.5 inline-block w-[var(--indicator)] animate-pulse bg-[var(--color-accent)] align-baseline"
+              style={{ height: "1em", transform: "translateY(0.15em)" }}
               aria-hidden
             />
           )}
