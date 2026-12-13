@@ -446,21 +446,15 @@ export function reducer(state: AppState, action: Action): AppState {
         terminalIds: state.terminalIds.includes(action.terminalId)
           ? state.terminalIds
           : [...state.terminalIds, action.terminalId],
-        terminals:
-          action.terminalId in state.terminals
-            ? state.terminals
-            : { ...state.terminals, [action.terminalId]: [] },
       };
     }
 
     case "terminal_closed": {
       if (!state.terminalIds.includes(action.terminalId)) return state;
       const terminalIds = state.terminalIds.filter((id) => id !== action.terminalId);
-      const { [action.terminalId]: _closed, ...terminals } = state.terminals;
       return {
         ...state,
         terminalIds,
-        terminals,
         activeTerminalId:
           state.activeTerminalId === action.terminalId
             ? (terminalIds.at(-1) ?? null)
@@ -475,18 +469,6 @@ export function reducer(state: AppState, action: Action): AppState {
     case "terminal_activated": {
       if (!state.terminalIds.includes(action.terminalId)) return state;
       return { ...state, activeTerminalId: action.terminalId };
-    }
-
-    case "terminal_output": {
-      const buf = state.terminals[action.terminalId] ?? [];
-      const next = [...buf, action.data];
-      // Cap the mirror: xterm scrolls back 5000 lines itself, but this
-      // React-state copy grew unbounded (and copied whole per chunk).
-      const capped = next.length > 2000 ? next.slice(next.length - 2000) : next;
-      return {
-        ...state,
-        terminals: { ...state.terminals, [action.terminalId]: capped },
-      };
     }
 
     case "usage": {
@@ -799,7 +781,6 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       return {
         ...state,
         ...sessionViewReset(),
-        terminals: {},
         terminalIds: [],
         activeTerminalId: null,
       };

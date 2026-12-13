@@ -13,6 +13,7 @@ import type {
   SkillSummary,
 } from "../../types/harness";
 import { effectiveSelection, readCachedPluginProviders } from "../../lib/customModels";
+import { appendTerminalOutput, clearTerminalBuffer } from "../../lib/terminalStore";
 import type { ApprovalRule } from "../../lib/models";
 
 /**
@@ -381,8 +382,8 @@ export class RealAdapter implements HarnessAdapter {
   private stopped = false;
   /** Live PTY ids created through this adapter (panel tabs). */
   private terminalIds = new Set<string>();
-  /** Batched terminal output: flush every 100ms as ONE store event
-   *  instead of per-line dispatches re-rendering the whole app. */
+  /** Batched terminal output: flush every 100ms into the external
+   *  terminal store instead of per-line dispatches re-rendering the app. */
   private terminalBuffers = new Map<string, string>();
   private terminalFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -398,12 +399,8 @@ export class RealAdapter implements HarnessAdapter {
       const buf = this.terminalBuffers.get(terminalId) ?? "";
       this.terminalBuffers.delete(terminalId);
       if (buf) {
-        this.emit?.({
-          type: "terminal_output",
-          terminalId,
-          data: buf,
-          at: Date.now(),
-        });
+        // Outside React state: only the terminal panel re-renders.
+        appendTerminalOutput(terminalId, buf);
       }
     }, 100);
     timer.unref?.();
@@ -1581,17 +1578,16 @@ export class RealAdapter implements HarnessAdapter {
     if (msg.method === "terminal/exit") {
       const params = msg.params ?? {};
       const termId = String(params.terminalId ?? this.lastTerminalId ?? "term-1");
-      emit({
-        type: "terminal_output",
-        terminalId: termId,
-        data: `\r\n\x1b[38;5;245m[进程退出，code=${String(params.code ?? 0)}]\x1b[0m\r\n`,
-        at: Date.now(),
-      });
+      appendTerminalOutput(
+        termId,
+        `\r\n\x1b[38;5;245m[进程退出，code=${String(params.code ?? 0)}]\x1b[0m\r\n`,
+      );
       this.terminalIds.delete(termId);
       if (this.lastTerminalId === termId) {
         this.lastTerminalId = this.terminalIds.values().next().value ?? null;
       }
       emit({ type: "terminal_closed", terminalId: termId });
+      clearTerminalBuffer(termId);
     }
   }
 }

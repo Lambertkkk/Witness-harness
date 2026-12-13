@@ -150,7 +150,6 @@ export type HarnessEvent =
   | { type: "terminal_closed"; terminalId: string }
   | { type: "terminal_activated"; terminalId: string }
   | { type: "browser_open_requested" }
-  | { type: "terminal_output"; terminalId: string; data: string; at: number }
   | {
       type: "error";
       sessionId: string;
@@ -408,8 +407,6 @@ export interface AppState {
   activeId: string | null;
   /** Conversation timeline for the ACTIVE session only (kept small). */
   nodes: ConversationNode[];
-  /** Terminal buffers keyed by terminalId. */
-  terminals: Record<string, string[]>;
   /** Created PTY ids in creation order (panel tabs); excludes mirror buffers. */
   terminalIds: string[];
   /** The terminal the UI renders; newest created wins, user can switch. */
@@ -505,7 +502,6 @@ export const EMPTY_STATE: AppState = {
   order: [],
   activeId: null,
   nodes: [],
-  terminals: {},
   terminalIds: [],
   activeTerminalId: null,
   browserOpenSeq: 0,

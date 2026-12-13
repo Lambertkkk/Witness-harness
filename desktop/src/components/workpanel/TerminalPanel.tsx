@@ -1,10 +1,11 @@
 import { PanelBottom, PanelRight, Plus, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Select as UiSelect } from "../ui/select";
 import { DockHead } from "./DockHead";
 import { useHarness } from "../../state/store";
 import { resolveTheme, type ThemeName } from "../../ui/tokens";
 import { cn } from "../../lib/cn";
+import { getTerminalChunks, subscribeTerminalChunks } from "../../lib/terminalStore";
 import { IconButton } from "../../ui/primitives/IconButton";
 
 let xtermCssInjected = false;
@@ -20,8 +21,8 @@ const SHELLS = [
  * Terminal surface.
  *
  * Renders the harness's mirrored bash output through xterm. The component owns
- * its xterm instance and writes whatever the store has buffered for `term-1`;
- * it never synthesizes output.
+ * its xterm instance and writes whatever the external terminal store has
+ * buffered for the active terminal; it never synthesizes output.
  */
 export type TerminalPlacement = "dock" | "bottom";
 
@@ -49,7 +50,18 @@ export function TerminalPanel({
   const [shell, setShell] = useState("");
   const terminalId = state.activeTerminalId;
   const terminalIds = state.terminalIds;
-  const buffer = terminalId ? (state.terminals[terminalId] ?? []) : [];
+  // Output lives in the external terminal store; only this panel
+  // re-renders when its terminal produces data (no app-wide dispatch).
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      terminalId ? subscribeTerminalChunks(terminalId, onStoreChange) : () => {},
+    [terminalId],
+  );
+  const buffer = useSyncExternalStore(
+    subscribe,
+    () => getTerminalChunks(terminalId),
+    () => getTerminalChunks(terminalId),
+  );
   bufferRef.current = buffer;
   const theme = resolveTheme(state.theme as ThemeName);
 

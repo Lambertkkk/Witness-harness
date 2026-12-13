@@ -201,11 +201,12 @@
     const th = toolbar.offsetHeight || 44;
     let left = sel.x + sel.w / 2 - tw / 2;
     left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
-    const below = sel.y + sel.h + th + 12 <= window.innerHeight;
-    let top = below ? sel.y + sel.h + 10 : sel.y - th - 10;
-    // A tall selection starting near the top placed the toolbar at a
-    // negative offset (completely off-screen, unclickable). Always
-    // clamp the bar inside the viewport.
+    // QQ/WeChat style: the toolbar attaches flush to the selection's
+    // bottom edge (below it, or inside it when there is no room
+    // below). The clamp keeps it on-screen for edge-touching
+    // selections, where a negative offset previously hid it entirely.
+    const below = sel.y + sel.h + th <= window.innerHeight - 8;
+    let top = below ? sel.y + sel.h : sel.y + sel.h - th;
     top = Math.max(8, Math.min(top, Math.max(8, window.innerHeight - th - 8)));
     toolbar.style.left = left + "px";
     toolbar.style.top = top + "px";
@@ -446,6 +447,14 @@
       drag = { mode: "move", offX: x - sel.x, offY: y - sel.y };
       return;
     }
+    // QQ-style lock: once a selection is confirmed (mouse released),
+    // its size stays fixed. Pressing outside only *arms* a redraw —
+    // the old selection survives a plain click and is replaced only
+    // once the drag actually moves.
+    if (sel && sel.w > 4 && sel.h > 4) {
+      drag = { mode: "new-pending", startX: x, startY: y };
+      return;
+    }
     drag = { mode: "new", startX: x, startY: y };
     sel = { x, y, w: 0, h: 0 };
     setTool(null);
@@ -463,6 +472,12 @@
     }
     if (drag) {
       hideLoupe();
+      if (drag.mode === "new-pending") {
+        if (Math.abs(x - drag.startX) + Math.abs(y - drag.startY) <= 6) return;
+        drag = { mode: "new", startX: drag.startX, startY: drag.startY };
+        sel = { x: drag.startX, y: drag.startY, w: 0, h: 0 };
+        setTool(null);
+      }
       if (drag.mode === "new") {
         sel = {
           x: Math.min(drag.startX, x),
@@ -507,9 +522,17 @@
       return;
     }
     if (drag) {
+      const wasPending = drag.mode === "new-pending";
       drag = null;
       if (!sel || sel.w <= 4 || sel.h <= 4) {
-        sel = null;
+        // A pending (never-moved) press outside keeps the confirmed
+        // selection; a real drag that ended tiny clears it.
+        if (!wasPending) sel = null;
+        render();
+      } else {
+        // Mouse released with a valid region: size is now locked,
+        // toolbar sits on the selection ready for the confirm click.
+        hideLoupe();
         render();
       }
     }

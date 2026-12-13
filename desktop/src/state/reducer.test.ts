@@ -357,7 +357,6 @@ describe("reducer: selection & provider config", () => {
   it("ui/reset clears terminal ids too (no dangling tabs)", () => {
     let state = reducer(EMPTY_STATE, { type: "terminal_created", terminalId: "t-1", at: 0 });
     state = reducer(state, { type: "ui/reset" });
-    expect(state.terminals).toEqual({});
     expect(state.terminalIds).toEqual([]);
     expect(state.activeTerminalId).toBeNull();
   });
@@ -480,12 +479,9 @@ describe("reducer: terminals", () => {
     expect(state.terminalIds).toEqual(["t-1", "t-2"]);
     expect(state.activeTerminalId).toBe("t-2");
 
-    // Output for the inactive terminal (or the synthetic mirror id) must
-    // not change which terminal is rendered.
-    state = reducer(state, { type: "terminal_output", terminalId: "t-1", data: "hi", at: 2 });
-    state = reducer(state, { type: "terminal_output", terminalId: "term-1", data: "mirror", at: 3 });
+    // Output lives in the external terminal store now (not reducer
+    // state); creation/activation semantics are unchanged.
     expect(state.activeTerminalId).toBe("t-2");
-    expect(state.terminals["t-1"]).toEqual(["hi"]);
 
     state = reducer(state, { type: "terminal_activated", terminalId: "t-1" });
     expect(state.activeTerminalId).toBe("t-1");
@@ -493,7 +489,6 @@ describe("reducer: terminals", () => {
     state = reducer(state, { type: "terminal_closed", terminalId: "t-1" });
     expect(state.terminalIds).toEqual(["t-2"]);
     expect(state.activeTerminalId).toBe("t-2");
-    expect(state.terminals["t-1"]).toBeUndefined();
 
     state = reducer(state, { type: "terminal_closed", terminalId: "t-2" });
     expect(state.terminalIds).toEqual([]);
