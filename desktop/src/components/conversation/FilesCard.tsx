@@ -58,10 +58,15 @@ function iconForExt(ext: string): LucideIcon {
   return File;
 }
 
+function isAbsolutePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\") || p.startsWith("/");
+}
+
 function toAbsolute(path: string, cwd?: string): string {
-  if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("\\\\")) return path;
+  if (isAbsolutePath(path)) return path;
   if (!cwd) return path;
-  return `${cwd}\\${path.replace(/\//g, "\\")}`;
+  const sep = cwd.includes("\\") ? "\\" : "/";
+  return `${cwd.replace(/[\\/]+$/, "")}${sep}${path.replace(/^[\\/]+/, "")}`;
 }
 
 function FileRow({ path }: { path: string }) {
@@ -77,9 +82,19 @@ function FileRow({ path }: { path: string }) {
 
   const absPath = toAbsolute(path, cwd);
   const openExternal = () => {
+    // A still-relative path would resolve against the APP's cwd —
+    // refuse instead of opening the wrong file.
+    if (!isAbsolutePath(absPath)) {
+      toast.error("无法定位文件路径");
+      return;
+    }
     void window.witness?.openPath?.(absPath);
   };
   const copyPath = () => {
+    if (!isAbsolutePath(absPath)) {
+      toast.error("无法定位文件路径");
+      return;
+    }
     void copyText(absPath).then((ok) =>
       ok ? toast.success("已复制文件路径") : toast.error("复制失败"),
     );

@@ -28,7 +28,12 @@ export function buildTools(
     buildRunScriptTool(cfg), // P1 PTC
     buildTodoTool(opts.onTodos),
     // Embedded-browser control (desktop only; see tools/browser.ts).
-    ...(opts.browserControl ? buildBrowserTools(opts.browserControl) : []),
+    ...(opts.browserControl
+      ? buildBrowserTools(opts.browserControl, {
+          workspaceRoot: cfg.workspaceRoot,
+          extraReadRoots: cfg.extraReadRoots,
+        })
+      : []),
     // Computer use (Windows desktop sessions opt in explicitly).
     ...(opts.computer ? buildComputerTools(cfg) : []),
     // ADR 0016: client-side web tools are registered when the mode is "tools",

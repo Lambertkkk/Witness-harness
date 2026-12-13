@@ -76,6 +76,14 @@ export interface WitnessBridge {
     data: ArrayBuffer;
     language?: string;
   }) => Promise<{ text: string }>;
+  /** Streaming dictation: start a worker session, push PCM16 chunks, stop for final text. */
+  voiceStreamStart?: (args?: { language?: string }) => Promise<boolean>;
+  voiceStreamChunk?: (samples: ArrayBuffer) => void;
+  voiceStreamStop?: () => Promise<{ text: string }>;
+  voiceStreamCancel?: () => void;
+  onVoiceStreamUpdate?: (
+    cb: (u: { committed: string; provisional: string }) => void,
+  ) => () => void;
   /** Download the SenseVoice INT8 model set into userData/models. */
   voiceDownloadModel?: () => Promise<{ modelPath: string; exists?: boolean }>;
   /** Cancel an in-flight model download. */

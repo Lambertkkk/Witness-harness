@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { blobToWav16k } from "../lib/wav";
 
 export type VoicePhase = "idle" | "recording" | "transcribing";
 
@@ -35,82 +34,117 @@ export function writeVoiceSettings(patch: Partial<VoiceSettings>): void {
   }
 }
 
-function pickMimeType(): string | undefined {
-  const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/mp4",
-    "audio/ogg;codecs=opus",
-  ];
-  for (const m of candidates) {
-    if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return undefined;
-}
-
 /**
- * Local dictation via SenseVoice + sherpa-onnx (the Web Speech API
- * does not work in Electron — it depends on Chrome-proprietary
- * Google services and always fails with a network error there).
- * Flow: record with getUserMedia → resample to 16kHz WAV →
- * main-process voice worker (SenseVoice INT8 + Silero VAD) → final
- * transcript. The callback receives the FINAL transcript only;
- * parents anchor it to the text present when recording started.
+ * Streaming local dictation (SenseVoice + sherpa-onnx in the main
+ * process; the Web Speech API does not work in Electron — it depends
+ * on Chrome-proprietary Google services).
  *
- * Interim (quasi-realtime) dictation: while recording, the audio
- * captured so far is re-transcribed every 2.5s and reported through
- * `onPartialText` (full-so-far transcript). Parents anchor it the
- * same way as the final text, so words appear in the input box with
- * a few seconds' lag instead of only after stopping.
+ * Audio is captured with AudioContext at 16kHz (the browser resamples
+ * the mic to the requested rate; a streaming linear resampler covers
+ * engines that ignore the hint) and PCM16 chunks are pushed to the
+ * voice worker as they're captured. The worker VAD-segments live:
+ * completed segments arrive as committed text, the in-progress
+ * segment as provisional text — both stream into the input box via
+ * `onPartialText` (full-so-far) roughly a second behind speech.
+ * Stopping returns the final transcript via `onFinalText`.
  */
 export function useVoiceInput(
   onFinalText: (text: string) => void,
   onPartialText?: (text: string) => void,
 ) {
   const [phase, setPhase] = useState<VoicePhase>("idle");
-  const recorderRef = useRef<MediaRecorder | null>(null);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const unsubRef = useRef<(() => void) | null>(null);
   const discardRef = useRef(false);
+  const sessionSeqRef = useRef(0);
   const onFinalRef = useRef(onFinalText);
   onFinalRef.current = onFinalText;
   const onPartialRef = useRef(onPartialText);
   onPartialRef.current = onPartialText;
-  const interimTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const sessionSeqRef = useRef(0);
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
+  // Last streamed combined text: stop fallback when the final
+  // response is empty/late (never throw away already-shown words).
+  const lastStreamTextRef = useRef("");
   // In-flight guard for start(): phase stays "idle" while
-  // getUserMedia is pending, so a double-click used to open two
-  // recorders and leak the first stream.
+  // getUserMedia is pending, so a double-click must not open two
+  // captures.
   const startingRef = useRef(false);
+  // Streaming resampler carry (only used when the context rate
+  // isn't already 16kHz).
+  const resampleCarryRef = useRef<{ prev: number; phase: number } | null>(null);
 
-  const stopTracks = useCallback(() => {
+  const teardownCapture = useCallback(() => {
+    try {
+      processorRef.current?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    try {
+      sourceRef.current?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    try {
+      gainRef.current?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    processorRef.current = null;
+    sourceRef.current = null;
+    gainRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    const ctx = ctxRef.current;
+    ctxRef.current = null;
+    if (ctx) void ctx.close().catch(() => {});
+    unsubRef.current?.();
+    unsubRef.current = null;
   }, []);
+
+  const finishRecording = useCallback(
+    async (discard: boolean) => {
+      sessionSeqRef.current += 1;
+      teardownCapture();
+      if (discard) {
+        discardRef.current = true;
+        window.witness?.voiceStreamCancel?.();
+        setPhase("idle");
+        return;
+      }
+      setPhase("transcribing");
+      try {
+        const { text } = (await window.witness?.voiceStreamStop?.()) ?? { text: "" };
+        const trimmed = text.trim() || lastStreamTextRef.current.trim();
+        if (trimmed) onFinalRef.current(trimmed);
+        else toast.info("没听清，再试一次");
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "转写失败");
+      }
+      setPhase("idle");
+    },
+    [teardownCapture],
+  );
 
   /** Stop recording and DISCARD (submit/unmount paths). */
   const stop = useCallback(() => {
-    discardRef.current = true;
-    try {
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        recorderRef.current.stop();
-      }
-    } catch {
-      /* already stopped */
-    }
-  }, []);
+    void finishRecording(true);
+  }, [finishRecording]);
 
   const start = useCallback(async () => {
     if (startingRef.current) return;
     startingRef.current = true;
-    const voiceTranscribe = window.witness?.voiceTranscribe;
-    if (!voiceTranscribe) {
+    const bridge = window.witness;
+    if (!bridge?.voiceStreamStart || !bridge?.voiceStreamChunk) {
       startingRef.current = false;
       toast.error("语音输入仅在桌面版可用");
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") {
       startingRef.current = false;
       toast.error("当前环境没有麦克风访问能力");
       return;
@@ -123,129 +157,115 @@ export function useVoiceInput(
       toast.error("麦克风权限被拒绝，请允许 Witness 使用麦克风");
       return;
     }
-    streamRef.current = stream;
-    const chunks: Blob[] = [];
-    const mime = pickMimeType();
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    rec.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
-    };
-    rec.onerror = () => {
-      if (interimTimerRef.current) clearInterval(interimTimerRef.current);
-      interimTimerRef.current = null;
-      stopTracks();
-      setPhase("idle");
-      toast.error("录音失败");
-    };
-    rec.onstop = async () => {
-      if (interimTimerRef.current) clearInterval(interimTimerRef.current);
-      interimTimerRef.current = null;
-      recorderRef.current = null;
-      stopTracks();
-      if (discardRef.current) {
-        discardRef.current = false;
-        setPhase("idle");
+    const sessionSeq = ++sessionSeqRef.current;
+    discardRef.current = false;
+    try {
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      ctxRef.current = ctx;
+      await ctx.resume();
+      // Subscribe BEFORE starting the worker stream so no early
+      // update is missed.
+      lastStreamTextRef.current = "";
+      unsubRef.current =
+        bridge.onVoiceStreamUpdate?.((u) => {
+          if (sessionSeqRef.current !== sessionSeq || discardRef.current) return;
+          const text = [u.committed, u.provisional].filter(Boolean).join(" ");
+          if (text.trim()) {
+            lastStreamTextRef.current = text.trim();
+            onPartialRef.current?.(text.trim());
+          }
+        }) ?? null;
+      const { language } = readVoiceSettings();
+      await bridge.voiceStreamStart({ language });
+      if (sessionSeqRef.current !== sessionSeq) {
+        // Superseded while awaiting (unmounted / restarted): unwind.
+        bridge.voiceStreamCancel?.();
+        teardownCapture();
+        startingRef.current = false;
         return;
       }
-      setPhase("transcribing");
-      try {
-        const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-        if (blob.size === 0) throw new Error("没有录到声音");
-        const wav = await blobToWav16k(blob);
-        const { language } = readVoiceSettings();
-        const { text } = await voiceTranscribe({ data: wav, language });
-        const trimmed = text.trim();
-        if (trimmed) onFinalRef.current(trimmed);
-        else toast.info("没听清，再试一次");
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : "转写失败");
-      }
-      setPhase("idle");
-    };
-    discardRef.current = false;
-    recorderRef.current = rec;
-    const sessionSeq = ++sessionSeqRef.current;
-    try {
-      // 1s timeslices so partial audio exists for interim ticks.
-      rec.start(1000);
+      streamRef.current = stream;
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      // ScriptProcessor only fires when connected to a destination;
+      // route through a zero-gain node so captured audio never
+      // plays back through the speakers.
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      sourceRef.current = source;
+      processorRef.current = processor;
+      gainRef.current = gain;
+      const ratio = ctx.sampleRate / 16000;
+      resampleCarryRef.current = null;
+      processor.onaudioprocess = (e) => {
+        if (sessionSeqRef.current !== sessionSeq || discardRef.current) return;
+        let samples = e.inputBuffer.getChannelData(0);
+        if (ratio !== 1) {
+          const carry = resampleCarryRef.current;
+          const combined =
+            carry === null
+              ? samples
+              : (() => {
+                  const arr = new Float32Array(samples.length + 1);
+                  arr[0] = carry.prev;
+                  arr.set(samples, 1);
+                  return arr;
+                })();
+          const startPhase = carry === null ? 0 : carry.phase;
+          const outLen = Math.max(
+            0,
+            Math.floor((combined.length - 1 - startPhase) / ratio),
+          );
+          const out = new Float32Array(outLen);
+          for (let i = 0; i < outLen; i++) {
+            const pos = startPhase + i * ratio;
+            const idx = Math.floor(pos);
+            const frac = pos - idx;
+            out[i] = combined[idx]! * (1 - frac) + combined[idx + 1]! * frac;
+          }
+          resampleCarryRef.current = {
+            prev: samples[samples.length - 1] ?? 0,
+            phase: startPhase + outLen * ratio - Math.floor(startPhase + outLen * ratio),
+          };
+          samples = out;
+        }
+        const pcm = new Int16Array(samples.length);
+        for (let i = 0; i < samples.length; i++) {
+          const v = Math.max(-1, Math.min(1, samples[i]!));
+          pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        }
+        bridge.voiceStreamChunk?.(pcm.buffer as ArrayBuffer);
+      };
+      source.connect(processor);
+      processor.connect(gain);
+      gain.connect(ctx.destination);
       startingRef.current = false;
       setPhase("recording");
-    } catch {
+    } catch (e) {
       startingRef.current = false;
-      stopTracks();
-      toast.error("录音启动失败");
-      return;
+      stream.getTracks().forEach((t) => t.stop());
+      teardownCapture();
+      toast.error(e instanceof Error ? e.message : "录音启动失败");
     }
-    // Interim ticks: transcribe everything recorded so far. Full-
-    // so-far (not sliding window) keeps stitching trivial — each
-    // partial simply replaces the previous one. Capped at 90s of
-    // recording: beyond that the re-transcribe cost outgrows the
-    // benefit and the final transcript on stop still lands whole.
-    const startedAt = Date.now();
-    let busy = false;
-    interimTimerRef.current = setInterval(() => {
-      if (busy || discardRef.current) return;
-      if (sessionSeqRef.current !== sessionSeq) return;
-      if (Date.now() - startedAt > 90_000) {
-        if (interimTimerRef.current) clearInterval(interimTimerRef.current);
-        interimTimerRef.current = null;
-        return;
-      }
-      if (!onPartialRef.current || chunks.length === 0) return;
-      busy = true;
-      void (async () => {
-        try {
-          const blob = new Blob([...chunks], { type: rec.mimeType || "audio/webm" });
-          if (blob.size === 0) return;
-          const wav = await blobToWav16k(blob);
-          const { language } = readVoiceSettings();
-          const { text } = await voiceTranscribe({ data: wav, language });
-          const trimmed = text.trim();
-          if (
-            trimmed &&
-            sessionSeqRef.current === sessionSeq &&
-            !discardRef.current &&
-            recorderRef.current === rec
-          ) {
-            onPartialRef.current?.(trimmed);
-          }
-        } catch {
-          /* interim is best-effort: a failed tick just skips ahead */
-        } finally {
-          busy = false;
-        }
-      })();
-    }, 2500);
-  }, [stopTracks]);
+  }, [teardownCapture]);
 
   const toggle = useCallback(() => {
     if (phaseRef.current === "recording") {
-      discardRef.current = false;
-      try {
-        recorderRef.current?.stop();
-      } catch {
-        /* already stopped */
-      }
+      void finishRecording(false);
       return;
     }
     if (phaseRef.current === "transcribing" || startingRef.current) return;
     void start();
-  }, [start]);
+  }, [finishRecording, start]);
 
   useEffect(
     () => () => {
       discardRef.current = true;
       sessionSeqRef.current += 1;
-      if (interimTimerRef.current) clearInterval(interimTimerRef.current);
-      interimTimerRef.current = null;
-      try {
-        recorderRef.current?.stop();
-      } catch {
-        /* already stopped */
-      }
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      window.witness?.voiceStreamCancel?.();
+      teardownCapture();
     },
-    [],
+    [teardownCapture],
   );
 
   return { phase, toggle, stop };

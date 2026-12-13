@@ -46,7 +46,7 @@ const SEGMENT_SECONDS = 30;
 const MIN_SILENCE_SECONDS = 0.5;
 const VAD_THRESHOLD = 0.5;
 const MIN_SPEECH_SECONDS = 0.25;
-const ONSET_PADDING_SECONDS = 0.3;
+const ONSET_PADDING_SECONDS = 1.2;
 const THREADS = 2;
 
 function init(config) {
@@ -171,6 +171,134 @@ function send(msg) {
   if (typeof process.send === "function") process.send(msg);
 }
 
+/* ---------------- streaming session ----------------
+ * One live dictation stream at a time. Audio arrives as PCM16
+ * chunks; the VAD detector consumes them incrementally and emits
+ * completed segments (each decoded immediately → committed text).
+ * Between segment completions, the in-progress window since the
+ * last segment is decoded as provisional text so words appear in
+ * the input box with ~1s latency instead of only at stop. */
+let streamState = null;
+
+function streamDecode(samples, language) {
+  nativeConfig.modelConfig.senseVoice.language = language || "auto";
+  if (typeof recognizer.setConfig === "function") recognizer.setConfig(nativeConfig);
+  const s = recognizer.createStream();
+  s.acceptWaveform({ sampleRate: 16000, samples });
+  recognizer.decode(s);
+  return recognizer.getResult(s).text.trim();
+}
+
+function streamDrain(st) {
+  const onsetPadding = Math.round(ONSET_PADDING_SECONDS * 16000);
+  while (!detector.isEmpty()) {
+    const segment = detector.front(false);
+    let speech = segment.samples;
+    if (st.firstSegment) {
+      st.firstSegment = false;
+      const from = Math.max(0, segment.start - onsetPadding);
+      if (from < segment.start) {
+        const restored = new Float32Array(segment.start - from + speech.length);
+        restored.set(st.history.subarray(from - st.baseAbs, segment.start - st.baseAbs));
+        restored.set(speech, segment.start - from);
+        speech = restored;
+      }
+    }
+    const text = streamDecode(speech, st.language);
+    if (text) st.committed.push(text);
+    st.lastSegEndAbs = segment.start + segment.samples.length;
+    detector.pop();
+  }
+}
+
+function streamProvisional(st) {
+  const startIdx = st.lastSegEndAbs - st.baseAbs;
+  const window = st.history.subarray(Math.max(0, startIdx));
+  if (window.length < 8000) return "";
+  try {
+    return streamDecode(window, st.language);
+  } catch {
+    return "";
+  }
+}
+
+function streamTrimHistory(st) {
+  const MAX_HISTORY = 180 * 16000;
+  if (st.history.length <= MAX_HISTORY) return;
+  const drop = 60 * 16000;
+  st.history = st.history.slice(drop);
+  st.baseAbs += drop;
+}
+
+function streamStart(language) {
+  detector.reset();
+  if (typeof recognizer.setConfig === "function") {
+    nativeConfig.modelConfig.senseVoice.language = language || "auto";
+    recognizer.setConfig(nativeConfig);
+  }
+  streamState = {
+    language: language || "auto",
+    history: new Float32Array(0),
+    baseAbs: 0,
+    fedAbs: 0,
+    lastSegEndAbs: 0,
+    firstSegment: true,
+    committed: [],
+    lastProvisional: "",
+    lastProvisionalAt: 0,
+  };
+}
+
+function streamChunk(pcmArrayBuffer) {
+  const st = streamState;
+  if (!st) return;
+  const committedBefore = st.committed.length;
+  const int16 = new Int16Array(pcmArrayBuffer);
+  const samples = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) samples[i] = int16[i] / 32768;
+  const merged = new Float32Array(st.history.length + samples.length);
+  merged.set(st.history);
+  merged.set(samples, st.history.length);
+  st.history = merged;
+  st.fedAbs += samples.length;
+  for (let offset = 0; offset < samples.length; offset += 512) {
+    detector.acceptWaveform(samples.subarray(offset, offset + 512));
+    streamDrain(st);
+  }
+  streamTrimHistory(st);
+  // Provisional decode is the expensive part (decode of the whole
+  // in-progress window): throttle to ~1.25/s and cache the result,
+  // otherwise the worker falls behind the 128ms chunk stream and
+  // stream-stop queues behind minutes of backlog. Committed segment
+  // completions always push an update immediately.
+  const now = Date.now();
+  const recommitted = st.committed.length !== committedBefore;
+  if (recommitted || now - st.lastProvisionalAt >= 800) {
+    st.lastProvisional = streamProvisional(st);
+    st.lastProvisionalAt = now;
+    send({
+      type: "stream-update",
+      committed: st.committed.join(" "),
+      provisional: st.lastProvisional,
+    });
+  }
+}
+
+function streamStop() {
+  const st = streamState;
+  if (!st) return "";
+  detector.flush();
+  streamDrain(st);
+  const startIdx = st.lastSegEndAbs - st.baseAbs;
+  const leftover = st.history.subarray(Math.max(0, startIdx));
+  if (leftover.length >= 8000) {
+    const tail = streamDecode(leftover, st.language);
+    if (tail && !st.committed.includes(tail)) st.committed.push(tail);
+  }
+  streamState = null;
+  return st.committed.filter(Boolean).join(" ").trim();
+}
+
 process.on("message", (msg) => {
   try {
     if (msg.type === "init") {
@@ -183,6 +311,25 @@ process.on("message", (msg) => {
         : "auto";
       const text = transcribe(msg.wavPath, language);
       send({ type: "result", id: msg.id, text });
+    } else if (msg.type === "stream-start") {
+      if (!ready) throw new Error("语音引擎未就绪");
+      const language = ["auto", "zh", "en", "ja", "ko", "yue"].includes(msg.language)
+        ? msg.language
+        : "auto";
+      streamStart(language);
+      send({ type: "stream-started" });
+    } else if (msg.type === "stream-chunk") {
+      streamChunk(msg.samples);
+    } else if (msg.type === "stream-stop") {
+      const text = streamStop();
+      send({ type: "stream-final", text });
+    } else if (msg.type === "stream-cancel") {
+      streamState = null;
+      try {
+        detector.reset();
+      } catch {
+        /* ignore */
+      }
     }
   } catch (e) {
     send({

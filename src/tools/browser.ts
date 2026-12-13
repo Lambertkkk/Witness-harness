@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z, toJSONSchema } from "../core/zod.js";
 import type { ToolContext, ToolDef, ToolResult } from "../core/types.js";
 
@@ -136,7 +138,27 @@ function stateText(result: unknown): string {
   return `当前页面：${title || "(无标题)"}\n${url}`;
 }
 
-export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
+export function buildBrowserTools(
+  control: BrowserControlFn,
+  opts: { workspaceRoot?: string; extraReadRoots?: string[] } = {},
+): ToolDef[] {
+  const fileRoots = [opts.workspaceRoot, ...(opts.extraReadRoots ?? [])].filter(
+    (r): r is string => typeof r === "string" && r.length > 0,
+  );
+  const fileUrlAllowed = (rawUrl: string): boolean => {
+    if (!fileRoots.length) return false;
+    let p: string;
+    try {
+      p = fileURLToPath(rawUrl);
+    } catch {
+      return false;
+    }
+    const target = resolve(p).toLowerCase();
+    return fileRoots.some((root) => {
+      const r = resolve(root).toLowerCase();
+      return target === r || target.startsWith(r + "\\") || target.startsWith(r + "/");
+    });
+  };
   if (!control) return [];
   const tools: ToolDef[] = [
     {
@@ -152,6 +174,15 @@ export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
         const a = navigateSchema.parse(args);
         const sensitive = sensitiveNavigateTarget(a.url);
         if (sensitive?.kind === "file") {
+          // Workspace fence (not just approval): even an approved
+          // navigation must not let the model read arbitrary local
+          // files (e.g. ~/.ssh) through the embedded browser.
+          if (!fileUrlAllowed(a.url)) {
+            return {
+              content: `拒绝用浏览器打开工作区外的本地文件：${a.url}（只允许工作区/信任目录内的文件）`,
+              isError: true,
+            };
+          }
           if (ctx?.permissionMode === "read-only") {
             return { content: "只读权限模式下禁止用浏览器打开本地文件", isError: true };
           }

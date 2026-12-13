@@ -15,6 +15,15 @@ contextBridge.exposeInMainWorld("witness", {
   pickFile: (kind) => ipcRenderer.invoke("app:pick-file", kind),
   /** Local dictation (whisper.cpp in main). */
   voiceTranscribe: (args) => ipcRenderer.invoke("voice:transcribe", args),
+  voiceStreamStart: (args) => ipcRenderer.invoke("voice:stream-start", args ?? {}),
+  voiceStreamChunk: (samples) => ipcRenderer.send("voice:stream-chunk", samples),
+  voiceStreamStop: () => ipcRenderer.invoke("voice:stream-stop"),
+  voiceStreamCancel: () => ipcRenderer.send("voice:stream-cancel"),
+  onVoiceStreamUpdate: (cb) => {
+    const listener = (_event, u) => cb(u);
+    ipcRenderer.on("voice:stream-update", listener);
+    return () => ipcRenderer.removeListener("voice:stream-update", listener);
+  },
   voiceDownloadModel: () => ipcRenderer.invoke("voice:download-model"),
   voiceDownloadCancel: () => ipcRenderer.invoke("voice:download-cancel"),
   voiceStatus: () => ipcRenderer.invoke("voice:status"),

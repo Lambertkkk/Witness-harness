@@ -1163,6 +1163,8 @@ const voicePending = new Map();
 let voiceSeq = 0;
 let voiceIdleTimer = null;
 let voiceChain = Promise.resolve();
+let voiceStreamStartResolve = null;
+let voiceStreamFinalResolve = null;
 
 function resetVoiceIdleTimer() {
   if (voiceIdleTimer) clearTimeout(voiceIdleTimer);
@@ -1199,6 +1201,10 @@ function ensureVoiceWorker() {
     execPath: process.execPath,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
+    // 'advanced' (V8 structured serialize) is REQUIRED for PCM
+    // ArrayBuffer chunks: the default JSON serialization silently
+    // turns them into {} and the worker receives no audio at all.
+    serialization: "advanced",
   });
   voiceWorker = child;
   child.stderr?.on("data", (d) => {
@@ -1212,6 +1218,17 @@ function ensureVoiceWorker() {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "hello") {
       child.send({ type: "init", model: paths.model, tokens: paths.tokens, vad: paths.vad });
+    } else if (msg.type === "stream-started") {
+      voiceStreamStartResolve?.();
+      voiceStreamStartResolve = null;
+    } else if (msg.type === "stream-update") {
+      sendToRenderer("voice:stream-update", {
+        committed: String(msg.committed ?? ""),
+        provisional: String(msg.provisional ?? ""),
+      });
+    } else if (msg.type === "stream-final") {
+      voiceStreamFinalResolve?.(String(msg.text ?? ""));
+      voiceStreamFinalResolve = null;
     } else if (msg.type === "ready") {
       voiceWorkerResolve?.();
       voiceWorkerResolve = null;
@@ -1272,6 +1289,63 @@ ipcMain.handle("voice:status", () => {
     vadPath: paths.vad,
     engineRunning: !!voiceWorker,
   };
+});
+
+/* Streaming dictation: renderer feeds PCM16 chunks as they're
+ * captured; the worker VAD-segments live and streams committed +
+ * provisional text back via "voice:stream-update" pushes. */
+ipcMain.handle("voice:stream-start", async (_event, args) => {
+  if (!senseVoiceReady()) {
+    throw new Error("未找到 SenseVoice 模型，请在「设置 → 通用 → 语音输入」里下载模型");
+  }
+  await ensureVoiceWorker();
+  const language = args?.language === "zh" || args?.language === "en" ? args.language : "auto";
+  const started = new Promise((res) => {
+    voiceStreamStartResolve = res;
+    setTimeout(() => {
+      if (voiceStreamStartResolve === res) {
+        voiceStreamStartResolve = null;
+        res();
+      }
+    }, 3000).unref?.();
+  });
+  voiceWorker.send({ type: "stream-start", language });
+  await started;
+  return true;
+});
+
+ipcMain.on("voice:stream-chunk", (_event, samples) => {
+  if (!voiceWorker || !(samples instanceof ArrayBuffer) || samples.byteLength === 0) return;
+  try {
+    voiceWorker.send({ type: "stream-chunk", samples });
+  } catch {
+    /* worker died mid-stream; stop path will surface no text */
+  }
+});
+
+ipcMain.handle("voice:stream-stop", async () => {
+  if (!voiceWorker) return { text: "" };
+  const final = new Promise((res) => {
+    voiceStreamFinalResolve = res;
+    setTimeout(() => {
+      if (voiceStreamFinalResolve === res) {
+        voiceStreamFinalResolve = null;
+        res("");
+      }
+    }, 8000).unref?.();
+  });
+  voiceWorker.send({ type: "stream-stop" });
+  const text = await final;
+  resetVoiceIdleTimer();
+  return { text };
+});
+
+ipcMain.on("voice:stream-cancel", () => {
+  try {
+    voiceWorker?.send({ type: "stream-cancel" });
+  } catch {
+    /* already gone */
+  }
 });
 
 ipcMain.handle("voice:transcribe", async (_event, args) => {
