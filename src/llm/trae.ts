@@ -811,7 +811,7 @@ export class TraeAdapter extends DeepSeekAdapter {
         throw new Error(`Trae llm_utils_chat HTTP ${lastStatus}: ${lastText}`);
       }
       throw new Error(
-        `Trae llm_utils_chat transport error: ${describeTransport(lastTransport)}`,
+        `Trae llm_utils_chat transport error: ${describeTransport(lastTransport)}（模型 ${this.cfg.model} @ ${base}）`,
       );
     }
     return doneValue;

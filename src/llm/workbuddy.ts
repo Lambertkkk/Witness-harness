@@ -360,8 +360,21 @@ export class WorkbuddyAdapter extends DeepSeekAdapter {
         if (lastStatus > 0) {
           throw new Error(`WorkBuddy chat HTTP ${lastStatus}: ${lastBody.slice(0, 400)}`);
         }
+        // Undici buries the root cause in err.cause (ECONNRESET,
+        // ENOTFOUND, TLS errors…); a bare "fetch failed" is useless
+        // for distinguishing network trouble from a gateway reset.
+        const cause =
+          transportError instanceof Error
+            ? (transportError as { cause?: unknown }).cause
+            : undefined;
+        const detail =
+          cause instanceof Error
+            ? `${transportError instanceof Error ? transportError.message : ""} (${typeof (cause as unknown as { code?: unknown }).code === "string" ? `${(cause as unknown as { code: string }).code}: ` : ""}${cause.message})`
+            : transportError instanceof Error
+              ? transportError.message
+              : String(transportError);
         throw new Error(
-          `WorkBuddy chat transport error: ${transportError instanceof Error ? transportError.message : String(transportError)}`,
+          `WorkBuddy chat transport error: ${detail}（模型 ${this.cfg.model} @ ${primary}）`,
         );
       }
 
