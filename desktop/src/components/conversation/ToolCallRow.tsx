@@ -245,9 +245,9 @@ function FileDiffDetail({ node }: { node: ToolNode }) {
 /**
  * Expanded tool detail, reference-style: no raw JSON parameter dump.
  * The row line already carries the human summary; the detail is the
- * output, in code type for machine output (bash/read/search) and the
- * UI face for prose results (todo lists). Bash also repeats its full
- * command, since the row only shows the first line.
+ * output, all in the same UI face as the row itself (no separate
+ * code font — command/output read as rows of the same list). Bash
+ * also repeats its full command, since the row only shows the first line.
  */
 function ToolDetail({ node }: { node: ToolNode }) {
   const output = node.output || node.summary || "";
@@ -264,7 +264,7 @@ function ToolDetail({ node }: { node: ToolNode }) {
           <div className="text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
             命令
           </div>
-          <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-secondary)]">
+          <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-secondary)]">
             {command}
           </pre>
         </div>
@@ -281,7 +281,7 @@ function ToolDetail({ node }: { node: ToolNode }) {
               {output || "（无输出）"}
             </p>
           ) : (
-            <pre className="m-0 mt-0.5 max-h-64 overflow-auto whitespace-pre-wrap break-words font-code text-[length:var(--code-font-size)] leading-[var(--code-line-height)] text-[var(--color-secondary)]">
+            <pre className="m-0 mt-0.5 max-h-64 overflow-auto whitespace-pre-wrap break-words text-[length:var(--font-size-body)] leading-relaxed text-[var(--color-secondary)]">
               {output || "（无输出）"}
             </pre>
           )}
