@@ -187,7 +187,11 @@ export class DeepSeekAdapter {
           // thinking enabled. Sending reasoning_content alongside
           // thinking:disabled (or to a strict OpenAI-compatible gateway)
           // causes 400 on many providers.
-          if (includeReasoning && m.reasoning_content !== undefined)
+          // DeepSeek only requires reasoning_content back when the
+          // message carries tool_calls; for text-only replies it's
+          // pure context bloat that grows every turn — drop it on
+          // the wire (the session log keeps it verbatim for replay).
+          if (includeReasoning && m.reasoning_content !== undefined && m.tool_calls?.length)
             base["reasoning_content"] = m.reasoning_content;
           if (m.tool_calls?.length) {
             base["tool_calls"] = m.tool_calls.map((c) => ({

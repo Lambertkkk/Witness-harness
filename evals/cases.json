@@ -1,0 +1,24 @@
+[
+  {
+    "name": "write-file",
+    "files": {},
+    "prompt": "创建 hello.txt 文件，内容为一行：Hello Eval",
+    "verify": "node -e \"const fs=require('fs'); const s=fs.readFileSync('hello.txt','utf8'); if(!s.includes('Hello Eval')) process.exit(1)\""
+  },
+  {
+    "name": "fix-add-bug",
+    "files": {
+      "calc.js": "function add(a, b) {\n  return a - b;\n}\nmodule.exports = { add };\n"
+    },
+    "prompt": "calc.js 里的 add 函数有 bug（应该是相加）。请修复它。",
+    "verify": "node -e \"const {add}=require('./calc.js'); if(add(2,3)!==5) process.exit(1)\""
+  },
+  {
+    "name": "edit-number",
+    "files": {
+      "notes.txt": "answer is 0\n"
+    },
+    "prompt": "把 notes.txt 里的数字 0 改成 42，只改这一处。",
+    "verify": "node -e \"const fs=require('fs'); const s=fs.readFileSync('notes.txt','utf8'); if(!s.includes('42')) process.exit(1)\""
+  }
+]

@@ -656,9 +656,11 @@ export function bundledSkillEntries(): BundledSkill[] {
  *  SKILL.md on demand). Empty when nothing is enabled. */
 export function skillCatalogSections(): string[] {
   const disabled = disabledPluginNames();
-  const enabled = bundledSkillEntries().filter(
-    (s) => !disabled.has(s.name.trim().toLowerCase()),
-  );
+  // Sorted by name: this section sits INSIDE the cached system
+  // prefix, so discovery order must not churn its bytes between turns.
+  const enabled = bundledSkillEntries()
+    .filter((s) => !disabled.has(s.name.trim().toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name));
   if (!enabled.length) return [];
   const lines = enabled.map((s) => {
     const desc = s.description.length > 160 ? `${s.description.slice(0, 160)}…` : s.description;

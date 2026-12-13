@@ -246,6 +246,11 @@ export class AgentLoop {
             : [buildExploreSubagentTool(cfg, session)]),
           ...extraTools,
         ];
+    // Prefix-cache stability: the tool-definition block is part of the
+    // request prefix DeepSeek caches. Registration order varies with
+    // plugin/MCP availability and build grouping; sorting by name
+    // makes the prefix byte-identical for a given tool SET regardless.
+    this.tools.sort((a, b) => a.name.localeCompare(b.name));
     this.systemPrompt =
       buildSystemPrompt(cfg, this.tools, { expert: opts.expert }) +
       (extraPromptSections.length
@@ -503,6 +508,11 @@ export class AgentLoop {
     let step = 0;
     this.budgetStuckInLoop = false;
     let lastBatchHadError = false;
+    // Effort routing state: same-tool consecutive failures escalate,
+    // all-read batches downgrade (see routing below).
+    let consecutiveFailures = 0;
+    let lastFailedTool = "";
+    let lastBatchAllRead = false;
 
     // Soft heartbeat: a single-line "still working" indicator so a slow model
     // or a long tool doesn't look like a frozen TUI. Emits `waiting` every 2s;
@@ -607,6 +617,23 @@ export class AgentLoop {
             stepReasoningEffort = "high";
           } else {
             stepThinking = false;
+            stepReasoningEffort = "low";
+          }
+        } else if (this.cfg.thinking && this.cfg.reasoningEffort === "high") {
+          // Flash effort routing (default "high" is the auto tier):
+          // planning/recovery steps get full effort, pure
+          // locate/explore steps (previous batch all reads) drop to
+          // low, repeated same-tool failures and verification
+          // retries escalate to max. Explicit low/medium/max user
+          // choices are respected verbatim (no routing).
+          if (step === 1) {
+            stepReasoningEffort = "high";
+          } else if (this.verifyGateAttempts > 0 || consecutiveFailures >= 2) {
+            stepThinking = true;
+            stepReasoningEffort = "max";
+          } else if (lastBatchHadError) {
+            stepReasoningEffort = "high";
+          } else if (lastBatchAllRead) {
             stepReasoningEffort = "low";
           }
         }
@@ -880,6 +907,28 @@ export class AgentLoop {
         markPhase("tool");
         const batch = await this.executeBatch(internalCalls, turnId, signal);
         lastBatchHadError = batch.some((r) => !r.ok);
+        // Effort-routing bookkeeping: same-tool consecutive failures
+        // escalate; an all-read batch marks the next step as locating.
+        {
+          const nameByCallId = new Map(internalCalls.map((c) => [c.id, c.name]));
+          const failedNames = batch
+            .filter((r) => !r.ok)
+            .map((r) => nameByCallId.get(r.callId) ?? "");
+          const firstFailed = failedNames[0] ?? "";
+          if (firstFailed && firstFailed === lastFailedTool) {
+            consecutiveFailures++;
+          } else if (firstFailed) {
+            consecutiveFailures = 1;
+            lastFailedTool = firstFailed;
+          } else {
+            consecutiveFailures = 0;
+            lastFailedTool = "";
+          }
+          const registry = new Map(this.tools.map((t) => [t.name, t]));
+          lastBatchAllRead =
+            internalCalls.length > 0 &&
+            internalCalls.every((c) => registry.get(c.name)?.category === "read");
+        }
         for (const r of batch) {
           this.session.append({
             type: "item/toolResult",
