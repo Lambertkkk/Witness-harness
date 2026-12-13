@@ -1095,11 +1095,13 @@ export async function listPluginsWithDiscovery(cfg: Config): Promise<PluginSumma
       const cacheKey = `${provider.id}@${provider.baseURL}`;
       const cached = discoveryCache.get(cacheKey);
       let models: PluginProviderModel[] | undefined;
-      // Cache hits live 5 min; empty (failed) results cache for 60s so a
-      // rejecting gateway isn't hammered by every panel mount.
+      // Cache hits live 5 min; empty (failed) results cache for only
+      // 10s — a transient gateway/TLS failure at startup otherwise
+      // pins the tiny manifest fallback roster for a full minute and
+      // the picker looks like models went missing.
       if (
         cached &&
-        (cached.models.length > 0 || Date.now() - cached.at < 60 * 1000) &&
+        (cached.models.length > 0 || Date.now() - cached.at < 10 * 1000) &&
         Date.now() - cached.at < 5 * 60 * 1000
       ) {
         models = cached.models;
