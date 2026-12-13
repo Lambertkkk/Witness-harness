@@ -615,34 +615,25 @@ function GeneralPage({
 }
 
 /**
- * Local dictation setup (whisper.cpp). The binary ships with the
- * installer; the 148MB base model downloads on demand. Paths left
- * blank fall back to the bundled binary / downloaded model.
+ * Local dictation setup: SenseVoice (sherpa-onnx) with Silero VAD —
+ * the same engine and model DeepSeek Harness bundles. The recognizer
+ * runs in a disposable subprocess; its INT8 model (~242MB total)
+ * downloads on demand with sha256 verification.
  */
 function VoiceSection() {
   const hasBridge = !!window.witness?.voiceTranscribe;
-  const [binPath, setBinPath] = useState(() => readVoiceSettings().binPath);
-  const [modelPath, setModelPath] = useState(() => readVoiceSettings().modelPath);
   const [voiceLanguage, setVoiceLanguage] = useState(() => readVoiceSettings().language);
-  const [modelSize, setModelSize] = useState(() => readVoiceSettings().modelSize);
   const [status, setStatus] = useState<{
-    binFound: boolean;
-    modelFound: boolean;
+    modelReady: boolean;
     modelPath: string;
   } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
 
   const refresh = useCallback(async () => {
-    const s = await window.witness
-      ?.voiceStatus?.({
-        ...(binPath ? { binPath } : {}),
-        ...(modelPath ? { modelPath } : {}),
-        modelSize,
-      })
-      .catch(() => undefined);
-    if (s) setStatus(s);
-  }, [binPath, modelPath, modelSize]);
+    const s = await window.witness?.voiceStatus?.().catch(() => undefined);
+    if (s) setStatus({ modelReady: s.modelReady, modelPath: s.modelPath });
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -655,18 +646,6 @@ function VoiceSection() {
     });
   }, [downloading]);
 
-  const pick = async (kind: "bin" | "model") => {
-    const picked = await window.witness?.pickFile?.(kind);
-    if (!picked) return;
-    if (kind === "bin") {
-      setBinPath(picked);
-      writeVoiceSettings({ binPath: picked });
-    } else {
-      setModelPath(picked);
-      writeVoiceSettings({ modelPath: picked });
-    }
-  };
-
   const downloadModel = async () => {
     if (!window.witness?.voiceDownloadModel) {
       toast.error("仅桌面版可下载模型");
@@ -675,9 +654,7 @@ function VoiceSection() {
     setDownloading(true);
     setProgress(0);
     try {
-      const res = await window.witness.voiceDownloadModel({ model: modelSize });
-      setModelPath(res.path);
-      writeVoiceSettings({ modelPath: res.path });
+      await window.witness.voiceDownloadModel();
       toast.success("语音模型已下载");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "模型下载失败");
@@ -687,13 +664,14 @@ function VoiceSection() {
     }
   };
 
-  const pathInput =
-    "h-8 min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 font-code text-[length:var(--font-size-meta)] text-[var(--color-primary)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-line-strong)] focus:outline-none";
+  const cancelDownload = () => {
+    void window.witness?.voiceDownloadCancel?.().catch(() => {});
+  };
 
   return (
     <Section
       title="语音输入"
-      desc="输入框麦克风通过本机 whisper.cpp 离线转文字（不经云端）。运行时已随安装包内置；模型用量约 148MB，点下方按钮下载。"
+      desc="输入框麦克风通过本机 SenseVoice 离线转文字（不经云端），与 DeepSeek Harness 使用同一引擎/模型；录音按语音段切分后识别，中文直接输出简体。"
     >
       <Card>
         <Row>
@@ -720,115 +698,35 @@ function VoiceSection() {
         <Row divided>
           <RowText
             icon={Mic}
-            label="whisper-cli 路径"
+            label="SenseVoice 模型（INT8）"
             desc={
-              status
-                ? status.binFound
-                  ? "已就绪"
-                  : "未找到内置运行时，请指定 whisper-cli.exe 路径"
-                : "留空使用内置运行时"
-            }
-          />
-          <span className="flex shrink-0 items-center gap-1.5">
-            <input
-              value={binPath}
-              onChange={(e) => {
-                setBinPath(e.target.value);
-                writeVoiceSettings({ binPath: e.target.value });
-              }}
-              placeholder="留空 = 内置运行时"
-              aria-label="whisper-cli 路径"
-              spellCheck={false}
-              className={`${pathInput} w-44`}
-            />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!hasBridge}
-              onClick={() => void pick("bin")}
-            >
-              <FolderOpen size={12} strokeWidth={1.5} aria-hidden />
-              选择
-            </Button>
-          </span>
-        </Row>
-        <Row divided>
-          <RowText
-            icon={Cpu}
-            label="模型规格"
-            desc="小型版识别更准（长句/口音/噪声），转写慢约 3 倍"
-          />
-          <Segmented
-            ariaLabel="模型规格"
-            value={modelSize}
-            options={[
-              { value: "base", label: "基础版 · 148MB" },
-              { value: "small", label: "小型版 · 488MB" },
-            ]}
-            onChange={(v) => {
-              const size = v as "base" | "small";
-              setModelSize(size);
-              writeVoiceSettings({ modelSize: size });
-            }}
-          />
-        </Row>
-        <Row divided>
-          <RowText
-            icon={Mic}
-            label="语音模型"
-            desc={
-              status?.modelFound
-                ? "已下载，可直接转写"
-                : "尚未下载，点击下方按钮下载所选规格"
-            }
-          />
-          <span className="flex shrink-0 items-center gap-1.5">
-            <input
-              value={modelPath}
-              onChange={(e) => {
-                setModelPath(e.target.value);
-                writeVoiceSettings({ modelPath: e.target.value });
-              }}
-              placeholder="留空 = 所选规格的默认模型"
-              aria-label="语音模型路径"
-              spellCheck={false}
-              className={`${pathInput} w-44`}
-            />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!hasBridge}
-              onClick={() => void pick("model")}
-            >
-              <FolderOpen size={12} strokeWidth={1.5} aria-hidden />
-              选择
-            </Button>
-          </span>
-        </Row>
-        <Row divided>
-          <RowText
-            icon={Download}
-            label={modelSize === "small" ? "下载小型版模型" : "下载基础版模型"}
-            desc={
-              status?.modelFound
+              status?.modelReady
                 ? `已就绪：${status.modelPath}`
-                : modelSize === "small"
-                  ? "ggml-small.bin · 488MB · 下载后校验完整性"
-                  : "ggml-base.bin · 148MB · 下载后校验完整性"
+                : "尚未下载（模型本体约 239MB，另含词表与 VAD，共约 242MB），点击下载并校验完整性"
             }
           />
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            className="shrink-0"
-            disabled={!hasBridge || downloading}
-            onClick={() => void downloadModel()}
-          >
-            {downloading ? `下载中 ${progress}%` : "下载模型"}
-          </Button>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {downloading && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={cancelDownload}
+              >
+                取消
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="shrink-0"
+              disabled={!hasBridge || downloading}
+              onClick={() => void downloadModel()}
+            >
+              {downloading ? `下载中 ${progress}%` : status?.modelReady ? "已下载" : "下载模型"}
+            </Button>
+          </span>
         </Row>
       </Card>
     </Section>

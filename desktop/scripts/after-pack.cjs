@@ -40,4 +40,27 @@ module.exports = async function afterPack(context) {
     );
   }
   console.log(`[after-pack] bundled server OK (node-pty at ${ptyPkg})`);
+  // Voice runtime: sherpa-onnx native addon must survive packaging
+  // alongside its platform package (sibling layout is load-bearing).
+  const resourcesDir = path.join(appOutDir, "resources");
+  const sherpaNode = path.join(
+    resourcesDir,
+    "sherpa",
+    "sherpa-onnx-win-x64",
+    "sherpa-onnx.node",
+  );
+  const sherpaWrapper = path.join(
+    resourcesDir,
+    "sherpa",
+    "sherpa-onnx-node",
+    "package.json",
+  );
+  if (!existsSync(sherpaNode) || !existsSync(sherpaWrapper)) {
+    throw new Error(
+      `[after-pack] packaged app is missing the sherpa voice runtime ` +
+        `(sherpa-onnx.node / sherpa-onnx-node/package.json) under ${path.join(resourcesDir, "sherpa")} — ` +
+        `check scripts/stage-server.mjs staging`,
+    );
+  }
+  console.log(`[after-pack] sherpa voice runtime OK`);
 };

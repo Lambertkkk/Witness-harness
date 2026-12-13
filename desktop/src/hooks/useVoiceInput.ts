@@ -5,13 +5,9 @@ import { blobToWav16k } from "../lib/wav";
 export type VoicePhase = "idle" | "recording" | "transcribing";
 
 export type VoiceLanguage = "auto" | "zh" | "en";
-export type VoiceModelSize = "base" | "small";
 
 export interface VoiceSettings {
-  binPath: string;
-  modelPath: string;
   language: VoiceLanguage;
-  modelSize: VoiceModelSize;
 }
 
 const VOICE_SETTINGS_KEY = "witness:voice";
@@ -20,21 +16,13 @@ export function readVoiceSettings(): VoiceSettings {
   try {
     const raw = JSON.parse(
       localStorage.getItem(VOICE_SETTINGS_KEY) ?? "{}",
-    ) as {
-      binPath?: unknown;
-      modelPath?: unknown;
-      language?: unknown;
-      modelSize?: unknown;
-    };
+    ) as { language?: unknown };
     return {
-      binPath: typeof raw.binPath === "string" ? raw.binPath : "",
-      modelPath: typeof raw.modelPath === "string" ? raw.modelPath : "",
       language:
         raw.language === "zh" || raw.language === "en" ? raw.language : "auto",
-      modelSize: raw.modelSize === "small" ? "small" : "base",
     };
   } catch {
-    return { binPath: "", modelPath: "", language: "auto", modelSize: "base" };
+    return { language: "auto" };
   }
 }
 
@@ -61,21 +49,19 @@ function pickMimeType(): string | undefined {
 }
 
 /**
- * Local dictation via whisper.cpp (the Web Speech API does not work
- * in Electron — it depends on Chrome-proprietary Google services and
- * always fails with a network error there). Flow: record with
- * getUserMedia → resample to 16kHz WAV → main-process whisper-cli →
- * final transcript. The callback receives the FINAL transcript only;
+ * Local dictation via SenseVoice + sherpa-onnx (the Web Speech API
+ * does not work in Electron — it depends on Chrome-proprietary
+ * Google services and always fails with a network error there).
+ * Flow: record with getUserMedia → resample to 16kHz WAV →
+ * main-process voice worker (SenseVoice INT8 + Silero VAD) → final
+ * transcript. The callback receives the FINAL transcript only;
  * parents anchor it to the text present when recording started.
  *
  * Interim (quasi-realtime) dictation: while recording, the audio
  * captured so far is re-transcribed every 2.5s and reported through
  * `onPartialText` (full-so-far transcript). Parents anchor it the
  * same way as the final text, so words appear in the input box with
- * a few seconds' lag instead of only after stopping. This is local
- * chunked whisper, not a streaming Web Speech session (Electron has
- * no Google speech service — those SSL handshake errors in the
- * console are Chromium's network stack, not this pipeline).
+ * a few seconds' lag instead of only after stopping.
  */
 export function useVoiceInput(
   onFinalText: (text: string) => void,
@@ -166,14 +152,8 @@ export function useVoiceInput(
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
         if (blob.size === 0) throw new Error("没有录到声音");
         const wav = await blobToWav16k(blob);
-        const { binPath, modelPath, language, modelSize } = readVoiceSettings();
-        const { text } = await voiceTranscribe({
-          data: wav,
-          ...(binPath ? { binPath } : {}),
-          ...(modelPath ? { modelPath } : {}),
-          language,
-          modelSize,
-        });
+        const { language } = readVoiceSettings();
+        const { text } = await voiceTranscribe({ data: wav, language });
         const trimmed = text.trim();
         if (trimmed) onFinalRef.current(trimmed);
         else toast.info("没听清，再试一次");
@@ -218,14 +198,8 @@ export function useVoiceInput(
           const blob = new Blob([...chunks], { type: rec.mimeType || "audio/webm" });
           if (blob.size === 0) return;
           const wav = await blobToWav16k(blob);
-          const { binPath, modelPath, language, modelSize } = readVoiceSettings();
-          const { text } = await voiceTranscribe({
-            data: wav,
-            ...(binPath ? { binPath } : {}),
-            ...(modelPath ? { modelPath } : {}),
-            language,
-            modelSize,
-          });
+          const { language } = readVoiceSettings();
+          const { text } = await voiceTranscribe({ data: wav, language });
           const trimmed = text.trim();
           if (
             trimmed &&

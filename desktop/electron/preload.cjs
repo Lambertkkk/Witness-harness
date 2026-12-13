@@ -15,8 +15,9 @@ contextBridge.exposeInMainWorld("witness", {
   pickFile: (kind) => ipcRenderer.invoke("app:pick-file", kind),
   /** Local dictation (whisper.cpp in main). */
   voiceTranscribe: (args) => ipcRenderer.invoke("voice:transcribe", args),
-  voiceDownloadModel: (args) => ipcRenderer.invoke("voice:download-model", args ?? {}),
-  voiceStatus: (args) => ipcRenderer.invoke("voice:status", args ?? {}),
+  voiceDownloadModel: () => ipcRenderer.invoke("voice:download-model"),
+  voiceDownloadCancel: () => ipcRenderer.invoke("voice:download-cancel"),
+  voiceStatus: () => ipcRenderer.invoke("voice:status"),
   onVoiceModelProgress: (cb) => {
     const listener = (_event, p) => cb(p);
     ipcRenderer.on("voice:model-progress", listener);

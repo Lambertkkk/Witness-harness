@@ -223,74 +223,60 @@ if (!(await bundleWithEsbuild())) {
 // which was the slow part of every pack.
 
 /**
- * whisper.cpp runtime (voice dictation): download the pinned Windows
- * x64 CPU build once into build/whisper-cache, stage whisper-cli.exe
- * + DLLs into build/whisper/ (shipped as extraResources). Failure is
- * a warning, not a pack failure — voice input then asks for a custom
- * binary path in Settings.
+ * sherpa-onnx runtime (voice dictation, SenseVoice): stage the
+ * JS wrapper + win-x64 native package as sibling dirs under
+ * build/sherpa/ (shipped as extraResources to resources/sherpa).
+ * The wrapper's addon loader resolves ../sherpa-onnx-win-x64
+ * relative to itself, so the sibling layout is load-bearing.
+ * Mandatory: voice has no fallback engine anymore, so a missing
+ * runtime fails the pack instead of shipping a dead mic button.
  */
-async function ensureWhisperRuntime() {
-  const whisperDest = join(desktopRoot, "build", "whisper");
-  const cli = join(whisperDest, "whisper-cli.exe");
-  if (existsSync(cli)) {
-    console.log("[stage-server] whisper runtime cached");
-    return;
+async function ensureSherpaRuntime() {
+  const sherpaDest = join(desktopRoot, "build", "sherpa");
+  rmSync(sherpaDest, { recursive: true, force: true });
+  mkdirSync(sherpaDest, { recursive: true });
+  const fail = (msg) => {
+    console.error(`[stage-server] ${msg}`);
+    process.exit(1);
+  };
+  const nodePkg = join(desktopRoot, "node_modules", "sherpa-onnx-node");
+  if (!existsSync(join(nodePkg, "package.json"))) {
+    fail("sherpa-onnx-node not installed — run `pnpm install` in desktop (voice engine is mandatory now)");
   }
+  // pnpm keeps the platform package in the store, not top-level
+  // node_modules (same layout trap as node-pty): search both.
+  const platCandidates = [join(desktopRoot, "node_modules", "sherpa-onnx-win-x64")];
   try {
-    mkdirSync(whisperDest, { recursive: true });
-    const cacheDir = join(desktopRoot, "build", "whisper-cache");
-    mkdirSync(cacheDir, { recursive: true });
-    const zipPath = join(cacheDir, "whisper-bin-x64.zip");
-    const zipUrl =
-      "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
-    if (!existsSync(zipPath)) {
-      console.log("[stage-server] downloading whisper.cpp runtime (win x64)…");
-      const res = await fetch(zipUrl, { redirect: "follow" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
-    }
-    const extracted = join(cacheDir, "extracted");
-    rmSync(extracted, { recursive: true, force: true });
-    mkdirSync(extracted, { recursive: true });
-    // Prefer bsdtar (ships with Windows 10+): Expand-Archive under the
-    // PowerShell 7.7 that PATH resolves first fails intermittently
-    // (ExtractToDirectory overload), while tar.exe is deterministic.
-    let ps = spawnSync("tar.exe", ["-xf", zipPath, "-C", extracted], { encoding: "utf8" });
-    if (ps.status !== 0 || !existsSync(join(extracted, "Release"))) {
-      ps = spawnSync(
-        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-        [
-          "-NoProfile",
-          "-Command",
-          `Expand-Archive -Force -LiteralPath '${zipPath}' -DestinationPath '${extracted}'`,
-        ],
-        { encoding: "utf8" },
-      );
-      if (ps.status !== 0) {
-        throw new Error(`zip extract failed: ${String(ps.stderr || ps.stdout || "").trim().slice(0, 200)}`);
+    const store = join(desktopRoot, "node_modules", ".pnpm");
+    for (const entry of readdirSync(store)) {
+      if (entry.startsWith("sherpa-onnx-win-x64@")) {
+        platCandidates.push(join(store, entry, "node_modules", "sherpa-onnx-win-x64"));
       }
     }
-    const releaseDir = join(extracted, "Release");
-    for (const f of readdirSync(releaseDir)) {
-      if (f === "whisper-cli.exe" || f.endsWith(".dll")) {
-        cpSync(join(releaseDir, f), join(whisperDest, f));
-      }
-    }
-    if (!existsSync(cli)) throw new Error("whisper-cli.exe missing after extract");
-    console.log("[stage-server] whisper runtime staged");
-  } catch (e) {
-    console.warn(
-      `[stage-server] WARNING whisper runtime unavailable: ${e instanceof Error ? e.message : String(e)} — voice input will prompt for a custom path`,
-    );
-    mkdirSync(whisperDest, { recursive: true });
-    writeFileSync(
-      join(whisperDest, "README.txt"),
-      "whisper.cpp runtime unavailable at pack time; voice input needs a custom whisper-cli path in Settings.\n",
-    );
+  } catch {
+    /* no store — top-level candidate only */
   }
+  const platPkg = platCandidates.find((c) => existsSync(join(c, "sherpa-onnx.node")));
+  if (!platPkg) {
+    fail("sherpa-onnx-win-x64 native addon missing — run `pnpm install` in desktop");
+  }
+  cpSync(realpathSync(nodePkg), join(sherpaDest, "sherpa-onnx-node"), {
+    recursive: true,
+    dereference: true,
+  });
+  cpSync(realpathSync(platPkg), join(sherpaDest, "sherpa-onnx-win-x64"), {
+    recursive: true,
+    dereference: true,
+  });
+  const stagedNode = join(sherpaDest, "sherpa-onnx-win-x64", "sherpa-onnx.node");
+  if (!existsSync(stagedNode)) {
+    fail(`sherpa native addon copy incomplete at ${sherpaDest}`);
+  }
+  console.log("[stage-server] sherpa-onnx runtime staged");
 }
 
-await ensureWhisperRuntime();
+await ensureSherpaRuntime();
+
 
 // Fail packaging (not the packaged app) when the staged server is incomplete.
 const required = [

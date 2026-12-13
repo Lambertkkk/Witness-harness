@@ -69,31 +69,25 @@ export interface WitnessBridge {
   openExternal?: (url: string) => Promise<void>;
   /** Reveal a local file in the OS file manager (session menu). */
   revealPath?: (target: string) => Promise<void>;
-  /** Native file picker for voice settings (whisper-cli exe / ggml model). */
+  /** Native file picker (generic). */
   pickFile?: (kind: "bin" | "model") => Promise<string | null>;
-  /** Local dictation: WAV bytes → whisper.cpp transcript (main process). */
+  /** Local dictation: WAV bytes → SenseVoice transcript (main-process worker). */
   voiceTranscribe?: (args: {
     data: ArrayBuffer;
-    binPath?: string;
-    modelPath?: string;
     language?: string;
-    modelSize?: string;
   }) => Promise<{ text: string }>;
-  /** Download the default base whisper model into userData/models. */
-  voiceDownloadModel?: (args?: {
-    model?: string;
-  }) => Promise<{ path: string; size: number; exists?: boolean }>;
-  /** Resolve/check whisper binary + model availability. */
-  voiceStatus?: (args: {
-    binPath?: string;
-    modelPath?: string;
-    modelSize?: string;
-  }) => Promise<{
-    binPath: string;
-    binFound: boolean;
+  /** Download the SenseVoice INT8 model set into userData/models. */
+  voiceDownloadModel?: () => Promise<{ modelPath: string; exists?: boolean }>;
+  /** Cancel an in-flight model download. */
+  voiceDownloadCancel?: () => Promise<boolean>;
+  /** SenseVoice engine/model availability. */
+  voiceStatus?: () => Promise<{
+    engine: string;
+    modelReady: boolean;
     modelPath: string;
-    modelFound: boolean;
-    defaultModelPath: string;
+    tokensPath: string;
+    vadPath: string;
+    engineRunning: boolean;
   }>;
   onVoiceModelProgress?: (
     cb: (p: { received: number; total: number }) => void,

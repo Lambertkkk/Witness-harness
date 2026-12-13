@@ -15,7 +15,7 @@ const {
   shell,
   Menu,
 } = require("electron");
-const { spawn } = require("node:child_process");
+const { spawn, fork } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
 const https = require("node:https");
@@ -1080,175 +1080,194 @@ ipcMain.handle("app:pick-file", async (_event, kind) => {
     properties: ["openFile"],
     filters:
       kind === "bin"
-        ? [{ name: "whisper-cli", extensions: ["exe"] }]
-        : [{ name: "Whisper 模型", extensions: ["bin"] }],
+        ? [{ name: "可执行文件", extensions: ["exe"] }]
+        : [{ name: "ONNX 模型", extensions: ["onnx"] }],
   });
   return res.canceled ? null : (res.filePaths[0] ?? null);
 });
 
-/* ---- Voice dictation: local whisper.cpp (bundled binary, on-demand
- * model download). The Web Speech API cannot be used here: Electron's
- * Chromium has no Google speech service key, so recognition always
- * fails with a network error (electron#46143). ---- */
-// base (148MB, fast) vs small (488MB, ~3x slower but more accurate
-// on long/noisy clips; zh output is Traditional at both sizes, the
-// t2s conversion below handles that). Sizes/hashes measured from the
-// canonical hf-mirror artifacts.
-const VOICE_MODELS = {
-  base: {
-    file: "ggml-base.bin",
-    size: 147951465,
-    sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+/* ---- Voice dictation: local SenseVoice via sherpa-onnx — the same
+ * engine/model family DeepSeek Harness bundles
+ * (dsh-experimental-speech-to-text-sensevoice): SenseVoiceSmall INT8
+ * ONNX + Silero VAD, inference in a disposable Electron-as-Node
+ * subprocess (onnxruntime hangs inside utilityProcess services —
+ * verified live; DSH likewise uses a managed subprocess). Models
+ * download on demand to userData/models/sensevoice with sha256
+ * verification from hf-mirror / huggingface. The Web Speech API
+ * cannot be used here (Electron lacks Google's speech service). ---- */
+const SENSEVOICE_ASSETS = [
+  {
+    name: "model.int8.onnx",
+    repoPath:
+      "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/model.int8.onnx",
+    bytes: 239233841,
+    sha256: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    vad: false,
   },
-  small: {
-    file: "ggml-small.bin",
-    size: 487601967,
-    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+  {
+    name: "tokens.txt",
+    repoPath:
+      "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt",
+    bytes: 315894,
+    sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    vad: false,
   },
-};
-function voiceModelSpec(key) {
-  return VOICE_MODELS[key] === undefined ? VOICE_MODELS.base : VOICE_MODELS[key];
-}
-function voiceModelUrls(spec) {
-  return [
-    `https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/${spec.file}`,
-    `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${spec.file}`,
-  ];
-}
-function voiceModelPathFor(key) {
-  return path.join(app.getPath("userData"), "models", voiceModelSpec(key).file);
+  {
+    name: "silero_vad.onnx",
+    repoPath: "csukuangfj/vad/resolve/fba88cd2e921609e7675c3aaf51e0b9b295da4bc/silero_vad.onnx",
+    bytes: 1807522,
+    sha256: "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28",
+    vad: true,
+  },
+];
+
+function senseVoicePaths() {
+  const modelsDir = path.join(app.getPath("userData"), "models");
+  const dir = path.join(modelsDir, "sensevoice");
+  return {
+    dir,
+    model: path.join(dir, "model.int8.onnx"),
+    tokens: path.join(dir, "tokens.txt"),
+    vad: path.join(modelsDir, "silero_vad.onnx"),
+  };
 }
 
-function voiceDefaultModelPath() {
-  return voiceModelPathFor("base");
+function senseVoiceAssetDest(asset) {
+  const p = senseVoicePaths();
+  return asset.vad ? p.vad : path.join(p.dir, asset.name);
 }
 
-/** Renderer-supplied voice paths are user choices from Settings,
- *  but the IPC surface must not become an arbitrary-exec primitive:
- *  only whisper-shaped executables / .bin models are accepted. */
-function safeCustomVoicePath(custom, nameRe) {
-  if (typeof custom !== "string") return undefined;
-  const p = custom.trim();
-  if (!p || p.length > 600 || /[\0\r\n]/.test(p)) return undefined;
-  if (!nameRe.test(path.basename(p))) return undefined;
-  return p;
-}
-
-function resolveVoiceBin(custom) {
-  const bundled = app.isPackaged
-    ? path.join(process.resourcesPath, "whisper", "whisper-cli.exe")
-    : path.join(__dirname, "..", "build", "whisper", "whisper-cli.exe");
-  const candidates = [
-    safeCustomVoicePath(custom, /^whisper.*\.exe$/i),
-    process.env.WHISPER_CLI,
-    bundled,
-    path.join(app.getPath("userData"), "whisper", "whisper-cli.exe"),
-  ].filter(Boolean);
-  return candidates.find((c) => existsSync(c)) ?? candidates[0] ?? "whisper-cli.exe";
-}
-
-function resolveVoiceModel(custom, sizeKey) {
-  const safe = safeCustomVoicePath(custom, /\.bin$/i);
-  if (safe) return safe;
-  if (process.env.WHISPER_MODEL) return process.env.WHISPER_MODEL;
-  // Selected size wins when downloaded; otherwise fall back to base
-  // so dictation keeps working before the big download finishes.
-  const wanted = voiceModelPathFor(sizeKey);
-  if (existsSync(wanted)) return wanted;
-  return voiceDefaultModelPath();
-}
-
-const { toSimplified } = (() => {
-  try {
-    return require("./t2s.cjs");
-  } catch {
-    return { toSimplified: (t) => t };
-  }
-})();
-
-function runWhisper(bin, model, wavPath, language) {
-  // "auto" lets whisper detect per clip (English clips transcribe as
-  // English instead of forced-Chinese gibberish). Chinese output
-  // skews Traditional, so zh/yue results are converted to Simplified.
-  const lang = language === "zh" || language === "en" ? language : "auto";
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-m", model, "-f", wavPath, "-l", lang, "-nt", "-p", "1"], {
-      windowsHide: true,
-    });
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        /* already gone */
-      }
-      reject(new Error("转写超时（180s），请重试"));
-    }, 180_000);
-    child.stdout?.on("data", (d) => {
-      out = (out + d.toString()).slice(-1_000_000);
-    });
-    child.stderr?.on("data", (d) => {
-      err = (err + d.toString()).slice(-256_000);
-    });
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        reject(
-          new Error(`转写失败（退出码 ${code}）：${err.trim().slice(-300) || "未知错误"}`),
-        );
-        return;
-      }
-      const rawText = out
-        .split(/\r?\n/)
-        .map((l) => l.replace(/^\[[^\]]*\]\s*/, "").trim())
-        .filter(Boolean)
-        .join(" ");
-      const detected = (
-        err.match(/auto-detected language:\s*([a-z\-]+)/i)?.[1] ?? ""
-      ).toLowerCase();
-      const effective = lang === "auto" ? detected : lang;
-      const text =
-        effective === "zh" || effective === "yue" ? toSimplified(rawText) : rawText;
-      resolve(text);
-    });
+function senseVoiceReady() {
+  return SENSEVOICE_ASSETS.every((asset) => {
+    const dest = senseVoiceAssetDest(asset);
+    return existsSync(dest) && statSync(dest).size === asset.bytes;
   });
 }
 
-ipcMain.handle("voice:status", (_event, args) => {
-  const binPath = resolveVoiceBin(args?.binPath);
-  const modelPath = resolveVoiceModel(args?.modelPath, args?.modelSize);
-  const wantedPath = voiceModelPathFor(args?.modelSize);
+/* Voice worker lifecycle: lazy fork on first transcribe, kept warm
+ * for 5 minutes after last use (DSH parity), sequential requests. */
+let voiceWorker = null;
+let voiceWorkerReadyPromise = null;
+let voiceWorkerResolve = null;
+let voiceWorkerReject = null;
+const voicePending = new Map();
+let voiceSeq = 0;
+let voiceIdleTimer = null;
+let voiceChain = Promise.resolve();
+
+function resetVoiceIdleTimer() {
+  if (voiceIdleTimer) clearTimeout(voiceIdleTimer);
+  voiceIdleTimer = setTimeout(() => stopVoiceWorker(), 300_000);
+  voiceIdleTimer.unref?.();
+}
+
+function stopVoiceWorker() {
+  if (voiceIdleTimer) {
+    clearTimeout(voiceIdleTimer);
+    voiceIdleTimer = null;
+  }
+  const child = voiceWorker;
+  voiceWorker = null;
+  voiceWorkerReadyPromise = null;
+  voiceWorkerResolve = null;
+  voiceWorkerReject = null;
+  for (const [, entry] of voicePending) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error("语音引擎已停止"));
+  }
+  voicePending.clear();
+  try {
+    child?.kill();
+  } catch {
+    /* already gone */
+  }
+}
+
+function ensureVoiceWorker() {
+  if (voiceWorker && voiceWorkerReadyPromise) return voiceWorkerReadyPromise;
+  const paths = senseVoicePaths();
+  const child = fork(path.join(__dirname, "voice-worker.cjs"), [], {
+    execPath: process.execPath,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  voiceWorker = child;
+  child.stderr?.on("data", (d) => {
+    safeWrite(process.stderr, `[voice-worker] ${String(d).trim().slice(0, 400)}\n`);
+  });
+  voiceWorkerReadyPromise = new Promise((resolve, reject) => {
+    voiceWorkerResolve = resolve;
+    voiceWorkerReject = reject;
+  });
+  child.on("message", (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "hello") {
+      child.send({ type: "init", model: paths.model, tokens: paths.tokens, vad: paths.vad });
+    } else if (msg.type === "ready") {
+      voiceWorkerResolve?.();
+      voiceWorkerResolve = null;
+      voiceWorkerReject = null;
+    } else if (msg.type === "result" || msg.type === "error") {
+      const entry = voicePending.get(msg.id);
+      if (!entry) return;
+      voicePending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.type === "result") entry.resolve(String(msg.text ?? ""));
+      else entry.reject(new Error(String(msg.message ?? "语音识别失败")));
+    }
+  });
+  const onGone = () => {
+    if (voiceWorker === child) {
+      stopVoiceWorker();
+      voiceWorkerReject?.(new Error("语音引擎意外退出"));
+      voiceWorkerReject = null;
+    }
+  };
+  child.on("exit", onGone);
+  child.on("error", onGone);
+  return voiceWorkerReadyPromise;
+}
+
+function transcribeViaWorker(wavPath, language) {
+  // Serialize: sherpa recognizer is single-session; queue in arrival order.
+  const run = async () => {
+    if (!senseVoiceReady()) {
+      throw new Error("未找到 SenseVoice 模型，请在「设置 → 通用 → 语音输入」里下载模型");
+    }
+    await ensureVoiceWorker();
+    const id = ++voiceSeq;
+    const lang = language === "zh" || language === "en" ? language : "auto";
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        voicePending.delete(id);
+        reject(new Error("转写超时（120s），请重试"));
+      }, 120_000);
+      timer.unref?.();
+      voicePending.set(id, { resolve, reject, timer });
+      voiceWorker.send({ type: "transcribe", id, wavPath, language: lang });
+    });
+  };
+  const result = voiceChain.then(run, run);
+  voiceChain = result.catch(() => {});
+  result.then(resetVoiceIdleTimer, resetVoiceIdleTimer);
+  return result;
+}
+
+ipcMain.handle("voice:status", () => {
+  const paths = senseVoicePaths();
   return {
-    binPath,
-    binFound: existsSync(binPath),
-    modelPath,
-    // Found = the *selected size's* file is present (fallback to base
-    // still transcribes, but the settings download row tracks the
-    // chosen size honestly).
-    modelFound: safeCustomVoicePath(args?.modelPath, /\.bin$/i)
-      ? existsSync(modelPath)
-      : existsSync(wantedPath),
-    defaultModelPath: voiceDefaultModelPath(),
+    engine: "sensevoice",
+    modelReady: senseVoiceReady(),
+    modelPath: paths.model,
+    tokensPath: paths.tokens,
+    vadPath: paths.vad,
+    engineRunning: !!voiceWorker,
   };
 });
 
 ipcMain.handle("voice:transcribe", async (_event, args) => {
-  const bin = resolveVoiceBin(args?.binPath);
-  if (!existsSync(bin)) {
-    throw new Error(
-      "未找到 whisper-cli，请在「设置 → 通用 → 语音输入」里选择其路径",
-    );
-  }
-  const model = resolveVoiceModel(args?.modelPath, args?.modelSize);
-  if (!existsSync(model)) {
-    throw new Error(
-      "未找到语音模型，请在「设置 → 通用 → 语音输入」里下载模型",
-    );
+  if (!senseVoiceReady()) {
+    throw new Error("未找到 SenseVoice 模型，请在「设置 → 通用 → 语音输入」里下载模型");
   }
   const data = Buffer.from(args?.data ?? new ArrayBuffer(0));
   if (!data.length) throw new Error("录音为空");
@@ -1259,7 +1278,7 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
   const wavPath = path.join(dir, `rec-${Date.now()}.wav`);
   writeFileSync(wavPath, data);
   try {
-    return { text: await runWhisper(bin, model, wavPath, args?.language) };
+    return { text: await transcribeViaWorker(wavPath, args?.language) };
   } finally {
     try {
       unlinkSync(wavPath);
@@ -1268,6 +1287,8 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
     }
   }
 });
+
+let downloadAbortRequested = false;
 
 const MODEL_DOWNLOAD_HOSTS = (host) =>
   host === "hf-mirror.com" ||
@@ -1312,6 +1333,10 @@ function downloadToFile(url, dest, redirects = 0, maxBytes = Infinity) {
       const file = createWriteStream(dest);
       res.on("data", (chunk) => {
         received += chunk.length;
+        if (downloadAbortRequested) {
+          req.destroy(new Error("下载已取消"));
+          return;
+        }
         if (received > maxBytes) {
           // Abort mid-stream: a hostile mirror must not fill the disk
           // before the after-the-fact size/hash checks ever run.
@@ -1341,52 +1366,57 @@ function downloadToFile(url, dest, redirects = 0, maxBytes = Infinity) {
   });
 }
 
-ipcMain.handle("voice:download-model", async (_event, args) => {
-  const spec = voiceModelSpec(args?.model);
-  const dest = voiceModelPathFor(args?.model);
-  if (existsSync(dest) && statSync(dest).size === spec.size) {
-    return { path: dest, size: spec.size, exists: true };
+ipcMain.handle("voice:download-cancel", () => {
+  downloadAbortRequested = true;
+  return true;
+});
+
+ipcMain.handle("voice:download-model", async () => {
+  downloadAbortRequested = false;
+  if (senseVoiceReady()) {
+    return { exists: true, modelPath: senseVoicePaths().model };
   }
-  mkdirSync(path.dirname(dest), { recursive: true });
-  const tmp = `${dest}.tmp`;
-  let lastErr = null;
-  for (const url of voiceModelUrls(spec)) {
-    try {
-      await downloadToFile(url, tmp, 0, spec.size + 1024 * 1024);
-      lastErr = null;
-      break;
-    } catch (e) {
-      lastErr = e;
+  const origins = ["https://hf-mirror.com", "https://huggingface.co"];
+  for (const asset of SENSEVOICE_ASSETS) {
+    const dest = senseVoiceAssetDest(asset);
+    if (existsSync(dest) && statSync(dest).size === asset.bytes) continue;
+    mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = `${dest}.tmp`;
+    let lastErr = null;
+    for (const origin of origins) {
+      try {
+        await downloadToFile(`${origin}/${asset.repoPath}`, tmp, 0, asset.bytes + 1024 * 1024);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        if (String(e?.message ?? "").includes("已取消")) break;
+      }
     }
-  }
-  if (lastErr) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      /* ignore */
+    const cleanup = () => {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        /* ignore */
+      }
+    };
+    if (lastErr) {
+      cleanup();
+      throw lastErr;
     }
-    throw lastErr;
-  }
-  const size = statSync(tmp).size;
-  if (size !== spec.size) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      /* ignore */
+    const size = statSync(tmp).size;
+    if (size !== asset.bytes) {
+      cleanup();
+      throw new Error(`模型文件 ${asset.name} 下载不完整（${size} bytes），请重试`);
     }
-    throw new Error(`模型下载不完整（${size} bytes），请重试`);
-  }
-  const hash = crypto.createHash("sha256").update(readFileSync(tmp)).digest("hex");
-  if (hash !== spec.sha256) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      /* ignore */
+    const hash = crypto.createHash("sha256").update(readFileSync(tmp)).digest("hex");
+    if (hash !== asset.sha256) {
+      cleanup();
+      throw new Error(`模型文件 ${asset.name} 校验失败，请重试`);
     }
-    throw new Error("模型文件校验失败，请重试");
+    renameSync(tmp, dest);
   }
-  renameSync(tmp, dest);
-  return { path: dest, size };
+  return { exists: false, modelPath: senseVoicePaths().model };
 });
 
 /* Shortcut self-heal: electron-builder's NSIS shortcut creation (and
