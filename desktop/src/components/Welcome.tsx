@@ -29,6 +29,7 @@ import type { FileAttachment } from "../types/harness";
 import { useHarness } from "../state/store";
 import { usePromptHistory } from "../hooks/usePromptHistory";
 import { estimateTokens, formatTokens } from "../lib/format";
+import { requestScrollToBottom } from "../lib/scrollBridge";
 import { cn } from "../lib/cn";
 import { IconButton } from "../ui/primitives/IconButton";
 import { Logo } from "../ui/primitives/Logo";
@@ -217,6 +218,7 @@ export function Welcome() {
     // the attachment paths ride along in the adapter payload either way.
     stopVoice();
     adapter.sendPrompt(text || "请查看附加文件", attachments);
+    requestScrollToBottom();
     pushHistory(text || "请查看附加文件");
     setMentionOpen(false);
     setValue("");

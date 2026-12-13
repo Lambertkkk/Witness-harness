@@ -12,6 +12,7 @@ import type { PanelId } from "../workpanel/WorkPanel";
 
 import { toast } from "sonner";
 import { addAttachmentsGated, filesToAttachmentPaths, looksLikePath } from "./attachments";
+import { requestScrollToBottom } from "../../lib/scrollBridge";
 import { AttachmentChips } from "./AttachmentChips";
 import { VoiceButton } from "./VoiceButton";
 import { useVoiceInput } from "../../hooks/useVoiceInput";
@@ -220,6 +221,7 @@ export function Composer({
     adapter.sendPrompt((text || "请查看附加文件") + annBlock, attachments, {
       skills: skillPicks,
     });
+    requestScrollToBottom();
     if (annEntries.length) dispatch({ type: "ui/clear_annotations" });
     pushHistory(text);
     setValue("");

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { cn } from "../../lib/cn";
 import { formatElapsed } from "../../lib/format";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
+import { SCROLL_TO_BOTTOM_EVENT, requestScrollToBottom } from "../../lib/scrollBridge";
 import { useHarness } from "../../state/store";
 import type { ConversationNode } from "../../types/harness";
 import { ConversationSkeleton } from "../ui/skeleton";
@@ -34,9 +35,21 @@ export function Conversation() {
     (node: ConversationNode) => {
       if (node.kind !== "error") return;
       adapter.sendPrompt("继续", []);
+      requestScrollToBottom();
     },
     [adapter],
   );
+
+  // Send = jump to the latest message and stay pinned while it runs,
+  // even if the user had scrolled up into history.
+  useEffect(() => {
+    const onScrollRequest = () => {
+      // Next frame: the optimistic bubble from this send has laid out.
+      requestAnimationFrame(() => scrollToBottom());
+    };
+    window.addEventListener(SCROLL_TO_BOTTOM_EVENT, onScrollRequest);
+    return () => window.removeEventListener(SCROLL_TO_BOTTOM_EVENT, onScrollRequest);
+  }, [scrollToBottom]);
 
   // History paging: scrolling to the very top (or clicking the
   // sentinel row) loads the next older page; scroll position is
