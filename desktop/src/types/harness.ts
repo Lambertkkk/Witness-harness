@@ -456,6 +456,8 @@ export interface AppState {
    *  False (default) = the model browses/views screenshots in the
    *  background without popping the panel over the conversation. */
   browserAutoOpen: boolean;
+  /** Ctrl+Alt+A region-screenshot hotkey registered in main. */
+  screenshotHotkey: boolean;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
   annotations: Record<string, FileAnnotation[]>;
   sidebarCollapsed: boolean;
@@ -497,6 +499,7 @@ export const EMPTY_STATE: AppState = {
   activeTerminalId: null,
   browserOpenSeq: 0,
   browserAutoOpen: false,
+  screenshotHotkey: true,
   theme: "light",
   density: "comfortable",
   proseSize: "md",

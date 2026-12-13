@@ -1,6 +1,18 @@
 /* Electron main process (CommonJS entry; package.json "main"). */
-const { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, screen, shell, Menu } =
-  require("electron");
+const {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  screen,
+  shell,
+  Menu,
+} = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const https = require("node:https");
@@ -633,6 +645,148 @@ function applyingBrowserBoundsSafe(bounds, visible) {
 }
 
 ipcMain.handle("browser:control", (_event, op, args) => browserControl(op, args ?? {}));
+
+/* ---------------- Region screenshot (QQ/WeChat style) ----------------
+ * Ctrl+Alt+A toggles a fullscreen transparent overlay (its own tiny
+ * vanilla page, no React bundle parse on the hot path). The window is
+ * created once and reused; each invocation captures the primary
+ * display via desktopCapturer and pushes the JPEG to the overlay. */
+let screenshotWin = null;
+let screenshotHotkeyOn = false;
+const SCREENSHOT_ACCELERATOR = "CommandOrControl+Alt+A";
+
+function ensureScreenshotWindow() {
+  if (screenshotWin && !screenshotWin.isDestroyed()) return screenshotWin;
+  screenshotWin = new BrowserWindow({
+    frame: false,
+    transparent: true,
+    show: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    focusable: true,
+    hasShadow: false,
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  screenshotWin.loadFile(path.join(__dirname, "screenshot.html")).catch(() => {});
+  screenshotWin.on("closed", () => {
+    screenshotWin = null;
+  });
+  return screenshotWin;
+}
+
+async function toggleScreenshot() {
+  const w = ensureScreenshotWindow();
+  if (w.isVisible()) {
+    w.hide();
+    return;
+  }
+  const display = screen.getPrimaryDisplay();
+  const scale = display.scaleFactor || 1;
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: {
+      width: Math.round(display.size.width * scale),
+      height: Math.round(display.size.height * scale),
+    },
+    fetchWindowIcons: false,
+  });
+  const src =
+    sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
+  if (!src) return;
+  const dataUrl =
+    "data:image/jpeg;base64," + src.thumbnail.toJPEG(85).toString("base64");
+  w.setBounds(display.bounds);
+  w.show();
+  w.focus();
+  w.webContents.send("screenshot:show", {
+    dataUrl,
+    width: display.bounds.width,
+    height: display.bounds.height,
+  });
+}
+
+ipcMain.handle("screenshot:set-hotkey", (_event, enabled) => {
+  try {
+    if (enabled) {
+      if (!screenshotHotkeyOn) {
+        screenshotHotkeyOn = globalShortcut.register(SCREENSHOT_ACCELERATOR, () => {
+          void toggleScreenshot().catch(() => {});
+        });
+      }
+    } else if (screenshotHotkeyOn) {
+      globalShortcut.unregister(SCREENSHOT_ACCELERATOR);
+      screenshotHotkeyOn = false;
+    }
+    return screenshotHotkeyOn;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle("screenshot:close", () => {
+  screenshotWin?.hide();
+  return true;
+});
+
+ipcMain.handle("screenshot:copy", (_event, dataUrl) => {
+  clipboard.writeImage(nativeImage.createFromDataURL(String(dataUrl ?? "")));
+  return true;
+});
+
+ipcMain.handle("screenshot:save", async (_event, dataUrl) => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const res = await dialog.showSaveDialog({
+    defaultPath: `screenshot-${stamp}.png`,
+    filters: [{ name: "PNG 图片", extensions: ["png"] }],
+  });
+  if (res.canceled || !res.filePath) return false;
+  writeFileSync(
+    res.filePath,
+    nativeImage.createFromDataURL(String(dataUrl ?? "")).toPNG(),
+  );
+  return true;
+});
+
+ipcMain.handle("screenshot:pin", (_event, dataUrl, w, h) => {
+  const width = Math.max(80, Math.min(560, Math.round(Number(w) || 320)));
+  const height = Math.max(60, Math.round((Number(h) || 200) * (width / Math.max(1, Number(w) || 1))));
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const pin = new BrowserWindow({
+    width,
+    height,
+    x: wa.x + wa.width - width - 16,
+    y: wa.y + wa.height - height - 16,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    backgroundColor: "#111113",
+    webPreferences: { contextIsolation: true, sandbox: true },
+  });
+  const html =
+    "<!doctype html><html><body style='margin:0;background:#111;display:flex;align-items:center;justify-content:center;height:100vh;-webkit-app-region:drag'>" +
+    "<img src='" + String(dataUrl ?? "") + "' style='width:100%;height:100%;object-fit:contain' draggable='false'>" +
+    "<span onclick='window.close()' title='关闭' style='position:fixed;top:6px;right:8px;color:#fff;background:rgba(0,0,0,.55);border-radius:6px;padding:2px 8px;font:12px system-ui;cursor:pointer;-webkit-app-region:no-drag'>✕</span>" +
+    "</body></html>";
+  pin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch(() => {});
+  return true;
+});
+
+app.on("will-quit", () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* noop */
+  }
+});
 
 // Clipboard writes go through main: renderer navigator.clipboard is
 // subject to the session permission handler + focus rules and

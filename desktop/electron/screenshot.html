@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: 'self' blob:;" />
+    <title>截图</title>
+    <style>
+      html, body {
+        margin: 0; padding: 0; width: 100%; height: 100%;
+        overflow: hidden; background: transparent;
+        font-family: "Inter", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-user-select: none; user-select: none;
+      }
+      #app { position: fixed; inset: 0; cursor: crosshair; }
+      #shot { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #mask, #draw { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      #draw { pointer-events: none; }
+      .handle {
+        position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px;
+        background: #fff; border: 1.5px solid #2b7fff; border-radius: 2px;
+        z-index: 30; display: none;
+      }
+      #sizeLabel {
+        position: absolute; z-index: 31; display: none;
+        background: rgba(20, 20, 22, 0.85); color: #fff;
+        font-size: 12px; line-height: 1; padding: 4px 7px; border-radius: 4px;
+        font-variant-numeric: tabular-nums; pointer-events: none;
+      }
+      #loupe {
+        position: absolute; z-index: 40; display: none; pointer-events: none;
+        border: 1px solid rgba(255,255,255,.85); border-radius: 6px;
+        box-shadow: 0 4px 18px rgba(0,0,0,.45); overflow: hidden; background: #111;
+      }
+      #loupeInfo {
+        position: absolute; left: 0; right: 0; bottom: 0;
+        background: rgba(15,15,17,.82); color: #fff; font-size: 11px;
+        padding: 3px 6px; font-family: Consolas, monospace;
+        display: flex; justify-content: space-between; gap: 8px;
+      }
+      #loupeInfo .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; border: 1px solid rgba(255,255,255,.5); }
+      #hint {
+        position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
+        z-index: 50; display: none;
+        background: rgba(20,20,22,.85); color: #e8e8ea; font-size: 12.5px;
+        padding: 7px 14px; border-radius: 8px; pointer-events: none;
+      }
+      #toolbar {
+        position: absolute; z-index: 60; display: none;
+        align-items: center; gap: 2px;
+        background: #26262a; border: 1px solid rgba(255,255,255,.14);
+        border-radius: 10px; padding: 5px 6px;
+        box-shadow: 0 8px 28px rgba(0,0,0,.5);
+      }
+      #toolbar .sep { width: 1px; height: 20px; background: rgba(255,255,255,.14); margin: 0 4px; }
+      #toolbar button {
+        width: 32px; height: 32px; display: grid; place-items: center;
+        border: 0; border-radius: 7px; background: transparent; color: #d9d9de;
+        cursor: pointer; padding: 0;
+      }
+      #toolbar button:hover { background: rgba(255,255,255,.12); color: #fff; }
+      #toolbar button.active { background: #2b7fff; color: #fff; }
+      #toolbar button.ok { background: #2b7fff; color: #fff; }
+      #toolbar button.ok:hover { background: #3d8bff; }
+      #toolbar button svg { width: 17px; height: 17px; }
+      #colors {
+        position: absolute; z-index: 61; display: none; align-items: center; gap: 6px;
+        background: #26262a; border: 1px solid rgba(255,255,255,.14);
+        border-radius: 10px; padding: 7px 9px; box-shadow: 0 8px 28px rgba(0,0,0,.5);
+      }
+      #colors button { width: 16px; height: 16px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
+      #colors button.active { border-color: #fff; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <img id="shot" alt="" />
+      <canvas id="mask"></canvas>
+      <canvas id="draw"></canvas>
+      <div id="sizeLabel">0 × 0</div>
+      <div id="loupe">
+        <canvas id="loupeCanvas" width="168" height="168"></canvas>
+        <div id="loupeInfo"><span id="loupePos">0, 0</span><span id="loupeColor"></span></div>
+      </div>
+      <div id="hint">拖动鼠标选择截图区域 · 双击或回车完成 · Esc 取消</div>
+      <div id="colors"></div>
+      <div id="toolbar"></div>
+    </div>
+    <script src="./screenshot.js"></script>
+  </body>
+</html>

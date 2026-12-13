@@ -244,6 +244,21 @@ function Shell() {
     setDockOpen(true);
   }, [state.browserOpenSeq, state.browserAutoOpen]);
 
+  // Region-screenshot hotkey (Ctrl+Alt+A, QQ-style) lives in main;
+  // keep its registration in sync with the persisted toggle.
+  const screenshotHotkey = state.screenshotHotkey;
+  useEffect(() => {
+    if (!window.witness?.setScreenshotHotkey) return;
+    void window.witness
+      .setScreenshotHotkey(screenshotHotkey)
+      .then((ok) => {
+        if (screenshotHotkey && !ok) {
+          toast.error("截图快捷键 Ctrl+Alt+A 注册失败（可能已被其他软件占用）");
+        }
+      })
+      .catch(() => {});
+  }, [screenshotHotkey]);
+
   // Surface transport-level problems as toasts instead of silent state changes.
   const lastError = useRef<string | null>(null);
   useEffect(() => {

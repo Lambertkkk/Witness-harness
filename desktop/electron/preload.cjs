@@ -37,6 +37,17 @@ contextBridge.exposeInMainWorld("witness", {
   saveAttachmentFile: (name, data) => ipcRenderer.invoke("attachments:save-file", name, data),
   /** Write text to the OS clipboard via main (renderer clipboard API is unreliable here). */
   clipboardWrite: (text) => ipcRenderer.invoke("clipboard:write", text),
+  /** Region screenshot overlay: push payloads + actions. */
+  onScreenshotShow: (cb) => {
+    const listener = (_event, payload) => cb(payload);
+    ipcRenderer.on("screenshot:show", listener);
+    return () => ipcRenderer.removeListener("screenshot:show", listener);
+  },
+  screenshotCopy: (dataUrl) => ipcRenderer.invoke("screenshot:copy", dataUrl),
+  screenshotSave: (dataUrl) => ipcRenderer.invoke("screenshot:save", dataUrl),
+  screenshotPin: (dataUrl, w, h) => ipcRenderer.invoke("screenshot:pin", dataUrl, w, h),
+  screenshotClose: () => ipcRenderer.invoke("screenshot:close"),
+  setScreenshotHotkey: (on) => ipcRenderer.invoke("screenshot:set-hotkey", on),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),
   windowControls: {
     minimize: () => ipcRenderer.invoke("window:minimize"),

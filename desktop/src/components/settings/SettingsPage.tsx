@@ -3,6 +3,7 @@ import {
   AlignJustify,
   Archive,
   ArrowLeft,
+  Camera,
   Check,
   ChevronDown,
   Cpu,
@@ -571,6 +572,32 @@ function GeneralPage({
               ]}
               onChange={(v) =>
                 dispatch({ type: "ui/set_browser_auto_open", autoOpen: v === "open" })
+              }
+            />
+          </Row>
+        </Card>
+      </Section>
+
+      <Section
+        title="截图"
+        desc="按 Ctrl+Alt+A（和 QQ 一样的快捷键）弹出区域截图：拖选范围后可以标注（矩形/画笔/箭头/马赛克）、复制到剪贴板、另存为文件或把截图钉在桌面上；Esc 取消，回车直接复制。模型查看图片仍走内置浏览器后台通道，不受这个开关影响。"
+      >
+        <Card>
+          <Row>
+            <RowText
+              icon={Camera}
+              label="区域截图快捷键"
+              desc={state.screenshotHotkey ? "Ctrl+Alt+A 已开启" : "已关闭"}
+            />
+            <Segmented
+              ariaLabel="区域截图快捷键"
+              value={state.screenshotHotkey ? "on" : "off"}
+              options={[
+                { value: "on", label: "开启" },
+                { value: "off", label: "关闭" },
+              ]}
+              onChange={(v) =>
+                dispatch({ type: "ui/set_screenshot_hotkey", enabled: v === "on" })
               }
             />
           </Row>

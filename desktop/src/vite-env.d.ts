@@ -33,6 +33,16 @@ export interface WitnessBridge {
   saveAttachmentFile?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** Write text to the OS clipboard via main process; resolves true on success. */
   clipboardWrite?: (text: string) => Promise<boolean>;
+  /** Region screenshot overlay events + actions (screenshot.html). */
+  onScreenshotShow?: (
+    cb: (payload: { dataUrl: string; width: number; height: number }) => void,
+  ) => () => void;
+  screenshotCopy?: (dataUrl: string) => Promise<boolean>;
+  screenshotSave?: (dataUrl: string) => Promise<boolean>;
+  screenshotPin?: (dataUrl: string, w: number, h: number) => Promise<boolean>;
+  screenshotClose?: () => Promise<boolean>;
+  /** Register/unregister the Ctrl+Alt+A screenshot hotkey; resolves whether it took effect. */
+  setScreenshotHotkey?: (on: boolean) => Promise<boolean>;
   /** Native directory picker; absent outside Electron. */
   pickDirectory?: () => Promise<string | null>;
   /** Open a local file in its OS default application; resolves to "" on success. */
