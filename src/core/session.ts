@@ -136,8 +136,10 @@ export class Session {
           // Summary scan reads head (meta/title/first prompt) + tail
           // (archive toggles append at the end) instead of whole files —
           // session lists stay fast over hundreds of large logs.
-          const HEAD_BYTES = 256 * 1024;
-          const TAIL_BYTES = 64 * 1024;
+          // Sizes tuned down: measured cold list over ~190 files was
+          // ~0.5s; titles beyond the head fall back to firstPrompt.
+          const HEAD_BYTES = 128 * 1024;
+          const TAIL_BYTES = 32 * 1024;
           let lines: string[];
           if (stat.size <= HEAD_BYTES + TAIL_BYTES) {
             lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter((l) => l.trim());
