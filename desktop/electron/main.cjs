@@ -1,5 +1,5 @@
 /* Electron main process (CommonJS entry; package.json "main"). */
-const { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, shell, Menu } =
+const { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, screen, shell, Menu } =
   require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -253,9 +253,16 @@ function stopHarnessServer() {
 }
 
 function createWindow() {
+  // Startup size follows the reference screenshot: a floating window
+  // at roughly 70% of the display width and 73% of its height,
+  // rather than a fixed pixel size that meant different things on
+  // different monitors.
+  const { width: workW, height: workH } = screen.getPrimaryDisplay().workAreaSize;
+  const startW = Math.min(workW, Math.max(1000, Math.round(workW * 0.7)));
+  const startH = Math.min(workH, Math.max(640, Math.round(workH * 0.73)));
   win = new BrowserWindow({
-    width: 1440,
-    height: 900,
+    width: startW,
+    height: startH,
     minWidth: 1000,
     minHeight: 640,
     // Fully self-drawn chrome: frameless window, renderer draws its
