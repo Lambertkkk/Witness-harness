@@ -4,6 +4,7 @@ const {
   BrowserWindow,
   WebContentsView,
   clipboard,
+  ClipboardItem,
   desktopCapturer,
   dialog,
   globalShortcut,
@@ -841,7 +842,16 @@ ipcMain.handle("screenshot:close", () => {
 });
 
 ipcMain.handle("screenshot:copy", (_event, dataUrl) => {
-  clipboard.writeImage(nativeImage.createFromDataURL(String(dataUrl ?? "")));
+  const png = nativeImage.createFromDataURL(String(dataUrl ?? "")).toPNG();
+  // Electron 45 removed clipboard.writeImage/write({image}): image
+  // writes now go through clipboard.write([ClipboardItem]) with PNG
+  // bytes. Verified against the 45.7 runtime (Buffer and Blob
+  // payloads both land on the OS clipboard).
+  if (typeof ClipboardItem === "function") {
+    clipboard.write([new ClipboardItem({ "image/png": png })]);
+  } else if (typeof clipboard.writeImage === "function") {
+    clipboard.writeImage(nativeImage.createFromDataURL(String(dataUrl ?? "")));
+  }
   return true;
 });
 

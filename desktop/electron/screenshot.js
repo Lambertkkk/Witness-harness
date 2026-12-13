@@ -168,9 +168,15 @@
       mctx.fillRect(0, y + h, window.innerWidth, window.innerHeight - y - h);
       mctx.fillRect(0, y, x, h);
       mctx.fillRect(x + w, y, window.innerWidth - x - w, h);
+      // Live selection frame, drawn on every drag mousemove: a 2px
+      // white edge with an accent inner line so the box reads clearly
+      // on both bright and dark content while dragging.
       mctx.strokeStyle = "rgba(255,255,255,0.95)";
+      mctx.lineWidth = 2;
+      mctx.strokeRect(x + 1, y + 1, Math.max(0, w - 2), Math.max(0, h - 2));
+      mctx.strokeStyle = "rgba(43,127,255,0.55)";
       mctx.lineWidth = 1;
-      mctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+      mctx.strokeRect(x + 3.5, y + 3.5, Math.max(0, w - 7), Math.max(0, h - 7));
     }
     // handles + size label
     const showSel = !!sel && sel.w > 4 && sel.h > 4;
