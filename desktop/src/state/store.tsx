@@ -18,9 +18,8 @@ import {
   DEFAULT_PERMISSION_ID,
   DEFAULT_PROVIDER_ID,
   DEFAULT_REASONING_ID,
-  PROVIDERS_FRONTEND,
 } from "../lib/models";
-import { readCachedPluginProviders } from "../lib/customModels";
+import { effectiveSelection } from "../lib/customModels";
 
 interface HarnessContextValue {
   state: AppState;
@@ -66,9 +65,38 @@ interface Prefs {
   screenshotHotkey: boolean;
 }
 
+const KNOWN_THEMES = [
+  "dark",
+  "light",
+  "paper",
+  "swiss",
+  "graphite",
+  "industry",
+  "grid",
+  "codex",
+] as const;
+
 function readPrefs(): Partial<Prefs> {
   try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>;
+    const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as unknown;
+    // A stored "null" (or any non-object) used to crash boot with a
+    // TypeError on every launch until the user cleared site data.
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const prefs = parsed as Partial<Prefs>;
+    if (
+      prefs.theme !== undefined &&
+      !(KNOWN_THEMES as readonly string[]).includes(prefs.theme)
+    ) {
+      prefs.theme = "light";
+    }
+    if (
+      prefs.density !== undefined &&
+      prefs.density !== "comfortable" &&
+      prefs.density !== "compact"
+    ) {
+      prefs.density = "comfortable";
+    }
+    return prefs;
   } catch {
     return {};
   }
@@ -84,37 +112,21 @@ function writePrefs(p: Prefs): void {
 
 function initialPrefs(): Prefs {
   const saved = readPrefs();
-  let effProviderId = saved.providerId ?? DEFAULT_PROVIDER_ID;
-  // Keep the raw id when the saved provider's live roster lists it
-  // verbatim (WorkBuddy: "deepseek-v4.1-flash") — the display→wire
-  // migration below is only correct for the direct DeepSeek provider.
-  const savedPlugin = readCachedPluginProviders().find((p) => p.id === effProviderId);
-  const keepRawModelId =
-    savedPlugin?.models.some((m) => m.id === saved.modelId) ?? false;
-  const migratedModelId = keepRawModelId
-    ? (saved.modelId as string)
-    : saved.modelId === "deepseek-v4.1-flash"
+  // Shared self-heal (same rule the transport applies per send, so
+  // UI selection and wire selection cannot drift): redirect only
+  // when the saved provider's roster lacks the model in both raw and
+  // normalized form and a builtin provider owns it.
+  const eff = effectiveSelection(
+    saved.modelId,
+    saved.providerId ?? DEFAULT_PROVIDER_ID,
+  );
+  const effProviderId = eff.providerId ?? DEFAULT_PROVIDER_ID;
+  // Display→wire migration applies only on the direct-DeepSeek path;
+  // a plugin roster listing the raw id keeps it verbatim.
+  const migratedModelId =
+    eff.modelId === "deepseek-v4.1-flash" && effProviderId === "deepseek"
       ? DEFAULT_MODEL_ID
-      : (saved.modelId ?? DEFAULT_MODEL_ID);
-  // Self-heal an inconsistent persisted pair (builtin model saved
-  // under a plugin provider): sends would go to the plugin gateway
-  // and die as bare "fetch failed". Mirror of the adapter-side rule.
-  {
-    const plugin = readCachedPluginProviders().find((p) => p.id === effProviderId);
-    // Accept the raw saved id too (WorkBuddy roster lists
-    // "deepseek-v4.1-flash" verbatim; migratedModelId is normalized).
-    if (
-      plugin &&
-      !plugin.models.some(
-        (m) => m.id === migratedModelId || m.id === saved.modelId,
-      )
-    ) {
-      const owner = PROVIDERS_FRONTEND.find((p) =>
-        p.models.some((m) => m.id === migratedModelId),
-      );
-      if (owner) effProviderId = owner.id;
-    }
-  }
+      : (eff.modelId ?? DEFAULT_MODEL_ID);
   return {
     theme: saved.theme ?? "light",
     density: saved.density ?? "comfortable",
@@ -188,11 +200,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
   const emitRef = useRef<(e: HarnessEvent) => void>(() => {});
+  const activeIdRef = useRef(state.activeId);
+  activeIdRef.current = state.activeId;
 
   // The emit callback is stable so adapters never capture a stale dispatch.
   emitRef.current = (e: HarnessEvent) => {
     dispatch(e);
-    if (e.type === "status_change" && (e.status === "idle" || e.status === "completed")) {
+    // Settle only when the ACTIVE session ends/fails: a background
+    // session finishing must not freeze (and split) the transcript
+    // being watched. "failed" settles too — otherwise the caret and
+    // tool spinners run forever after an error.
+    if (
+      e.type === "status_change" &&
+      (e.status === "idle" || e.status === "completed" || e.status === "failed") &&
+      e.sessionId === activeIdRef.current
+    ) {
       dispatch({ type: "ui/settle_streaming" });
     }
     // Transport-level signals (no session): connection state follows the
@@ -293,7 +315,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   ]);
 
   // Persist pin changes (write only when the set actually changes).
+  // NEVER write while the session map is still empty: this effect
+  // runs on mount before the handshake's first session_created, and
+  // writing "[]" there wiped the persisted pins before the restore
+  // path could ever read them (pins never survived a restart).
   useEffect(() => {
+    if (Object.keys(state.sessions).length === 0) return;
     const ids = Object.values(state.sessions)
       .filter((s) => s.pinned)
       .map((s) => s.sessionId)

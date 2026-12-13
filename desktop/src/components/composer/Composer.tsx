@@ -77,7 +77,7 @@ export function Composer({
   const statsRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { push: pushHistory, recall, navIndex } = usePromptHistory();
+  const { push: pushHistory, recall, navIndex, noteEdit } = usePromptHistory();
   // Dictation: spoken text anchors to whatever was already typed.
   const voiceBaseRef = useRef("");
   const {
@@ -266,6 +266,7 @@ export function Composer({
   };
 
   const onChange = (next: string) => {
+    noteEdit(next);
     setValue(next);
     const caret = areaRef.current?.selectionStart ?? next.length;
     const upto = next.slice(0, caret);

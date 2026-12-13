@@ -1,4 +1,5 @@
 import { AlertTriangle } from "lucide-react";
+import { toast } from "sonner";
 import { useHarness } from "../../state/store";
 import type { ApprovalNode } from "../../types/harness";
 import { Chip } from "../../ui/primitives/Chip";
@@ -18,12 +19,23 @@ export function ApprovalCard({ node }: { node: ApprovalNode }) {
   const waiting = node.status === "waiting";
 
   const decide = (decision: "accept" | "decline" | "accept_session") => {
+    const sent = adapter.decide(node.approvalId, decision);
+    if (!sent) {
+      // Server already gave up on this approval (timeout/cancel):
+      // show it as declined instead of a fake "已允许".
+      dispatch({
+        type: "ui/resolve_approval",
+        approvalId: node.approvalId,
+        decision: "decline",
+      });
+      toast.error("该审批已过期，服务端已自动拒绝");
+      return;
+    }
     dispatch({
       type: "ui/resolve_approval",
       approvalId: node.approvalId,
       decision,
     });
-    adapter.decide(node.approvalId, decision);
   };
 
   return (

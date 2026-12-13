@@ -12,8 +12,8 @@ import type {
   PluginSummary,
   SkillSummary,
 } from "../../types/harness";
-import { readCachedPluginProviders } from "../../lib/customModels";
-import { PROVIDERS_FRONTEND, type ApprovalRule } from "../../lib/models";
+import { effectiveSelection, readCachedPluginProviders } from "../../lib/customModels";
+import type { ApprovalRule } from "../../lib/models";
 
 /**
  * Maps harness JSON-RPC traffic onto the UI event contract.
@@ -244,7 +244,9 @@ export function mapUpdate(
       out.push({
         type: "approval_resolved",
         sessionId,
-        approvalId: callId ? `ap-${callId}` : String(update.approvalId ?? ""),
+        approvalId: callId
+          ? `ap-${sessionId}-${callId}`
+          : String(update.approvalId ?? ""),
         decision: "decline",
         at,
       });
@@ -388,6 +390,8 @@ export class RealAdapter implements HarnessAdapter {
    *  looks at another one — a single shared assembler would rotate
    *  ids across sessions and corrupt both transcripts. */
   private assemblers = new Map<string, MessageAssembler>();
+  /** sessionId -> cwd, learned from session_created payloads (diff/list is per-workspace). */
+  private sessionCwds = new Map<string, string>();
 
   private idsFor(sessionId: string): MessageAssembler {
     let a = this.assemblers.get(sessionId);
@@ -533,17 +537,40 @@ export class RealAdapter implements HarnessAdapter {
       ...(opts?.skills?.length ? { skills: opts.skills } : {}),
       ...(prefs.apiKey ? { apiKey: prefs.apiKey } : {}),
       ...(prefs.baseURL ? { baseURL: prefs.baseURL } : {}),
+    }).then((m) => {
+      // Surface transport failures: the optimistic bubble already
+      // rendered, so a dropped request must not fail silently.
+      if (m.error && this.sessionId) {
+        this.emit?.({
+          type: "error",
+          sessionId: this.sessionId,
+          message: `消息发送失败：${m.error.message}`,
+          advice: "本地服务可能未就绪，请稍后重试。",
+          retryable: true,
+          at: Date.now(),
+        });
+      }
     });
   }
 
   cancel(): void {
     if (!this.sessionId) return;
-    void this.request("session/cancel", { sessionId: this.sessionId });
+    void this.request("session/cancel", { sessionId: this.sessionId }).then((m) => {
+      if (m.error && this.sessionId) {
+        this.emit?.({
+          type: "error",
+          sessionId: this.sessionId,
+          message: `停止请求失败：${m.error.message}`,
+          retryable: true,
+          at: Date.now(),
+        });
+      }
+    });
   }
 
-  decide(approvalId: string, decision: ApprovalDecision): void {
+  decide(approvalId: string, decision: ApprovalDecision): boolean {
     const rpcId = this.approvalIds.get(approvalId);
-    if (!rpcId) return;
+    if (!rpcId) return false;
     this.approvalIds.delete(approvalId);
     this.approvalServerIds.delete(rpcId);
     window.witness?.send(JSON.stringify({ id: rpcId, result: { decision } }));
@@ -556,6 +583,7 @@ export class RealAdapter implements HarnessAdapter {
         at: Date.now(),
       });
     }
+    return true;
   }
 
   /**
@@ -774,6 +802,7 @@ export class RealAdapter implements HarnessAdapter {
       const updated =
         typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) : NaN;
       const cwd = String(s.cwd ?? "");
+      if (cwd) this.sessionCwds.set(id, cwd);
       emit({
         type: "session_created",
         sessionId: id,
@@ -1028,6 +1057,7 @@ export class RealAdapter implements HarnessAdapter {
       this.sessionId = result.sessionId;
       this.historyOldest = 0;
       this.assemblers.delete(result.sessionId);
+      if (result.cwd ?? cwd) this.sessionCwds.set(result.sessionId, result.cwd ?? cwd ?? "");
       this.emit?.({
         type: "session_created",
         sessionId: result.sessionId,
@@ -1045,7 +1075,8 @@ export class RealAdapter implements HarnessAdapter {
 
   refreshDiff(): void {
     if (!this.sessionId) return;
-    void this.request("witness/diff/list", {}).then((m) => {
+    const cwd = this.sessionCwds.get(this.sessionId);
+    void this.request("witness/diff/list", cwd ? { cwd } : {}).then((m) => {
       if (!this.sessionId) return;
       this.emit?.({
         type: "diff_updated",
@@ -1244,6 +1275,7 @@ export class RealAdapter implements HarnessAdapter {
     }
 
     this.sessionId = result.sessionId;
+    if (result.cwd) this.sessionCwds.set(result.sessionId, result.cwd);
     this.reconnectAttempts = 0;
 
     emit({
@@ -1411,7 +1443,7 @@ export class RealAdapter implements HarnessAdapter {
         const command = extractCommand(args);
         emit({
           type: "terminal_output",
-          terminalId: "term-1",
+          terminalId: this.lastTerminalId ?? "term-1",
           data: `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
           at: Date.now(),
         });
@@ -1421,7 +1453,7 @@ export class RealAdapter implements HarnessAdapter {
         if (summary) {
           emit({
             type: "terminal_output",
-            terminalId: "term-1",
+            terminalId: this.lastTerminalId ?? "term-1",
             data: `${summary}\r\n`,
             at: Date.now(),
           });
@@ -1555,35 +1587,12 @@ function readStoredSelection(): {
     };
     const providerId = typeof raw.providerId === "string" ? raw.providerId : undefined;
     const rawModelId = typeof raw.modelId === "string" ? raw.modelId : undefined;
-    const normModelId =
-      rawModelId === "deepseek-v4.1-flash" ? "deepseek-flash" : rawModelId;
-    // Self-heal an inconsistent persisted pair (e.g. a DeepSeek model
-    // saved under the workbuddy plugin provider): sending that model
-    // to the plugin gateway dies as a bare "fetch failed". Only
-    // redirect when the plugin roster definitely lacks the model AND
-    // a builtin provider owns it — custom models truly registered
-    // under a plugin provider are untouched.
-    let effProviderId = providerId;
-    let effModelId = rawModelId;
-    if (providerId && normModelId) {
-      const plugin = readCachedPluginProviders().find((p) => p.id === providerId);
-      // Roster check must accept BOTH the raw id and the normalized
-      // wire id: WorkBuddy's live catalog lists "deepseek-v4.1-flash"
-      // verbatim — normalizing first made it look unlisted and the
-      // selection was wrongly redirected to direct DeepSeek (402).
-      if (
-        plugin &&
-        !plugin.models.some((m) => m.id === normModelId || m.id === rawModelId)
-      ) {
-        const owner = PROVIDERS_FRONTEND.find((p) =>
-          p.models.some((m) => m.id === normModelId),
-        );
-        if (owner) {
-          effProviderId = owner.id;
-          effModelId = normModelId;
-        }
-      }
-    }
+    // Shared self-heal (see effectiveSelection): roster check accepts
+    // raw or normalized ids, so WorkBuddy's verbatim
+    // "deepseek-v4.1-flash" is never misread as a mismatch.
+    const eff = effectiveSelection(rawModelId, providerId);
+    const effProviderId = eff.providerId;
+    const effModelId = eff.modelId;
     return {
       modelId: effModelId,
       providerId: effProviderId,

@@ -67,6 +67,46 @@ export function mergeProviderModels(preset: ProviderPreset, customs: CustomModel
   return [...preset.models, ...extra];
 }
 
+/**
+ * Single source of truth for model/provider self-healing, shared by
+ * the store (boot state) and the transport (every send) so the UI
+ * selection and the wire selection can never drift apart:
+ * - plugin provider whose live roster lists the model verbatim
+ *   (raw id) or by its normalized wire id → keep the pair as-is;
+ * - plugin provider NOT listing it, but a builtin provider owning
+ *   the normalized id → redirect to that builtin (wire id);
+ * - builtin provider mismatch → redirect only when the model is not
+ *   a user custom registered under the current provider.
+ */
+export function effectiveSelection(
+  modelId: string | undefined,
+  providerId: string | undefined,
+): { modelId?: string; providerId?: string } {
+  if (!modelId || !providerId) return { modelId, providerId };
+  const norm = modelId === "deepseek-v4.1-flash" ? "deepseek-flash" : modelId;
+  const plugin = readCachedPluginProviders().find((p) => p.id === providerId);
+  if (plugin) {
+    if (plugin.models.some((m) => m.id === modelId || m.id === norm)) {
+      return { modelId, providerId };
+    }
+    const owner = PROVIDERS_FRONTEND.find((p) =>
+      p.models.some((m) => m.id === norm),
+    );
+    return owner ? { modelId: norm, providerId: owner.id } : { modelId, providerId };
+  }
+  const owner = PROVIDERS_FRONTEND.find((p) =>
+    p.models.some((m) => m.id === norm),
+  );
+  if (
+    owner &&
+    owner.id !== providerId &&
+    !(readCustomModels()[providerId] ?? []).includes(modelId)
+  ) {
+    return { modelId: norm, providerId: owner.id };
+  }
+  return { modelId, providerId };
+}
+
 /** Provider id owning a model (preset, custom, or plugin), if known. */
 export function providerOfModel(modelId: string): string | undefined {
   const preset = PROVIDERS_FRONTEND.find((p) => p.models.some((m) => m.id === modelId));

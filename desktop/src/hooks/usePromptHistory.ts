@@ -39,18 +39,21 @@ export function usePromptHistory() {
     setNavIndex(null);
   };
 
+  // dir=-1 (↑) walks OLDER, dir=1 (↓) walks NEWER. Storage is
+  // newest-first, so older = higher index: ↑ first press lands on
+  // history[0] (the most recent prompt), then index+1 per press.
+  // (Previously inverted: first ↑ returned the OLDEST entry.)
   const recall = (dir: -1 | 1, current: string): string | null => {
     if (!history.length) return null;
     if (navIndex === null) {
       if (dir > 0) return null;
       draftRef.current = current;
-      const idx = history.length - 1;
-      setNavIndex(idx);
-      return history[idx];
+      setNavIndex(0);
+      return history[0];
     }
-    const idx = navIndex + dir;
-    if (idx < 0) return null;
-    if (idx >= history.length) {
+    const idx = navIndex - dir;
+    if (idx >= history.length) return null;
+    if (idx < 0) {
       setNavIndex(null);
       return draftRef.current;
     }
@@ -58,5 +61,11 @@ export function usePromptHistory() {
     return history[idx];
   };
 
-  return { push, recall, navIndex };
+  /** Call on every edit while navigating: the edited text becomes
+   *  the draft ↓ falls back to, instead of being silently overwritten. */
+  const noteEdit = (current: string) => {
+    if (navIndex !== null) draftRef.current = current;
+  };
+
+  return { push, recall, navIndex, noteEdit };
 }

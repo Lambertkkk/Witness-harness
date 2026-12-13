@@ -27,7 +27,8 @@ export interface AdapterCommands {
     opts?: { skills?: string[] },
   ): void;
   cancel(): void;
-  decide(approvalId: string, decision: ApprovalDecision): void;
+  /** Returns false when the approval is no longer pending server-side. */
+  decide(approvalId: string, decision: ApprovalDecision): boolean;
   refreshDiff(): void;
   /** Workspace file search for @-mentions; absent = no picker data. */
   searchFiles?(query: string): Promise<FileAttachment[]>;

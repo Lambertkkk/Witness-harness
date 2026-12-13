@@ -99,6 +99,10 @@ export function SessionRow({
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const selectSessionById = (sessionId: string) => {
+    // Clicking the already-active row must be a no-op: clearing +
+    // resumeSession(sameId) early-returns in the adapter, which used
+    // to leave a permanently blank timeline.
+    if (sessionId === state.activeId) return;
     dispatch({ type: "ui/select_session", sessionId });
     if (adapter.kind === "real") {
       // Clear the previous session's timeline, then resume server-side;

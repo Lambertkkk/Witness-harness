@@ -82,7 +82,7 @@ export function Welcome() {
   const { state, adapter, dispatch } = useHarness();
   const [value, setValue] = useState("");
   const areaRef = useRef<HTMLTextAreaElement>(null);
-  const { push: pushHistory, recall, navIndex } = usePromptHistory();
+  const { push: pushHistory, recall, navIndex, noteEdit } = usePromptHistory();
   const voiceBaseRef = useRef("");
   const {
     phase: voicePhase,
@@ -116,6 +116,7 @@ export function Welcome() {
   );
 
   const onWelcomeChange = (next: string) => {
+    noteEdit(next);
     setValue(next);
     const caret = areaRef.current?.selectionStart ?? next.length;
     const m = /(?:^|\s)@([\w./-]*)$/.exec(next.slice(0, caret));

@@ -1,6 +1,6 @@
 import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle, ShieldCheck } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatElapsed } from "../../lib/format";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
@@ -55,6 +55,11 @@ export function Conversation() {
       requestScrollToBottom();
     },
     [adapter],
+  );
+
+  const items = useMemo(
+    () => renderItems(nodes, retryLast, reduce),
+    [nodes, retryLast, reduce],
   );
 
   // Send = jump to the latest message and stay pinned while it runs,
@@ -150,7 +155,7 @@ export function Conversation() {
                 </button>
               </div>
             )}
-            {renderItems(nodes, retryLast, reduce)}
+            {items}
             {state.runStartedAt !== null && <LiveActivity nodes={nodes} />}
             <div className="h-2" />
           </div>

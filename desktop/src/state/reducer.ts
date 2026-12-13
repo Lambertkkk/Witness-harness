@@ -479,9 +479,13 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case "terminal_output": {
       const buf = state.terminals[action.terminalId] ?? [];
+      const next = [...buf, action.data];
+      // Cap the mirror: xterm scrolls back 5000 lines itself, but this
+      // React-state copy grew unbounded (and copied whole per chunk).
+      const capped = next.length > 2000 ? next.slice(next.length - 2000) : next;
       return {
         ...state,
-        terminals: { ...state.terminals, [action.terminalId]: [...buf, action.data] },
+        terminals: { ...state.terminals, [action.terminalId]: capped },
       };
     }
 

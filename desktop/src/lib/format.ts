@@ -3,8 +3,12 @@ export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "0s";
   if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60_000);
-  const s = Math.round((ms % 60_000) / 1000);
+  let m = Math.floor(ms / 60_000);
+  let s = Math.round((ms % 60_000) / 1000);
+  if (s === 60) {
+    m += 1;
+    s = 0;
+  }
   return s ? `${m}m ${s}s` : `${m}m`;
 }
 
@@ -34,6 +38,7 @@ export function formatElapsed(from: number, now: number): string {
 }
 
 export function formatTokens(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "0";
   if (n < 1000) return String(n);
   if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
   return `${(n / 1_000_000).toFixed(1)}M`;

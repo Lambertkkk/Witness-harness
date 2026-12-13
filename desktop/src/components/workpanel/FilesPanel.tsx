@@ -77,7 +77,10 @@ export function FilesPanel({ onLeafClick }: { onLeafClick?: (path: string) => vo
     adapter
       .listFiles?.(session?.cwd)
       .then((f) => {
-        if (alive && f.length) setAllFiles(f);
+        // Always replace (even with []): keeping the previous
+        // workspace's list on an empty result showed the wrong tree
+        // after switching sessions.
+        if (alive) setAllFiles(f);
       })
       .catch(() => {});
     return () => {
