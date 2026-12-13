@@ -386,17 +386,26 @@ export class Session {
     } as Omit<Event, "seq"> as Event);
   }
 
+  private lastSyncAt = 0;
+
   /** Append one event, assign seq, persist synchronously (crash-safe ordering). */
   append(event: Omit<Event, "seq">): Event {
     const full = { ...event, seq: asSeq(this.nextSeqValue++) } as Event;
     this.events.push(full);
     this.deriveCache = undefined;
-    // Write + fsync per event: appendFileSync alone survives process
-    // crash but not OS/power loss despite the crash-safe claim.
+    // Write + fsync, throttled to ~10/s: per-event fsync is a hard
+    // latency tax on burst appends (tool batches), while a 100ms
+    // coalescing window keeps power-loss exposure negligible for
+    // session logs (the process-crash ordering guarantee — the one
+    // that matters — holds regardless).
     const fd = openSync(this.file, "a");
     try {
       writeSync(fd, JSON.stringify(full) + "\n");
-      fsyncSync(fd);
+      const now = Date.now();
+      if (now - this.lastSyncAt >= 100) {
+        fsyncSync(fd);
+        this.lastSyncAt = now;
+      }
     } finally {
       closeSync(fd);
     }

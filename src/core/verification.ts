@@ -20,7 +20,10 @@ export type VerificationOptions = {
   /** Where the command came from — project files are untrusted. ADR 0040. */
   source?: "project" | "env" | "explicit";
   /** Approval callback; when provided the command is only run after acceptance. */
-  askApproval?: (reason: string) => Promise<{ decision: string }>;
+  askApproval?: (
+    reason: string,
+    opts?: { scope?: string },
+  ) => Promise<{ decision: string }>;
 };
 
 export async function runVerificationCommand(
@@ -48,7 +51,9 @@ export async function runVerificationCommand(
   }
   if (opts.askApproval) {
     try {
-      const ans = await opts.askApproval(`执行验证命令：${cmd}`);
+      // Scope = the exact command: "always allow" remembers only
+      // this verification command, not every future hook by category.
+      const ans = await opts.askApproval(`执行验证命令：${cmd}`, { scope: `verify:${cmd}` });
       if (ans.decision !== "accept" && ans.decision !== "accept_session") {
         return {
           ok: false,

@@ -89,17 +89,23 @@ export class JsonLineReader {
   push(chunk: string | Buffer): RpcMessage[] {
     this.buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
     const out: RpcMessage[] = [];
-    if (this.buf.length > JsonLineReader.MAX_FRAME_BYTES && !this.buf.includes("\n")) {
-      // Unterminated garbage must not grow the buffer without bound.
-      this.buf = "";
-      out.push({
-        id: 0,
-        error: {
-          code: JSONRPC_ERRORS.PARSE_ERROR,
-          message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes without newline`,
-        },
-      } as RpcResponse);
-      return out;
+    // Cap the FIRST line: a newline later in the buffer must not let
+    // an oversized frame through (previous check only fired when no
+    // newline existed at all).
+    {
+      const firstNl = this.buf.indexOf("\n");
+      const firstLineLen = firstNl >= 0 ? firstNl : this.buf.length;
+      if (firstLineLen > JsonLineReader.MAX_FRAME_BYTES) {
+        this.buf = firstNl >= 0 ? this.buf.slice(firstNl + 1) : "";
+        out.push({
+          id: 0,
+          error: {
+            code: JSONRPC_ERRORS.PARSE_ERROR,
+            message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes`,
+          },
+        } as RpcResponse);
+        if (firstNl < 0) return out;
+      }
     }
     let nl: number;
     while ((nl = this.buf.indexOf("\n")) >= 0) {

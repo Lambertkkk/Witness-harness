@@ -22,6 +22,7 @@ import {
   writeWorkspaceFile,
 } from "./file-search.js";
 import { ApprovalPolicy } from "./approval-policy.js";
+import { trustWorkspaceMcp } from "../core/mcp.js";
 import {
   addMcpServer,
   listMcpServers,
@@ -484,6 +485,12 @@ export class AcpAdapter {
         this.requireInit();
         const cfg = loadConfig(this.configOverrides);
         return { ok: removeMcpServer(cfg, String(p.name ?? "")) };
+      }
+      case "witness/mcp/trust-workspace": {
+        this.requireInit();
+        const cfg = loadConfig(this.configOverrides);
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        return { ok: trustWorkspaceMcp(root) };
       }
       case "witness/plugins/list": {
         this.requireInit();

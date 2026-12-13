@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z, toJSONSchema } from "../core/zod.js";
 import type { ToolContext, ToolDef, ToolResult } from "../core/types.js";
 
@@ -63,8 +64,45 @@ async function gate(
   return null;
 }
 
+/** Parse IPv4 in inet_aton loose forms (dotted, short, integer,
+ *  hex, octal) into a 32-bit address; null when not numeric. */
+function parseLooseIpv4(host: string): number | null {
+  const parts = host.split(".");
+  if (parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const p of parts) {
+    if (!p) return null;
+    let n: number;
+    if (/^0x[0-9a-f]+$/i.test(p)) n = parseInt(p, 16);
+    else if (/^0[0-7]+$/.test(p) && p.length > 1) n = parseInt(p, 8);
+    else if (/^\d+$/.test(p)) n = parseInt(p, 10);
+    else return null;
+    if (!Number.isFinite(n) || n < 0) return null;
+    nums.push(n);
+  }
+  const maxLast = [0xffffffff, 0xffffff, 0xffff, 0xff][nums.length - 1];
+  if (nums[nums.length - 1]! > maxLast) return null;
+  for (let i = 0; i < nums.length - 1; i++) if (nums[i]! > 255) return null;
+  let addr = nums[nums.length - 1]!;
+  for (let i = 0; i < nums.length - 1; i++) addr += nums[i]! * 256 ** (3 - i);
+  return addr >>> 0;
+}
+
+function isPrivateIpv4(addr: number): boolean {
+  const a = (addr >>> 24) & 0xff;
+  const b = (addr >>> 16) & 0xff;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254)
+  );
+}
+
 /** file: URLs and loopback/private/link-local hosts need approval. */
-function sensitiveNavigateTarget(rawUrl: string): "file" | "private" | null {
+function sensitiveNavigateTarget(rawUrl: string): { kind: "file" | "private"; host: string } | null {
   const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl.trim())
     ? rawUrl.trim()
     : `https://${rawUrl.trim()}`;
@@ -72,22 +110,21 @@ function sensitiveNavigateTarget(rawUrl: string): "file" | "private" | null {
   try {
     u = new URL(withScheme);
   } catch {
-    return "private"; // unparseable targets err on the approval side
+    return { kind: "private", host: "" }; // unparseable: err on the approval side
   }
-  if (u.protocol === "file:") return "file";
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (u.protocol === "file:") return { kind: "file", host: "" };
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const ip = parseLooseIpv4(host);
+  if (ip !== null) {
+    return isPrivateIpv4(ip) ? { kind: "private", host } : null;
+  }
   if (
     host === "localhost" ||
+    host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^169\.254\./.test(host)
+    host === "::1"
   ) {
-    return "private";
+    return { kind: "private", host };
   }
   return null;
 }
@@ -114,14 +151,18 @@ export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
       async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
         const a = navigateSchema.parse(args);
         const sensitive = sensitiveNavigateTarget(a.url);
-        if (sensitive === "file") {
+        if (sensitive?.kind === "file") {
           if (ctx?.permissionMode === "read-only") {
             return { content: "只读权限模式下禁止用浏览器打开本地文件", isError: true };
           }
-          const refused = await gate(ctx, `用内置浏览器打开本地文件：${a.url}`, "navigate:file");
+          const refused = await gate(ctx, `用内置浏览器打开本地文件：${a.url}`, `navigate:file:${a.url}`);
           if (refused) return refused;
-        } else if (sensitive === "private") {
-          const refused = await gate(ctx, `用内置浏览器打开本机/内网地址：${a.url}`, "navigate:private");
+        } else if (sensitive?.kind === "private") {
+          const refused = await gate(
+            ctx,
+            `用内置浏览器打开本机/内网地址：${a.url}`,
+            `navigate:private:${sensitive.host || a.url}`,
+          );
           if (refused) return refused;
         }
         try {
@@ -188,7 +229,9 @@ export function buildBrowserTools(control: BrowserControlFn): ToolDef[] {
         const refused = await gate(
           ctx,
           `在当前页面中执行脚本：${a.code.slice(0, 80)}${a.code.length > 80 ? "…" : ""}`,
-          "eval",
+          // Scope by script content, like run_script: remembering one
+          // eval must not blanket-allow arbitrary scripts on any page.
+          `eval:${createHash("sha256").update(a.code).digest("hex").slice(0, 12)}`,
         );
         if (refused) return refused;
         try {

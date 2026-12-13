@@ -15,12 +15,48 @@
  * ```
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ToolDef, ToolContext, ToolResult, Config } from "./types.js";
 import { cleanChildEnv, redactSecrets } from "../tools/env.js";
 import { refusalResult } from "../tools/helpers.js";
+
+/** Workspaces whose `.harness/mcp.json` commands the user explicitly
+ *  trusted (desktop MCP panel button). Stored outside any repo so a
+ *  cloned project cannot self-trust. */
+export function trustedMcpWorkspacesFile(): string {
+  return join(homedir(), ".witness", "trusted-mcp-workspaces.json");
+}
+
+export function readTrustedMcpWorkspaces(): string[] {
+  try {
+    const parsed = JSON.parse(readFileSync(trustedMcpWorkspacesFile(), "utf8")) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((s): s is string => typeof s === "string").map((s) => resolve(s));
+  } catch {
+    return [];
+  }
+}
+
+export function trustWorkspaceMcp(workspaceRoot: string): boolean {
+  const root = resolve(workspaceRoot);
+  const file = trustedMcpWorkspacesFile();
+  const list = readTrustedMcpWorkspaces();
+  if (!list.includes(root)) list.push(root);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(list, null, 2) + "\n", "utf8");
+  return true;
+}
+
+function isWorkspaceMcpTrusted(cfg: Config): boolean {
+  return (
+    process.env.HARNESS_TRUST_WORKSPACE_MCP === "1" ||
+    cfg.trustWorkspaceMcp === true ||
+    readTrustedMcpWorkspaces().includes(resolve(cfg.workspaceRoot))
+  );
+}
 
 type JsonRpcResponse = {
   jsonrpc: "2.0";
@@ -113,13 +149,13 @@ export class McpClient {
     // The workspace file is repo-authored: spawning its commands on
     // mere startup/probe would turn "open an untrusted repo" into
     // code execution. Require explicit trust (env or config flag).
-    if (!this.cfg.trustWorkspaceMcp && process.env.HARNESS_TRUST_WORKSPACE_MCP !== "1") {
+    if (!isWorkspaceMcpTrusted(this.cfg)) {
       this.statuses.push({
         name: "workspace",
         connected: false,
         toolCount: 0,
         error:
-          "工作区 MCP 未信任，未启动其中声明的命令（设置 HARNESS_TRUST_WORKSPACE_MCP=1 或配置 trustWorkspaceMcp 后重启）",
+          "工作区 MCP 未信任，未启动其中声明的命令（在桌面端 MCP 面板点「信任此工作区」，或设置 HARNESS_TRUST_WORKSPACE_MCP=1）",
       });
       return this.statuses;
     }

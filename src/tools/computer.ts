@@ -19,6 +19,7 @@
  * platforms register no tools.
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
@@ -409,7 +410,13 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = typeSchema.parse(args);
-        const refused = await gate(ctx, `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`, "type");
+        const refused = await gate(
+          ctx,
+          `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`,
+          // Scope by exact text: remembering one typed string must
+          // not blanket-allow typing arbitrary other text later.
+          `type:${createHash("sha256").update(a.text).digest("hex").slice(0, 12)}`,
+        );
         if (refused) return refused;
         try {
           await run("type", { CU_TEXT: a.text });

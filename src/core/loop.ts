@@ -274,9 +274,14 @@ export class AgentLoop {
    * second gate. Explicit/env hooks are trusted to the same degree as the
    * invoking user's shell.
    */
-  private async askVerificationApproval(reason: string): Promise<{ decision: string }> {
+  private async askVerificationApproval(
+    reason: string,
+    opts?: { scope?: string },
+  ): Promise<{ decision: string }> {
     if (!this.currentInput) return { decision: "decline" };
-    return this.currentInput.askApproval("call_verification" as CallId, "verify", reason);
+    return this.currentInput.askApproval("call_verification" as CallId, "verify", reason, {
+      scope: opts?.scope,
+    });
   }
 
   /** Persist a cumulative usage snapshot so /status survives --resume. */
@@ -509,10 +514,11 @@ export class AgentLoop {
     this.budgetStuckInLoop = false;
     let lastBatchHadError = false;
     // Effort routing state: same-tool consecutive failures escalate,
-    // all-read batches downgrade (see routing below).
+    // sustained all-read batches downgrade (see routing below).
     let consecutiveFailures = 0;
     let lastFailedTool = "";
     let lastBatchAllRead = false;
+    let readBatchStreak = 0;
 
     // Soft heartbeat: a single-line "still working" indicator so a slow model
     // or a long tool doesn't look like a frozen TUI. Emits `waiting` every 2s;
@@ -633,7 +639,10 @@ export class AgentLoop {
             stepReasoningEffort = "max";
           } else if (lastBatchHadError) {
             stepReasoningEffort = "high";
-          } else if (lastBatchAllRead) {
+          } else if (lastBatchAllRead && readBatchStreak >= 2) {
+            // Only sustained locating downgrades: the step right
+            // after the FIRST read batch is usually the
+            // decide-how-to-edit step and keeps full effort.
             stepReasoningEffort = "low";
           }
         }
@@ -841,7 +850,7 @@ export class AgentLoop {
               signal,
               {
                 source: this.cfg.verifySource ?? "project",
-                askApproval: (r) => this.askVerificationApproval(r),
+                askApproval: (r, o) => this.askVerificationApproval(r, o),
               },
             );
             this.emit({
@@ -928,6 +937,7 @@ export class AgentLoop {
           lastBatchAllRead =
             internalCalls.length > 0 &&
             internalCalls.every((c) => registry.get(c.name)?.category === "read");
+          readBatchStreak = lastBatchAllRead ? readBatchStreak + 1 : 0;
         }
         for (const r of batch) {
           this.session.append({
@@ -1369,7 +1379,7 @@ export class AgentLoop {
         signal,
         {
           source: this.cfg.verifySource ?? "project",
-          askApproval: (r) => this.askVerificationApproval(r),
+          askApproval: (r, o) => this.askVerificationApproval(r, o),
         },
       );
       this.emit({
