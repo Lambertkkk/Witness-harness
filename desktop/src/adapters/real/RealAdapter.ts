@@ -13,7 +13,7 @@ import type {
   SkillSummary,
 } from "../../types/harness";
 import { readCachedPluginProviders } from "../../lib/customModels";
-import type { ApprovalRule } from "../../lib/models";
+import { PROVIDERS_FRONTEND, type ApprovalRule } from "../../lib/models";
 
 /**
  * Maps harness JSON-RPC traffic onto the UI event contract.
@@ -1532,9 +1532,32 @@ function readStoredSelection(): {
       sandboxMode?: unknown;
     };
     const providerId = typeof raw.providerId === "string" ? raw.providerId : undefined;
+    const rawModelId = typeof raw.modelId === "string" ? raw.modelId : undefined;
+    const normModelId =
+      rawModelId === "deepseek-v4.1-flash" ? "deepseek-flash" : rawModelId;
+    // Self-heal an inconsistent persisted pair (e.g. a DeepSeek model
+    // saved under the workbuddy plugin provider): sending that model
+    // to the plugin gateway dies as a bare "fetch failed". Only
+    // redirect when the plugin roster definitely lacks the model AND
+    // a builtin provider owns it — custom models truly registered
+    // under a plugin provider are untouched.
+    let effProviderId = providerId;
+    let effModelId = rawModelId;
+    if (providerId && normModelId) {
+      const plugin = readCachedPluginProviders().find((p) => p.id === providerId);
+      if (plugin && !plugin.models.some((m) => m.id === normModelId)) {
+        const owner = PROVIDERS_FRONTEND.find((p) =>
+          p.models.some((m) => m.id === normModelId),
+        );
+        if (owner) {
+          effProviderId = owner.id;
+          effModelId = normModelId;
+        }
+      }
+    }
     return {
-      modelId: typeof raw.modelId === "string" ? raw.modelId : undefined,
-      providerId,
+      modelId: effModelId,
+      providerId: effProviderId,
       permissionId: typeof raw.permissionId === "string" ? raw.permissionId : undefined,
       reasoningId: typeof raw.reasoningId === "string" ? raw.reasoningId : undefined,
       modeId: raw.modeId === "expert" ? "expert" : undefined,
@@ -1553,12 +1576,12 @@ function readStoredSelection(): {
       baseURL:
         typeof raw.providerBaseURL === "string" &&
         raw.providerBaseURL &&
-        raw.providerBaseURLOwner === providerId
+        raw.providerBaseURLOwner === effProviderId
           ? raw.providerBaseURL
           : // Plugin providers have no builtin server preset: fall back to
             // the endpoint declared in their plugin manifest.
-            (providerId
-              ? readCachedPluginProviders().find((p) => p.id === providerId)?.baseURL
+            (effProviderId
+              ? readCachedPluginProviders().find((p) => p.id === effProviderId)?.baseURL
               : undefined),
       sandboxMode:
         raw.sandboxMode === "workspace" ||
@@ -1568,8 +1591,8 @@ function readStoredSelection(): {
           : raw.permissionId === "full"
             ? "off"
             : "trusted",
-      apiKey: providerId
-        ? (localStorage.getItem(`witness:api-key:${providerId}`) ?? undefined)
+      apiKey: effProviderId
+        ? (localStorage.getItem(`witness:api-key:${effProviderId}`) ?? undefined)
         : undefined,
     };
   } catch {

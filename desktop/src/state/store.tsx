@@ -18,7 +18,9 @@ import {
   DEFAULT_PERMISSION_ID,
   DEFAULT_PROVIDER_ID,
   DEFAULT_REASONING_ID,
+  PROVIDERS_FRONTEND,
 } from "../lib/models";
+import { readCachedPluginProviders } from "../lib/customModels";
 
 interface HarnessContextValue {
   state: AppState;
@@ -81,6 +83,23 @@ function writePrefs(p: Prefs): void {
 
 function initialPrefs(): Prefs {
   const saved = readPrefs();
+  const migratedModelId =
+    saved.modelId === "deepseek-v4.1-flash"
+      ? DEFAULT_MODEL_ID
+      : (saved.modelId ?? DEFAULT_MODEL_ID);
+  let effProviderId = saved.providerId ?? DEFAULT_PROVIDER_ID;
+  // Self-heal an inconsistent persisted pair (builtin model saved
+  // under a plugin provider): sends would go to the plugin gateway
+  // and die as bare "fetch failed". Mirror of the adapter-side rule.
+  {
+    const plugin = readCachedPluginProviders().find((p) => p.id === effProviderId);
+    if (plugin && !plugin.models.some((m) => m.id === migratedModelId)) {
+      const owner = PROVIDERS_FRONTEND.find((p) =>
+        p.models.some((m) => m.id === migratedModelId),
+      );
+      if (owner) effProviderId = owner.id;
+    }
+  }
   return {
     theme: saved.theme ?? "light",
     density: saved.density ?? "comfortable",
@@ -90,12 +109,9 @@ function initialPrefs(): Prefs {
     codeFont: saved.codeFont ?? "JetBrains Mono",
     // Migrate the display-name id stored by the brief rename experiment
     // back to the wire id (label shows deepseek-v4.1-flash regardless).
-    modelId:
-      saved.modelId === "deepseek-v4.1-flash"
-        ? DEFAULT_MODEL_ID
-        : (saved.modelId ?? DEFAULT_MODEL_ID),
+    modelId: migratedModelId,
     permissionId: saved.permissionId ?? DEFAULT_PERMISSION_ID,
-    providerId: saved.providerId ?? DEFAULT_PROVIDER_ID,
+    providerId: effProviderId,
     reasoningId: saved.reasoningId ?? DEFAULT_REASONING_ID,
     modeId: saved.modeId === "expert" ? "expert" : DEFAULT_MODE_ID,
     defaultModelId:
