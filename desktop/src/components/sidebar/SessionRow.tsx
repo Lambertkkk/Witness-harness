@@ -357,17 +357,17 @@ export const SessionRow = React.memo(function SessionRow({
               active sessions tick every second, background running
               sessions show 运行中. */}
           {showElapsed && runStartedAt ? (
-            <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
+            <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--dot-running)] transition-opacity duration-[var(--dur-fast)] group-hover/row:opacity-0 group-focus-within/row:opacity-0">
               <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
               {formatElapsed(runStartedAt, now)}
             </span>
           ) : running ? (
-            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
+            <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--dot-running)] transition-opacity duration-[var(--dur-fast)] group-hover/row:opacity-0 group-focus-within/row:opacity-0">
               <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
               运行中
             </span>
           ) : (
-            <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+            <span className="shrink-0 tabular-nums text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-opacity duration-[var(--dur-fast)] group-hover/row:opacity-0 group-focus-within/row:opacity-0">
               {formatRelative(session.updatedAt, Date.now())}
             </span>
           )}
