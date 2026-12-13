@@ -1,4 +1,4 @@
-import { Database, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
+import { Database, GripVertical, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { estimateTokens, formatElapsed, formatTokens } from "../../lib/format";
@@ -96,6 +96,23 @@ export function Composer({
   const running = state.runStartedAt !== null;
   const connected = state.connection === "open";
 
+  // Messages sent while a turn runs wait in the server queue and
+  // execute after it ends; mirror them here as pending rows above
+  // the composer (text + attachment count) until the run settles.
+  const [queued, setQueued] = useState<
+    Array<{ id: number; text: string; attachments: FileAttachment[] }>
+  >([]);
+  const queuedIdRef = useRef(0);
+  const prevRunningRef = useRef(running);
+  useEffect(() => {
+    const was = prevRunningRef.current;
+    prevRunningRef.current = running;
+    if (was && !running) setQueued([]);
+  }, [running]);
+  useEffect(() => {
+    setQueued([]);
+  }, [state.activeId]);
+
   // Stats popover closes on Escape or a pointerdown outside it (DSH-style).
   useEffect(() => {
     if (!statsOpen) return;
@@ -190,6 +207,16 @@ export function Composer({
       ),
     ].slice(0, 4);
     sentPathsRef.current = attachments.map((a) => a.path);
+    if (running) {
+      setQueued((q) => [
+        ...q,
+        {
+          id: ++queuedIdRef.current,
+          text: text || "请查看附加文件",
+          attachments,
+        },
+      ]);
+    }
     adapter.sendPrompt((text || "请查看附加文件") + annBlock, attachments, {
       skills: skillPicks,
     });
@@ -198,7 +225,7 @@ export function Composer({
     setValue("");
     setAttachments([]);
     setMenu(null);
-  }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages, stopVoice]);
+  }, [value, attachments, connected, adapter, state.annotations, dispatch, supportsImages, stopVoice, running]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // IME composition owns every key first (candidate arrows/Enter
@@ -372,6 +399,34 @@ export function Composer({
 
   return (
     <div className="shrink-0 px-4 pb-2 pt-2">
+      {queued.length > 0 && (
+        <div className="mx-auto mb-2 flex w-full max-w-[var(--transcript-max)] flex-col gap-1.5">
+          {queued.map((q) => (
+            <div
+              key={q.id}
+              className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-2.5 py-1.5"
+            >
+              <GripVertical
+                size={12}
+                strokeWidth={1.5}
+                aria-hidden
+                className="shrink-0 text-[var(--color-muted)]"
+              />
+              <span className="min-w-0 flex-1 truncate text-[length:var(--font-size-body)] text-[var(--color-secondary)]">
+                {q.text}
+              </span>
+              {q.attachments.length > 0 && (
+                <span className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                  添加 {q.attachments.length} 个附件
+                </span>
+              )}
+              <span className="shrink-0 text-[length:var(--font-size-caption)] text-[var(--color-muted)]">
+                等待中
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       <div
         onDragEnter={(e) => {
           e.preventDefault();
@@ -447,7 +502,7 @@ export function Composer({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder={running ? "运行中，可继续输入插话（下一步生效）" : "描述任务，按 ↑ 调出历史记录"}
+          placeholder={running ? "运行中，可继续输入（将在下一轮执行）" : "描述任务，按 ↑ 调出历史记录"}
           aria-label="输入任务"
           className={cn(
             "block w-full resize-none bg-transparent px-3 py-2 text-[length:var(--font-size-body)] leading-relaxed",
