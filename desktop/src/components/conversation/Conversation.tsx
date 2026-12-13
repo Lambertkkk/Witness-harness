@@ -229,7 +229,7 @@ function ActivityGroup({
     // 12px gap: activity sits *inside* the turn's prose flow, so the
     // prose above and below it should stay close (user-turn boundaries
     // keep the full gap).
-    <div className="-my-0.5">
+    <div className="-my-1.5">
       <button
         type="button"
         onClick={() => setOverride(!open)}
@@ -405,6 +405,7 @@ function renderItems(
             initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+            className="-my-1"
           >
             <NodeView node={rn} onRetry={retryLast} />
           </motion.div>,
@@ -470,6 +471,7 @@ function renderItems(
           initial={reduce ? false : { opacity: 0 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+          className="-my-1"
         >
           <FilesCardList paths={paths} stats={stats} />
         </motion.div>,
@@ -482,7 +484,10 @@ function renderItems(
         initial={reduce ? false : { opacity: 0 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
-        className={cn(node.kind === "user" && "flex justify-end")}
+        className={cn(
+          node.kind === "user" && "flex justify-end",
+          node.kind === "notice" && "-my-1",
+        )}
       >
         <NodeView node={node} onRetry={retryLast} />
       </motion.div>,
