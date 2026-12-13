@@ -442,6 +442,7 @@ export function Composer({
 
         <textarea
           ref={areaRef}
+          autoFocus
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}

@@ -34,7 +34,7 @@ export function ProgressPanel() {
               const status = todo.status;
               return (
                 <li
-                  key={i}
+                  key={`${i}:${todo.content}`}
                   className="flex items-start gap-2 rounded-[var(--radius-chip)] px-2 py-1.5 transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
                 >
                   {status === "completed" ? (

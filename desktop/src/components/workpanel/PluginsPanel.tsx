@@ -78,6 +78,13 @@ export function PluginsPanel() {
     const ok =
       (await adapter.setPluginEnabled?.(p.name, next).catch(() => false)) ?? false;
     if (!ok) {
+      // Roll the localStorage mirror back too — load() only fixes the
+      // rendered rows; the model picker reads the mirror, so a stale
+      // mirror would keep the wrong state after restart.
+      const rollback = readDisabledPluginNames();
+      if (next) rollback.add(p.name.toLowerCase());
+      else rollback.delete(p.name.toLowerCase());
+      writeDisabledPluginNames(rollback);
       toast.error("状态保存失败，已回滚");
       void load();
       return;

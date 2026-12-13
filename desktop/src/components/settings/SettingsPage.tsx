@@ -511,9 +511,10 @@ function GeneralPage({
             <RowText icon={User} label="显示名称" desc="显示在侧栏左下角与对话署名处，仅保存在本机" />
             <input
               value={nameDraft}
-              onChange={(e) => {
-                setNameDraft(e.target.value);
-                setProfileName(e.target.value);
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={() => setProfileName(nameDraft)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               }}
               placeholder="本地用户"
               aria-label="显示名称"

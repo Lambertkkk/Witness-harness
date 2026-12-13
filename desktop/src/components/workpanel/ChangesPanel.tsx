@@ -145,7 +145,10 @@ export function ChangesPanel() {
                   />
                   <div className="border-t border-[var(--color-line)] px-2.5 py-2">
                     {notes.map((note, i) => (
-                      <div key={i} className="flex items-center gap-2 py-0.5">
+                      <div
+                        key={`${note.line ?? ""}:${note.text}:${i}`}
+                        className="flex items-center gap-2 py-0.5"
+                      >
                         {note.line !== undefined && (
                           <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--color-hover)] px-1 font-code text-[length:var(--font-size-caption)] text-[var(--color-secondary)]">
                             L{note.line}

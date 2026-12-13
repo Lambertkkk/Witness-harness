@@ -311,6 +311,8 @@ export function Welcome() {
             value={value}
             onChange={(e) => onWelcomeChange(e.target.value)}
             onKeyDown={(e) => {
+              // IME composition owns all keys (candidate arrows/Enter).
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !mentionOpen) {
                 const caret = e.currentTarget.selectionStart ?? 0;
                 const shouldRecall =
@@ -326,7 +328,6 @@ export function Welcome() {
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 submit();
               }
             }}

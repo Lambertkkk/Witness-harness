@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
@@ -124,6 +124,15 @@ function Shell() {
   });
   const [dockTerminalSlot, setDockTerminalSlot] = useState<HTMLDivElement | null>(null);
   const [bottomTerminalSlot, setBottomTerminalSlot] = useState<HTMLDivElement | null>(null);
+  // Stable callback refs: inline arrows re-fire on every render
+  // (null + element), each causing a setState render round-trip —
+  // during streaming that added a full extra render per token batch.
+  const dockTerminalSlotRef = useCallback((el: HTMLDivElement | null) => {
+    setDockTerminalSlot((prev) => (prev === el ? prev : el));
+  }, []);
+  const bottomTerminalSlotRef = useCallback((el: HTMLDivElement | null) => {
+    setBottomTerminalSlot((prev) => (prev === el ? prev : el));
+  }, []);
   useEffect(() => {
     try {
       localStorage.setItem("witness:terminal-placement", terminalPlacement);
@@ -611,12 +620,7 @@ function Shell() {
                   }
                 }}
               />
-              <div
-                ref={(el) => {
-                  setBottomTerminalSlot(el);
-                }}
-                className="min-h-0 flex-1"
-              />
+              <div ref={bottomTerminalSlotRef} className="min-h-0 flex-1" />
             </div>
           )}
         </Column>
@@ -640,9 +644,7 @@ function Shell() {
                 previewPath={previewPath}
                 onPreviewPathChange={setPreviewPath}
                 overlayOpen={settingsOpen || paletteOpen}
-                terminalSlotRef={(el) => {
-                  setDockTerminalSlot(el);
-                }}
+                terminalSlotRef={dockTerminalSlotRef}
               />
             </Column>
           </>

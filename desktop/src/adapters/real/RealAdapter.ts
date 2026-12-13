@@ -351,7 +351,7 @@ export class RealAdapter implements HarnessAdapter {
   /** Oldest derived-message index the client currently holds (paging). */
   private historyOldest: number | null = null;
   /** True between server agent_start/agent_end (drives steer routing). */
-  private runningFlag = false;
+  private runningSessions = new Set<string>();
   /** While loading an older page, mapped events collect here instead
    *  of emitting (they prepend as one batch when the page lands). */
   private prependCollect: {
@@ -384,7 +384,20 @@ export class RealAdapter implements HarnessAdapter {
   private lastTerminalId: string | null = null;
   /** In-flight terminal/create, shared so rapid clicks spawn one PTY. */
   private terminalCreatePending: Promise<string | null> | null = null;
-  private ids = new MessageAssembler();
+  /** Per-session delta assemblers: notifications carry their real
+   *  sessionId and background sessions keep streaming while the user
+   *  looks at another one — a single shared assembler would rotate
+   *  ids across sessions and corrupt both transcripts. */
+  private assemblers = new Map<string, MessageAssembler>();
+
+  private idsFor(sessionId: string): MessageAssembler {
+    let a = this.assemblers.get(sessionId);
+    if (!a) {
+      a = new MessageAssembler();
+      this.assemblers.set(sessionId, a);
+    }
+    return a;
+  }
 
   start(emit: (e: HarnessEvent) => void): void {
     this.emit = emit;
@@ -452,6 +465,10 @@ export class RealAdapter implements HarnessAdapter {
       entry.resolve({ error: { code: -1, message: "adapter stopped" } });
     }
     this.pending.clear();
+    this.approvalIds.clear();
+    this.approvalServerIds.clear();
+    this.runningSessions.clear();
+    this.assemblers.clear();
     this.emit = null;
   }
 
@@ -499,7 +516,7 @@ export class RealAdapter implements HarnessAdapter {
     // text-only on the server); the optimistic bubble above already
     // rendered either way.
     if (
-      this.runningFlag &&
+      this.sessionId != null && this.runningSessions.has(this.sessionId) &&
       imageAttachments.length === 0 &&
       !(opts?.skills?.length)
     ) {
@@ -566,7 +583,7 @@ export class RealAdapter implements HarnessAdapter {
     if (!this.sessionId || sessionId === this.sessionId) return;
     const previous = this.sessionId;
     this.sessionId = sessionId;
-    this.ids = new MessageAssembler();
+    this.assemblers.delete(sessionId);
     this.historyOldest = null;
     // Batch the replay: collect mapped events while the server streams
     // the tail page, then fold them in ONE history_prepend dispatch.
@@ -1004,7 +1021,7 @@ export class RealAdapter implements HarnessAdapter {
       }
       this.sessionId = result.sessionId;
       this.historyOldest = 0;
-      this.ids = new MessageAssembler();
+      this.assemblers.delete(result.sessionId);
       this.emit?.({
         type: "session_created",
         sessionId: result.sessionId,
@@ -1162,6 +1179,11 @@ export class RealAdapter implements HarnessAdapter {
       entry.resolve({ error: { code: -1, message: "server exited" } });
     }
     this.pending.clear();
+    // Dead server: every pending approval/assembler is orphaned.
+    this.approvalIds.clear();
+    this.approvalServerIds.clear();
+    this.runningSessions.clear();
+    this.assemblers.clear();
     this.sessionId = null;
     this.terminalIds.clear();
     this.lastTerminalId = null;
@@ -1303,13 +1325,24 @@ export class RealAdapter implements HarnessAdapter {
     }
 
     const emit = this.emit;
-    if (!emit || !this.sessionId) return;
+    if (!emit) return;
 
     if (msg.method === "session/update") {
       const params = msg.params ?? {};
       const update = (params.update ?? {}) as Record<string, unknown>;
-      if (update.type === "agent_start") this.runningFlag = true;
-      else if (update.type === "agent_end") this.runningFlag = false;
+      // Route by the sessionId the SERVER stamped on this notification,
+      // never by the client's current pointer: background sessions keep
+      // streaming while the user views another one, and stamping their
+      // events with the current id poured one session's output into
+      // another's transcript (the reducer's isActive guards only work
+      // when ids are honest).
+      const realId =
+        typeof params.sessionId === "string" && params.sessionId
+          ? params.sessionId
+          : this.sessionId;
+      if (!realId) return;
+      if (update.type === "agent_start") this.runningSessions.add(realId);
+      else if (update.type === "agent_end") this.runningSessions.delete(realId);
       if (update.type === "approval_timeout") {
         // Translate the SERVER approval id to the card id via the
         // reverse map (reject-all path carries no callId), purge the
@@ -1325,7 +1358,7 @@ export class RealAdapter implements HarnessAdapter {
           this.approvalIds.delete(approvalId);
           emit({
             type: "approval_resolved",
-            sessionId: this.sessionId,
+            sessionId: realId,
             approvalId,
             decision: "decline",
             at: Date.now(),
@@ -1334,19 +1367,28 @@ export class RealAdapter implements HarnessAdapter {
         return;
       }
       const collect = this.prependCollect;
-      const ids = collect ? collect.ids : this.ids;
-      for (const e of mapUpdate(this.sessionId, update, Date.now(), ids)) {
+      const ids =
+        collect && collect.sessionId === realId
+          ? collect.ids
+          : this.idsFor(realId);
+      for (const e of mapUpdate(realId, update, Date.now(), ids)) {
         if (collect) {
-          // Older-page replay: keep only transcript-shaping events;
-          // usage/status/title events must not re-apply.
-          if (
-            collect.sessionId === this.sessionId &&
-            (e.type === "message_delta" ||
+          if (realId === collect.sessionId) {
+            // Replay batch: keep only transcript-shaping events.
+            if (
+              e.type === "message_delta" ||
               e.type === "tool_call_start" ||
               e.type === "tool_call_end" ||
-              e.type === "files_created")
-          ) {
-            collect.events.push(e);
+              e.type === "files_created"
+            ) {
+              collect.events.push(e);
+            }
+          } else {
+            // Another session's live event during our replay: let it
+            // land on its summary (status/tokens/title); transcript
+            // events for it are dropped by the reducer's isActive
+            // guard and materialize on its next resume replay.
+            emit(e);
           }
         } else {
           emit(e);
@@ -1354,8 +1396,13 @@ export class RealAdapter implements HarnessAdapter {
       }
       if (collect) return;
 
-      // Mirror bash tool output into the terminal buffer.
-      if (update.type === "tool_start" && update.name === "bash") {
+      // Mirror bash tool output into the terminal buffer (current
+      // session only — background sessions have no visible terminal).
+      if (
+        realId === this.sessionId &&
+        update.type === "tool_start" &&
+        update.name === "bash"
+      ) {
         const args = String(update.args ?? "");
         const command = extractCommand(args);
         emit({
@@ -1365,7 +1412,7 @@ export class RealAdapter implements HarnessAdapter {
           at: Date.now(),
         });
       }
-      if (update.type === "tool_end") {
+      if (realId === this.sessionId && update.type === "tool_end") {
         const summary = String(update.summary ?? "");
         if (summary) {
           emit({
@@ -1382,13 +1429,20 @@ export class RealAdapter implements HarnessAdapter {
     if (msg.method === "session/request_permission") {
       const params = msg.params ?? {};
       const callId = String(params.callId ?? "");
-      const approvalId = `ap-${callId}`;
+      const ownerId =
+        typeof params.sessionId === "string" && params.sessionId
+          ? params.sessionId
+          : (this.sessionId ?? "");
+      // Session-scoped card id: provider callIds repeat across
+      // sessions (call_0…), and background approvals must not
+      // overwrite the current session's pending entry.
+      const approvalId = ownerId ? `ap-${ownerId}-${callId}` : `ap-${callId}`;
       this.approvalIds.set(approvalId, String(msg.id));
       this.approvalServerIds.set(String(msg.id), approvalId);
       const reason = String(params.reason ?? "");
       emit({
         type: "approval_request",
-        sessionId: this.sessionId,
+        sessionId: ownerId,
         approvalId,
         callId,
         toolName: String(params.name ?? "tool"),
@@ -1410,7 +1464,13 @@ export class RealAdapter implements HarnessAdapter {
         params.args && typeof params.args === "object"
           ? (params.args as Record<string, unknown>)
           : {};
-      emit({ type: "browser_open_requested" });
+      // Only the session being viewed may pop the panel (auto-open
+      // setting); background sessions browse silently either way.
+      const ownerId =
+        typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!ownerId || ownerId === this.sessionId) {
+        emit({ type: "browser_open_requested" });
+      }
       void (async () => {
         try {
           const result = await window.witness?.browserControl?.(op, args);
