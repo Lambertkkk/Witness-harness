@@ -255,7 +255,7 @@ function Shell() {
     }
   }, [state.nodes]);
 
-  const newSession = () => {
+  const newSession = (cwd?: string) => {
     // Ask the adapter for a fresh session (session/new RPC). Merely
     // re-setting state cleared the UI into "connecting" forever with
     // nothing coming back — the old bug.
@@ -265,7 +265,20 @@ function Shell() {
     // previous session's panels over.
     setDockOpen(false);
     setBottomTerminalOpen(false);
-    adapter.newSession?.();
+    adapter.newSession?.(cwd);
+  };
+
+  // New workspace: pick a folder (the native dialog also lets the
+  // user create one inline on Windows) and start a fresh session
+  // inside it — it shows up as its own project group in the sidebar.
+  const handleNewWorkspace = async () => {
+    if (!window.witness?.pickDirectory) {
+      toast.error("仅桌面版可选择文件夹新建运行空间");
+      return;
+    }
+    const dir = await window.witness.pickDirectory().catch(() => null);
+    if (!dir) return;
+    newSession(dir);
   };
 
   const actions = useMemo<PaletteAction[]>(
@@ -275,6 +288,12 @@ function Shell() {
         label: "新建会话",
         group: "会话",
         run: newSession,
+      },
+      {
+        id: "new-workspace",
+        label: "新建运行空间（选择文件夹）",
+        group: "会话",
+        run: handleNewWorkspace,
       },
       {
         id: "open-overview",
@@ -496,6 +515,7 @@ function Shell() {
               <Sidebar
                 onOpenSettings={() => setSettingsOpen(true)}
                 onNewSession={newSession}
+                onNewWorkspace={handleNewWorkspace}
                 onOpenPalette={() => setPaletteOpen(true)}
                 onOpenPanel={handleOpenPanel}
                 activePanel={

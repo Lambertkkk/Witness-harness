@@ -32,12 +32,15 @@ import { SessionRow } from "./SessionRow";
 export function Sidebar({
   onOpenSettings,
   onNewSession,
+  onNewWorkspace,
   onOpenPalette,
   onOpenPanel,
   activePanel,
 }: {
   onOpenSettings: () => void;
   onNewSession: () => void;
+  /** Pick a folder and start a fresh session inside it (new project group). */
+  onNewWorkspace: () => void;
   onOpenPalette: () => void;
   onOpenPanel: (panel: PanelId) => void;
   /** Currently open dock panel, highlighted in the nav; undefined = dock closed. */
@@ -253,8 +256,17 @@ export function Sidebar({
           <NavRow icon={Settings} label="设置" onClick={onOpenSettings} />
         </nav>
 
-        <div className="mb-1 px-1.5 text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
-          最近任务
+        <div className="mb-1 flex items-center justify-between px-1.5">
+          <span className="text-[length:var(--font-size-meta)] font-medium text-[var(--color-secondary)]">
+            最近任务
+          </span>
+          <IconButton
+            label="新建运行空间"
+            title="新建运行空间（选择文件夹，在其中新建会话）"
+            icon={Plus}
+            iconSize="sm"
+            onClick={onNewWorkspace}
+          />
         </div>
         {loading ? (
           <SidebarSkeleton />
