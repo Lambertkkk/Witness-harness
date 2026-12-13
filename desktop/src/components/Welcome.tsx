@@ -1,6 +1,7 @@
 import {
   ArrowUp,
   Bug,
+  Camera,
   FileText,
   FolderGit2,
   FolderOpen,
@@ -355,6 +356,13 @@ export function Welcome() {
               className="rounded-full"
               style={{ width: 30, height: 30 }}
               onClick={() => fileInputRef.current?.click()}
+            />
+            <IconButton
+              label="区域截图"
+              icon={Camera}
+              className="rounded-full"
+              style={{ width: 30, height: 30 }}
+              onClick={() => void window.witness?.screenshotToggle?.()}
             />
             <PermissionMenuButton
               currentId={state.permissionId}

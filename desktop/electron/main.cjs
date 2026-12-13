@@ -340,7 +340,9 @@ function createWindow() {
         safeWrite(process.stderr, `[renderer failed to load] ${String(err)}\n`),
       );
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(String(url ?? ""))) {
+      void shell.openExternal(url);
+    }
     return { action: "deny" };
   });
   // Surface renderer failures instead of showing a silent blank window.
@@ -409,7 +411,10 @@ function ensureBrowserView() {
   browserView = view;
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url }) => {
-    void wc.loadURL(url).catch(() => {});
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(String(url ?? ""))?.[1]?.toLowerCase();
+    if (scheme === "http" || scheme === "https" || scheme === "file") {
+      void wc.loadURL(url).catch(() => {});
+    }
     return { action: "deny" };
   });
   wc.on("did-finish-load", () => {
@@ -712,22 +717,46 @@ async function toggleScreenshot() {
   });
 }
 
+let screenshotAccelerator = null;
+const SCREENSHOT_ACCELERATOR_CANDIDATES = [
+  "CommandOrControl+Alt+A",
+  "Alt+A",
+  "CommandOrControl+Shift+A",
+];
+
 ipcMain.handle("screenshot:set-hotkey", (_event, enabled) => {
   try {
     if (enabled) {
       if (!screenshotHotkeyOn) {
-        screenshotHotkeyOn = globalShortcut.register(SCREENSHOT_ACCELERATOR, () => {
-          void toggleScreenshot().catch(() => {});
-        });
+        // Ctrl+Alt+A is QQ's own screenshot hotkey — when QQ/WeChat
+        // is running it wins the registration, so fall back through
+        // alternate chords instead of silently having no hotkey.
+        for (const acc of SCREENSHOT_ACCELERATOR_CANDIDATES) {
+          if (
+            globalShortcut.register(acc, () => {
+              void toggleScreenshot().catch(() => {});
+            })
+          ) {
+            screenshotHotkeyOn = true;
+            screenshotAccelerator = acc;
+            break;
+          }
+        }
       }
     } else if (screenshotHotkeyOn) {
-      globalShortcut.unregister(SCREENSHOT_ACCELERATOR);
+      if (screenshotAccelerator) globalShortcut.unregister(screenshotAccelerator);
       screenshotHotkeyOn = false;
+      screenshotAccelerator = null;
     }
-    return screenshotHotkeyOn;
+    return screenshotHotkeyOn ? screenshotAccelerator : false;
   } catch {
     return false;
   }
+});
+
+ipcMain.handle("screenshot:toggle", () => {
+  void toggleScreenshot().catch(() => {});
+  return true;
 });
 
 ipcMain.handle("screenshot:close", () => {
@@ -797,7 +826,13 @@ ipcMain.handle("clipboard:write", (_event, text) => {
 });
 ipcMain.handle("browser:state", () => browserState());
 ipcMain.handle("browser:screenshot", () => browserScreenshot());
-ipcMain.handle("app:open-external", (_event, url) => shell.openExternal(String(url ?? "")));
+ipcMain.handle("app:open-external", (_event, url) => {
+  // Scheme allowlist: page-controlled URLs must never reach OS
+  // protocol handlers (ms-*, file:, custom app schemes…).
+  const u = String(url ?? "").trim();
+  if (!/^(https?|mailto):/i.test(u)) return Promise.resolve();
+  return shell.openExternal(u);
+});
 ipcMain.handle("app:reveal", (_event, target) => {
   const path = String(target ?? "");
   if (path) shell.showItemInFolder(path);
@@ -1180,9 +1215,13 @@ ipcMain.handle("window:close", () => {
 });
 ipcMain.handle("window:is-maximized", () => win?.isMaximized() ?? false);
 
-/** Open a local file with the OS default application (preview panel). */
+/** Open a local file with the OS default application (preview panel).
+ *  Executables are refused: paths can originate in model output, and
+ *  one click must never become code execution. */
+const EXECUTABLE_EXTS = /\.(exe|bat|cmd|ps1|msi|scr|com|vbs|js|jse|wsf|wsh|lnk)$/i;
 ipcMain.handle("app:open-path", async (_event, target) => {
   if (typeof target !== "string" || !target.trim()) return "invalid path";
+  if (EXECUTABLE_EXTS.test(target)) return "refused: executable files cannot be opened from preview";
   return shell.openPath(target);
 });
 

@@ -1,4 +1,4 @@
-import { Database, GripVertical, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
+import { Camera, Database, GripVertical, Plus, RotateCcw, Square, ArrowUp, Command, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { estimateTokens, formatElapsed, formatTokens } from "../../lib/format";
@@ -521,6 +521,13 @@ export function Composer({
             className="rounded-full"
             style={{ width: 30, height: 30 }}
             onClick={() => fileInputRef.current?.click()}
+          />
+          <IconButton
+            label="区域截图"
+            icon={Camera}
+            className="rounded-full"
+            style={{ width: 30, height: 30 }}
+            onClick={() => void window.witness?.screenshotToggle?.()}
           />
           <PermissionMenuButton
             currentId={state.permissionId}

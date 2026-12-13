@@ -41,8 +41,10 @@ export interface WitnessBridge {
   screenshotSave?: (dataUrl: string) => Promise<boolean>;
   screenshotPin?: (dataUrl: string, w: number, h: number) => Promise<boolean>;
   screenshotClose?: () => Promise<boolean>;
-  /** Register/unregister the Ctrl+Alt+A screenshot hotkey; resolves whether it took effect. */
-  setScreenshotHotkey?: (on: boolean) => Promise<boolean>;
+  /** Register/unregister the screenshot hotkey; resolves the accelerator that took effect, or false. */
+  setScreenshotHotkey?: (on: boolean) => Promise<string | false>;
+  /** Open/close the region screenshot overlay (composer camera button). */
+  screenshotToggle?: () => Promise<boolean>;
   /** Native directory picker; absent outside Electron. */
   pickDirectory?: () => Promise<string | null>;
   /** Open a local file in its OS default application; resolves to "" on success. */
