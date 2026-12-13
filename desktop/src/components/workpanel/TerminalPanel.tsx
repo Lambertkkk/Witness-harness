@@ -42,11 +42,15 @@ export function TerminalPanel({
     null,
   );
   const writtenRef = useRef(0);
+  // Latest buffer mirror: chunks arriving while xterm loads async
+  // must flush from the CURRENT buffer, not the effect-closure one.
+  const bufferRef = useRef<string[]>([]);
 
   const [shell, setShell] = useState("");
   const terminalId = state.activeTerminalId;
   const terminalIds = state.terminalIds;
   const buffer = terminalId ? (state.terminals[terminalId] ?? []) : [];
+  bufferRef.current = buffer;
   const theme = resolveTheme(state.theme as ThemeName);
 
   // Ask the adapter for a server-side PTY the first time the panel is opened.
@@ -144,9 +148,10 @@ export function TerminalPanel({
         },
       };
 
-      // Flush anything that arrived before xterm was ready.
-      for (const chunk of buffer) term.write(chunk);
-      writtenRef.current = buffer.length;
+      // Flush anything that arrived before xterm was ready (from the
+      // live buffer mirror, not the mount-time snapshot).
+      for (const chunk of bufferRef.current.slice(writtenRef.current)) term.write(chunk);
+      writtenRef.current = bufferRef.current.length;
     })();
 
     return () => {
@@ -155,9 +160,11 @@ export function TerminalPanel({
       termRef.current = null;
       writtenRef.current = 0;
     };
-    // Rebuild when the adapter, theme or target terminal changes.
+    // Rebuild when the adapter, theme (incl. code font), or target
+    // terminal changes — --code-font-family is applied to the root at
+    // settings-change time, but xterm only reads it at construction.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adapter, state.theme, terminalId]);
+  }, [adapter, state.theme, state.codeFont, terminalId]);
 
   // Append only the newly arrived chunks.
   useEffect(() => {

@@ -381,6 +381,34 @@ export class RealAdapter implements HarnessAdapter {
   private stopped = false;
   /** Live PTY ids created through this adapter (panel tabs). */
   private terminalIds = new Set<string>();
+  /** Batched terminal output: flush every 100ms as ONE store event
+   *  instead of per-line dispatches re-rendering the whole app. */
+  private terminalBuffers = new Map<string, string>();
+  private terminalFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  private queueTerminalOutput(terminalId: string, data: string): void {
+    if (!data) return;
+    this.terminalBuffers.set(
+      terminalId,
+      (this.terminalBuffers.get(terminalId) ?? "") + data,
+    );
+    if (this.terminalFlushTimers.has(terminalId)) return;
+    const timer = setTimeout(() => {
+      this.terminalFlushTimers.delete(terminalId);
+      const buf = this.terminalBuffers.get(terminalId) ?? "";
+      this.terminalBuffers.delete(terminalId);
+      if (buf) {
+        this.emit?.({
+          type: "terminal_output",
+          terminalId,
+          data: buf,
+          at: Date.now(),
+        });
+      }
+    }, 100);
+    timer.unref?.();
+    this.terminalFlushTimers.set(terminalId, timer);
+  }
   /** Most recently created PTY id (default restart/input fallback). */
   private lastTerminalId: string | null = null;
   /** In-flight terminal/create, shared so rapid clicks spawn one PTY. */
@@ -461,6 +489,9 @@ export class RealAdapter implements HarnessAdapter {
     this.stderrUnlisten = null;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    for (const t of this.terminalFlushTimers.values()) clearTimeout(t);
+    this.terminalFlushTimers.clear();
+    this.terminalBuffers.clear();
     // Settle outstanding requests so callers don't sit on a 15s timeout after
     // a transport swap; treat them as cancelled rather than hanging.
     for (const [, entry] of this.pending) {
@@ -1250,7 +1281,19 @@ export class RealAdapter implements HarnessAdapter {
     }, delay);
   }
 
+  private handshakeInFlight = false;
+
   private async handshake(): Promise<void> {
+    if (this.handshakeInFlight) return;
+    this.handshakeInFlight = true;
+    try {
+      await this.handshakeOnce();
+    } finally {
+      this.handshakeInFlight = false;
+    }
+  }
+
+  private async handshakeOnce(): Promise<void> {
     const emit = this.emit;
     if (!emit) return;
     emit({ type: "status_change", sessionId: "", status: "idle", at: Date.now() });
@@ -1322,10 +1365,9 @@ export class RealAdapter implements HarnessAdapter {
       });
       return;
     }
-    const delay = 250 * Math.pow(2, this.reconnectAttempts++);
-    setTimeout(() => {
-      if (!this.stopped) void this.handshake();
-    }, delay);
+    // Single tracked reconnect path (scheduleReconnect guards against
+    // duplicate timers scheduling concurrent handshakes).
+    this.scheduleReconnect();
   }
 
   private request(method: string, params: unknown, timeoutMs = 15000): Promise<RpcMessage> {
@@ -1441,22 +1483,18 @@ export class RealAdapter implements HarnessAdapter {
       ) {
         const args = String(update.args ?? "");
         const command = extractCommand(args);
-        emit({
-          type: "terminal_output",
-          terminalId: this.lastTerminalId ?? "term-1",
-          data: `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
-          at: Date.now(),
-        });
+        this.queueTerminalOutput(
+          this.lastTerminalId ?? "term-1",
+          `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
+        );
       }
       if (realId === this.sessionId && update.type === "tool_end") {
         const summary = String(update.summary ?? "");
         if (summary) {
-          emit({
-            type: "terminal_output",
-            terminalId: this.lastTerminalId ?? "term-1",
-            data: `${summary}\r\n`,
-            at: Date.now(),
-          });
+          this.queueTerminalOutput(
+            this.lastTerminalId ?? "term-1",
+            `${summary}\r\n`,
+          );
         }
       }
       return;
@@ -1533,23 +1571,27 @@ export class RealAdapter implements HarnessAdapter {
 
     if (msg.method === "terminal/output") {
       const params = msg.params ?? {};
-      emit({
-        type: "terminal_output",
-        terminalId: String(params.terminalId ?? this.lastTerminalId ?? "term-1"),
-        data: String(params.data ?? ""),
-        at: Date.now(),
-      });
+      this.queueTerminalOutput(
+        String(params.terminalId ?? this.lastTerminalId ?? "term-1"),
+        String(params.data ?? ""),
+      );
       return;
     }
 
     if (msg.method === "terminal/exit") {
       const params = msg.params ?? {};
+      const termId = String(params.terminalId ?? this.lastTerminalId ?? "term-1");
       emit({
         type: "terminal_output",
-        terminalId: String(params.terminalId ?? this.lastTerminalId ?? "term-1"),
+        terminalId: termId,
         data: `\r\n\x1b[38;5;245m[进程退出，code=${String(params.code ?? 0)}]\x1b[0m\r\n`,
         at: Date.now(),
       });
+      this.terminalIds.delete(termId);
+      if (this.lastTerminalId === termId) {
+        this.lastTerminalId = this.terminalIds.values().next().value ?? null;
+      }
+      emit({ type: "terminal_closed", terminalId: termId });
     }
   }
 }

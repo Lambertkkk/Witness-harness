@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("witness", {
   screenshotSave: (dataUrl) => ipcRenderer.invoke("screenshot:save", dataUrl),
   screenshotPin: (dataUrl, w, h) => ipcRenderer.invoke("screenshot:pin", dataUrl, w, h),
   screenshotClose: () => ipcRenderer.invoke("screenshot:close"),
+  screenshotReady: () => ipcRenderer.invoke("screenshot:ready"),
   setScreenshotHotkey: (on) => ipcRenderer.invoke("screenshot:set-hotkey", on),
   screenshotToggle: () => ipcRenderer.invoke("screenshot:toggle"),
   getServerStderr: () => ipcRenderer.invoke("app:server-stderr"),

@@ -25,15 +25,18 @@ export function UsageMeter({
   limit?: number;
   size?: number;
 }) {
-  const used = tokensIn + tokensOut;
-  const pct = Math.min(100, limit ? (used / limit) * 100 : 0);
+  const rawUsed = tokensIn + tokensOut;
+  const used = Number.isFinite(rawUsed) ? Math.max(0, rawUsed) : 0;
+  const safeLimit =
+    Number.isFinite(limit) && limit > 0 ? limit : 128_000;
+  const pct = Math.min(100, (used / safeLimit) * 100);
   const nearLimit = pct > 80;
 
   return (
     <Tip
       label={
         <span className="font-code">
-          上下文 {formatTokens(used)} / {formatTokens(limit)}（{pct.toFixed(0)}%）
+          上下文 {formatTokens(used)} / {formatTokens(safeLimit)}（{pct.toFixed(0)}%）
         </span>
       }
     >

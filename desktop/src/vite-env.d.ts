@@ -41,6 +41,12 @@ export interface WitnessBridge {
   screenshotSave?: (dataUrl: string) => Promise<boolean>;
   screenshotPin?: (dataUrl: string, w: number, h: number) => Promise<boolean>;
   screenshotClose?: () => Promise<boolean>;
+  screenshotReady?: () => Promise<{
+    seq: number;
+    dataUrl: string;
+    width: number;
+    height: number;
+  } | null>;
   /** Register/unregister the screenshot hotkey; resolves the accelerator that took effect, or false. */
   setScreenshotHotkey?: (on: boolean) => Promise<string | false>;
   /** Open/close the region screenshot overlay (composer camera button). */

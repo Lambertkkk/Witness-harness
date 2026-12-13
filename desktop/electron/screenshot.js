@@ -512,8 +512,12 @@
 
   img.addEventListener("error", () => { imgReady = false; });
 
-  bridge?.onScreenshotShow?.((payload) => {
+  let seenSeq = 0;
+  function handleShow(payload) {
     if (!payload?.dataUrl) return;
+    const seq = typeof payload.seq === "number" ? payload.seq : 0;
+    if (seq && seq <= seenSeq) return;
+    if (seq) seenSeq = seq;
     imgReady = false;
     img.onload = () => {
       imgReady = true;
@@ -522,7 +526,15 @@
       hint.style.display = "block";
     };
     img.src = payload.dataUrl;
-  });
+  }
+  bridge?.onScreenshotShow?.(handleShow);
+  // Pull the latest frame in case main pushed before this listener
+  // was registered (first-open race), and signal readiness so main
+  // stops waiting.
+  bridge
+    ?.screenshotReady?.()
+    .then((p) => { if (p) handleShow(p); })
+    .catch(() => {});
   // Direct open (dev preview without main): nothing to capture.
   reset();
 })();

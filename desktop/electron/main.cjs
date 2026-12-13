@@ -327,6 +327,15 @@ function createWindow() {
   // ready-to-show never fires (failed load).
   win.once("ready-to-show", () => {
     if (!win.isDestroyed()) win.show();
+    // Pre-create the (hidden) screenshot overlay so its page is
+    // loaded and its listener registered BEFORE the first click on
+    // the camera button — otherwise the first capture raced page
+    // load and the pushed frame was lost.
+    try {
+      ensureScreenshotWindow();
+    } catch {
+      /* overlay is created lazily on first toggle if prewarm fails */
+    }
   });
   setTimeout(() => {
     if (win && !win.isDestroyed() && !win.isVisible()) win.show();
@@ -344,6 +353,16 @@ function createWindow() {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+  // The main window is the app shell: never let page content navigate
+  // it away to a remote URL (the embedded browser view is the place
+  // for web content).
+  win.webContents.on("will-navigate", (event, url) => {
+    const dev = process.env.NODE_ENV !== "production" && !app.isPackaged;
+    const allowed = dev
+      ? String(url).startsWith("http://127.0.0.1:5173")
+      : String(url).startsWith("file:");
+    if (!allowed) event.preventDefault();
   });
   // Surface renderer failures instead of showing a silent blank window.
   win.webContents.on("render-process-gone", (_e, details) =>
@@ -658,10 +677,16 @@ ipcMain.handle("browser:control", (_event, op, args) => browserControl(op, args 
  * display via desktopCapturer and pushes the JPEG to the overlay. */
 let screenshotWin = null;
 let screenshotHotkeyOn = false;
-const SCREENSHOT_ACCELERATOR = "CommandOrControl+Alt+A";
+let screenshotPayload = null;
+let screenshotPayloadSeq = 0;
+let screenshotReadyPromise = null;
+let screenshotReadyResolve = null;
 
 function ensureScreenshotWindow() {
   if (screenshotWin && !screenshotWin.isDestroyed()) return screenshotWin;
+  screenshotReadyPromise = new Promise((res) => {
+    screenshotReadyResolve = res;
+  });
   screenshotWin = new BrowserWindow({
     frame: false,
     transparent: true,
@@ -707,15 +732,34 @@ async function toggleScreenshot() {
   if (!src) return;
   const dataUrl =
     "data:image/jpeg;base64," + src.thumbnail.toJPEG(85).toString("base64");
-  w.setBounds(display.bounds);
-  w.show();
-  w.focus();
-  w.webContents.send("screenshot:show", {
+  screenshotPayload = {
     dataUrl,
     width: display.bounds.width,
     height: display.bounds.height,
-  });
+  };
+  const seq = ++screenshotPayloadSeq;
+  w.setBounds(display.bounds);
+  // Wait for the overlay page to signal it registered its listener
+  // (screenshot:ready) before pushing — on first creation the page
+  // is still loading and an immediate send was silently lost, leaving
+  // an invisible-but-blocking window the user could not drag on.
+  // Only reveal the window AFTER the frame is on its way, so the
+  // user clicks the button and can immediately drag a selection.
+  if (screenshotReadyPromise) {
+    await Promise.race([
+      screenshotReadyPromise,
+      new Promise((r) => setTimeout(r, 2000)),
+    ]);
+  }
+  w.webContents.send("screenshot:show", { seq, ...screenshotPayload });
+  w.show();
+  w.focus();
 }
+
+ipcMain.handle("screenshot:ready", () => {
+  screenshotReadyResolve?.();
+  return screenshotPayload ? { seq: screenshotPayloadSeq, ...screenshotPayload } : null;
+});
 
 let screenshotAccelerator = null;
 const SCREENSHOT_ACCELERATOR_CANDIDATES = [
@@ -914,12 +958,23 @@ function voiceDefaultModelPath() {
   return voiceModelPathFor("base");
 }
 
+/** Renderer-supplied voice paths are user choices from Settings,
+ *  but the IPC surface must not become an arbitrary-exec primitive:
+ *  only whisper-shaped executables / .bin models are accepted. */
+function safeCustomVoicePath(custom, nameRe) {
+  if (typeof custom !== "string") return undefined;
+  const p = custom.trim();
+  if (!p || p.length > 600 || /[\0\r\n]/.test(p)) return undefined;
+  if (!nameRe.test(path.basename(p))) return undefined;
+  return p;
+}
+
 function resolveVoiceBin(custom) {
   const bundled = app.isPackaged
     ? path.join(process.resourcesPath, "whisper", "whisper-cli.exe")
     : path.join(__dirname, "..", "build", "whisper", "whisper-cli.exe");
   const candidates = [
-    typeof custom === "string" && custom.trim() ? custom.trim() : undefined,
+    safeCustomVoicePath(custom, /^whisper.*\.exe$/i),
     process.env.WHISPER_CLI,
     bundled,
     path.join(app.getPath("userData"), "whisper", "whisper-cli.exe"),
@@ -928,7 +983,8 @@ function resolveVoiceBin(custom) {
 }
 
 function resolveVoiceModel(custom, sizeKey) {
-  if (typeof custom === "string" && custom.trim()) return custom.trim();
+  const safe = safeCustomVoicePath(custom, /\.bin$/i);
+  if (safe) return safe;
   if (process.env.WHISPER_MODEL) return process.env.WHISPER_MODEL;
   // Selected size wins when downloaded; otherwise fall back to base
   // so dictation keeps working before the big download finishes.
@@ -965,10 +1021,10 @@ function runWhisper(bin, model, wavPath, language) {
       reject(new Error("转写超时（180s），请重试"));
     }, 180_000);
     child.stdout?.on("data", (d) => {
-      out += d.toString();
+      out = (out + d.toString()).slice(-1_000_000);
     });
     child.stderr?.on("data", (d) => {
-      err += d.toString();
+      err = (err + d.toString()).slice(-256_000);
     });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -1009,10 +1065,9 @@ ipcMain.handle("voice:status", (_event, args) => {
     // Found = the *selected size's* file is present (fallback to base
     // still transcribes, but the settings download row tracks the
     // chosen size honestly).
-    modelFound:
-      typeof args?.modelPath === "string" && args.modelPath.trim()
-        ? existsSync(modelPath)
-        : existsSync(wantedPath),
+    modelFound: safeCustomVoicePath(args?.modelPath, /\.bin$/i)
+      ? existsSync(modelPath)
+      : existsSync(wantedPath),
     defaultModelPath: voiceDefaultModelPath(),
   };
 });
@@ -1032,6 +1087,8 @@ ipcMain.handle("voice:transcribe", async (_event, args) => {
   }
   const data = Buffer.from(args?.data ?? new ArrayBuffer(0));
   if (!data.length) throw new Error("录音为空");
+  // 90s of 16kHz WAV is ~3MB; anything far beyond that is not a clip.
+  if (data.length > 64 * 1024 * 1024) throw new Error("录音数据过大");
   const dir = path.join(app.getPath("userData"), "voice");
   mkdirSync(dir, { recursive: true });
   const wavPath = path.join(dir, `rec-${Date.now()}.wav`);
@@ -1175,16 +1232,31 @@ function ensureAppShortcuts() {
   }
 }
 
-app.whenReady().then(() => {
-  // Remove the default application menu entirely so only our titlebar shows.
-  Menu.setApplicationMenu(null);
-  ensureAppShortcuts();
-  createWindow();
-  startHarnessServer();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+// Single instance: a second launch (taskbar icon double-click, stale
+// shortcut) must focus the existing window instead of spawning a
+// second server + window pair fighting over the same session store.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
   });
-});
+  app.whenReady().then(() => {
+    // Remove the default application menu entirely so only our titlebar shows.
+    Menu.setApplicationMenu(null);
+    ensureAppShortcuts();
+    createWindow();
+    startHarnessServer();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+}
 
 // A closed stdout/stderr pipe must not crash the app (Windows shells do this).
 process.on("EPIPE", () => {});
