@@ -484,6 +484,10 @@ export interface AppState {
   } | null;
   /** Current turn's todo list (Progress panel). */
   todos: Array<{ content: string; status: string }>;
+  /** True between selecting a session and its replay page landing —
+   *  drives the skeleton instead of a Welcome flash. New-session
+   *  creation never sets it, so it lands straight on Welcome. */
+  resuming: boolean;
   /** History paging for the ACTIVE session transcript: total derived
    *  messages on the server, whether older pages remain, and the
    *  oldest message index currently rendered. */
@@ -531,4 +535,5 @@ export const EMPTY_STATE: AppState = {
   historyTotal: 0,
   historyHasMore: false,
   historyOldest: null,
+  resuming: false,
 };

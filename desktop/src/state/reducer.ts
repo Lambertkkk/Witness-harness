@@ -112,6 +112,7 @@ function sessionViewReset(): Pick<
   | "historyHasMore"
   | "historyOldest"
   | "lastUsage"
+  | "resuming"
 > {
   return {
     nodes: [],
@@ -122,6 +123,7 @@ function sessionViewReset(): Pick<
     historyHasMore: false,
     historyOldest: null,
     lastUsage: null,
+    resuming: false,
   };
 }
 
@@ -213,6 +215,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         ...sessionViewReset(),
+        resuming: true,
         activeId: action.previousId,
       };
     }
@@ -544,6 +547,7 @@ export function reducer(state: AppState, action: Action): AppState {
         historyTotal: action.total,
         historyHasMore: action.hasMore,
         historyOldest: action.oldestIndex,
+        resuming: false,
       };
     }
 
@@ -560,6 +564,7 @@ export function reducer(state: AppState, action: Action): AppState {
           historyTotal: action.total,
           historyHasMore: action.hasMore,
           historyOldest: action.oldestIndex,
+          resuming: false,
         };
       }
       return {
@@ -568,6 +573,7 @@ export function reducer(state: AppState, action: Action): AppState {
         historyTotal: action.total,
         historyHasMore: action.hasMore,
         historyOldest: action.oldestIndex,
+        resuming: false,
       };
     }
 
@@ -618,6 +624,7 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       return {
         ...cleared,
         ...sessionViewReset(),
+        resuming: true,
         activeId: action.sessionId,
         // A still-running target keeps a run clock (its own start is
         // unknown here; updatedAt is the least-wrong anchor). An idle
