@@ -1,6 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
-import { useHarness } from "../../state/store";
+import { useHarnessActions } from "../../state/store";
 import type { ApprovalNode } from "../../types/harness";
 import { Chip } from "../../ui/primitives/Chip";
 import { Text } from "../../ui/primitives/Text";
@@ -15,7 +15,7 @@ const DECISION_LABEL: Record<string, string> = {
 };
 
 export function ApprovalCard({ node }: { node: ApprovalNode }) {
-  const { adapter, dispatch } = useHarness();
+  const { adapter, dispatch } = useHarnessActions();
   const waiting = node.status === "waiting";
 
   const decide = (decision: "accept" | "decline" | "accept_session") => {

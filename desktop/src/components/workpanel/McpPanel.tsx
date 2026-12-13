@@ -2,7 +2,7 @@ import { ChevronRight, Network, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
-import { useHarness } from "../../state/store";
+import { useHarnessActions } from "../../state/store";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { Button } from "../../ui/primitives/Button";
 import { EmptyState } from "../../ui/composites/EmptyState";
@@ -27,7 +27,7 @@ const INPUT_CLASS =
  * to test them; the add form writes back to the workspace config only.
  */
 export function McpPanel() {
-  const { adapter } = useHarness();
+  const { adapter } = useHarnessActions();
   const [result, setResult] = useState<McpListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [probingName, setProbingName] = useState<string | "all" | null>(null);

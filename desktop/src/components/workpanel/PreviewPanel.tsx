@@ -1,7 +1,7 @@
 import { Check, Copy, ExternalLink, FileText, Pencil, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useHarness } from "../../state/store";
+import { useHarnessActions } from "../../state/store";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { Button } from "../../ui/primitives/Button";
 import { EmptyState } from "../../ui/composites/EmptyState";
@@ -50,7 +50,7 @@ export function PreviewPanel({
   cwd?: string;
   onClose: () => void;
 }) {
-  const { adapter } = useHarness();
+  const { adapter } = useHarnessActions();
   const [data, setData] = useState<FileReadResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);

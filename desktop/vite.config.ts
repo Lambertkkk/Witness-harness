@@ -9,5 +9,20 @@ export default defineConfig({
   base: "./",
   plugins: [react(), tailwind()],
   server: { port: 5173, strictPort: true },
-  build: { target: "chrome120" },
+  build: {
+    target: "chrome120",
+    rollupOptions: {
+      output: {
+        // Split the heavy vendors (xterm was already lazy-imported;
+        // React/Radix/markdown tooling dominated the one 900kB blob)
+        // so the entry chunk stays small and caches independently.
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("@xterm")) return "terminal";
+          if (id.includes("react") || id.includes("scheduler")) return "react";
+          return "vendor";
+        },
+      },
+    },
+  },
 });

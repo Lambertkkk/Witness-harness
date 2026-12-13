@@ -423,7 +423,10 @@ function emitBrowserState() {
 }
 
 function ensureBrowserView() {
-  if (browserView) return browserView;
+  // A crashed/destroyed view must not be handed out again: every
+  // caller would keep talking to a dead webContents.
+  if (browserView && !browserView.isDestroyed()) return browserView;
+  browserView = null;
   const view = new WebContentsView({
     webPreferences: { contextIsolation: true, sandbox: true },
   });
@@ -815,11 +818,21 @@ ipcMain.handle("screenshot:copy", (_event, dataUrl) => {
 
 ipcMain.handle("screenshot:save", async (_event, dataUrl) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  // The always-on-top overlay would cover the native dialog (it felt
+  // like Save did nothing). Hide first; re-show on cancel so the
+  // selection survives, matching QQ/WeChat behavior.
+  screenshotWin?.hide();
   const res = await dialog.showSaveDialog({
     defaultPath: `screenshot-${stamp}.png`,
     filters: [{ name: "PNG 图片", extensions: ["png"] }],
   });
-  if (res.canceled || !res.filePath) return false;
+  if (res.canceled || !res.filePath) {
+    if (screenshotWin && !screenshotWin.isDestroyed()) {
+      screenshotWin.show();
+      screenshotWin.focus();
+    }
+    return false;
+  }
   writeFileSync(
     res.filePath,
     nativeImage.createFromDataURL(String(dataUrl ?? "")).toPNG(),

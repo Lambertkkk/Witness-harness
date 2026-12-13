@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useHarness } from "../state/store";
+import { useHarnessActions } from "../state/store";
 import type { ProviderPreset } from "./models";
 import { cachePluginProviders, readCachedPluginProviders } from "./customModels";
 import type { PluginProviderInfo } from "../types/harness";
@@ -58,7 +58,7 @@ export function pluginProviderToPreset(p: PluginProviderInfo): ProviderPreset {
  * work before the fetch lands.
  */
 export function usePluginProviders(): ProviderPreset[] {
-  const { adapter } = useHarness();
+  const { adapter } = useHarnessActions();
   const [presets, setPresets] = useState<ProviderPreset[]>(() => {
     const disabled = readDisabledPluginNames();
     return readCachedPluginProviders().filter((p) => !disabled.has(p.id.toLowerCase()));

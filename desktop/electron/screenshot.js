@@ -202,7 +202,11 @@
     let left = sel.x + sel.w / 2 - tw / 2;
     left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
     const below = sel.y + sel.h + th + 12 <= window.innerHeight;
-    const top = below ? sel.y + sel.h + 10 : sel.y - th - 10;
+    let top = below ? sel.y + sel.h + 10 : sel.y - th - 10;
+    // A tall selection starting near the top placed the toolbar at a
+    // negative offset (completely off-screen, unclickable). Always
+    // clamp the bar inside the viewport.
+    top = Math.max(8, Math.min(top, Math.max(8, window.innerHeight - th - 8)));
     toolbar.style.left = left + "px";
     toolbar.style.top = top + "px";
     if (tool) {
@@ -366,17 +370,41 @@
     return out.toDataURL("image/png");
   }
 
+  let confirming = false;
   async function confirmAction(kind) {
-    if (!sel || sel.w <= 4 || sel.h <= 4) return;
-    const png = exportPng();
-    if (kind === "copy") await bridge?.screenshotCopy?.(png);
-    else if (kind === "save") {
-      const ok = await bridge?.screenshotSave?.(png);
-      if (!ok) return; // user cancelled the dialog: stay in overlay
-    } else if (kind === "pin") {
-      await bridge?.screenshotPin?.(png, Math.round(sel.w), Math.round(sel.h));
+    if (!sel || sel.w <= 4 || sel.h <= 4 || confirming) return;
+    confirming = true;
+    let png;
+    try {
+      png = exportPng();
+    } catch {
+      confirming = false;
+      return;
     }
-    close("done");
+    // Dismiss the overlay FIRST for copy/pin: exporting + IPC-decoding
+    // a multi-MB PNG took long enough that the click felt stuck (and
+    // repeated clicks re-exported). The hidden page keeps running, so
+    // the clipboard/pin IPC below still completes. Save is exempt:
+    // main hides the overlay itself around the dialog and re-shows it
+    // on cancel.
+    if (kind !== "save") close("done");
+    try {
+      if (kind === "copy") await bridge?.screenshotCopy?.(png);
+      else if (kind === "save") {
+        const ok = await bridge?.screenshotSave?.(png);
+        if (!ok) {
+          confirming = false;
+          return; // user cancelled the dialog: main re-showed the overlay
+        }
+      } else if (kind === "pin") {
+        await bridge?.screenshotPin?.(png, Math.round(sel.w), Math.round(sel.h));
+      }
+    } catch {
+      confirming = false;
+      return;
+    }
+    confirming = false;
+    if (kind === "save") close("done");
   }
 
   function close(_reason) {
@@ -387,6 +415,7 @@
     sel = null;
     drag = null;
     strokeStart = null;
+    confirming = false;
     undoStack = [];
     setTool(null);
     dctx.setTransform(1, 0, 0, 1, 0, 0);

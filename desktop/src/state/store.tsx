@@ -29,6 +29,21 @@ interface HarnessContextValue {
 
 const HarnessContext = createContext<HarnessContextValue | null>(null);
 
+/**
+ * Stable half of the store (dispatch + adapter never change identity).
+ * Components that only act — approval cards, panels that call the
+ * adapter, settings sub-pages — subscribe here instead of the combined
+ * context, so a streaming token no longer re-renders them. This is the
+ * first step of splitting the single-context store (H4); components
+ * that read `state` still re-render on state changes via useHarness().
+ */
+interface HarnessStableValue {
+  dispatch: (a: Action) => void;
+  adapter: HarnessAdapter;
+}
+
+const HarnessStableContext = createContext<HarnessStableValue | null>(null);
+
 const PREFS_KEY = "witness:prefs";
 const PINNED_KEY = "witness:pinned-sessions";
 
@@ -336,21 +351,33 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }, [state.sessions]);
 
   if (!adapterRef.current) adapterRef.current = buildAdapter();
+  const adapter = adapterRef.current as HarnessAdapter;
   const value = useMemo<HarnessContextValue>(
-    () => ({
-      state,
-      dispatch,
-      adapter: adapterRef.current as HarnessAdapter,
-    }),
-    [state],
+    () => ({ state, dispatch, adapter }),
+    [state, adapter],
+  );
+  const stable = useMemo<HarnessStableValue>(
+    () => ({ dispatch, adapter }),
+    [dispatch, adapter],
   );
 
-  return <HarnessContext.Provider value={value}>{children}</HarnessContext.Provider>;
+  return (
+    <HarnessStableContext.Provider value={stable}>
+      <HarnessContext.Provider value={value}>{children}</HarnessContext.Provider>
+    </HarnessStableContext.Provider>
+  );
 }
 
 export function useHarness(): HarnessContextValue {
   const ctx = useContext(HarnessContext);
   if (!ctx) throw new Error("useHarness must be used inside <HarnessProvider>");
+  return ctx;
+}
+
+/** Action-only access (dispatch + adapter) that does not re-render on state changes. */
+export function useHarnessActions(): HarnessStableValue {
+  const ctx = useContext(HarnessStableContext);
+  if (!ctx) throw new Error("useHarnessActions must be used inside <HarnessProvider>");
   return ctx;
 }
 

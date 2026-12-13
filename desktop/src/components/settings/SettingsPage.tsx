@@ -55,7 +55,7 @@ import {
 } from "../../lib/customModels";
 import { markProviderConfigured, useConfiguredProviders } from "../../lib/modelConfig";
 import { usePluginProviders } from "../../lib/pluginProviders";
-import { useHarness } from "../../state/store";
+import { useHarness, useHarnessActions } from "../../state/store";
 import { modLabel } from "../../hooks/useKeyboard";
 import { readVoiceSettings, writeVoiceSettings } from "../../hooks/useVoiceInput";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
@@ -1552,7 +1552,7 @@ function RulesPage({
   rules: ApprovalRule[];
   onRevoke: (key: string) => void;
 }) {
-  const { adapter } = useHarness();
+  const { adapter } = useHarnessActions();
   return (
     <Section
       title="审批规则"
@@ -1617,7 +1617,7 @@ function ArchivedPage({
   }>;
   onOpen: (id: string) => void;
 }) {
-  const { dispatch, adapter } = useHarness();
+  const { dispatch, adapter } = useHarnessActions();
   return (
     <Section title="已归档会话" desc="归档的会话不在主列表显示，可随时取消归档或直接打开。">
       {sessions.length === 0 ? (

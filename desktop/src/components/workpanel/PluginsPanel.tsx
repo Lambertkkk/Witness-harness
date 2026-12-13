@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { useHarness } from "../../state/store";
+import { useHarnessActions } from "../../state/store";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { IconButton } from "../../ui/primitives/IconButton";
@@ -45,7 +45,7 @@ function pluginIcon(p: PluginSummary): LucideIcon {
 }
 
 export function PluginsPanel() {
-  const { adapter } = useHarness();
+  const { adapter } = useHarnessActions();
   const [plugins, setPlugins] = useState<PluginSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
