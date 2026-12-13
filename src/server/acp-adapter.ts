@@ -419,7 +419,10 @@ export class AcpAdapter {
       case "witness/diff/list": {
         this.requireInit();
         const cfg = loadConfig(this.configOverrides);
-        return { files: workspaceDiff(cfg) };
+        const root = typeof p.cwd === "string" && p.cwd ? p.cwd : cfg.workspaceRoot;
+        return {
+          files: workspaceDiff({ ...cfg, cwd: root, workspaceRoot: root }),
+        };
       }
       case "witness/approvals/list": {
         this.requireInit();
