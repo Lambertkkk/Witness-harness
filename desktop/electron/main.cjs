@@ -828,6 +828,11 @@ async function toggleScreenshot() {
     });
     w.show();
     w.focus();
+    // The fresh capture must NOT include this overlay: the screen
+    // capture would bake in the previous frame (the window shows an
+    // <img> of it) plus the dim mask, making every repeat screenshot
+    // darker than the last. Hide for the capture, re-show after.
+    w.hide();
   }
   const scale = display.scaleFactor || 1;
   const sources = await desktopCapturer.getSources({
@@ -840,7 +845,13 @@ async function toggleScreenshot() {
   });
   const src =
     sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
-  if (!src || w.isDestroyed()) return;
+  if (!src || w.isDestroyed()) {
+    if (hasPrev && !w.isDestroyed()) {
+      w.show();
+      w.focus();
+    }
+    return;
+  }
   const dataUrl =
     "data:image/jpeg;base64," + src.thumbnail.toJPEG(85).toString("base64");
   screenshotPayload = {
@@ -861,10 +872,8 @@ async function toggleScreenshot() {
   }
   if (w.isDestroyed()) return;
   w.webContents.send("screenshot:show", { seq, ...screenshotPayload });
-  if (!hasPrev) {
-    w.show();
-    w.focus();
-  }
+  w.show();
+  w.focus();
 }
 
 ipcMain.handle("screenshot:ready", () => {

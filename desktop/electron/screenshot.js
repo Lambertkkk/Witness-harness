@@ -159,9 +159,12 @@
     const dpr = window.devicePixelRatio || 1;
     mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     mctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    mctx.fillStyle = "rgba(0,0,0,0.48)";
+    // No dimming before a selection exists: the screen stays at full
+    // brightness while the user is aiming (QQ/WeChat do the same).
+    // Dimming the whole screen up front read as "截图太暗".
+    mctx.fillStyle = "rgba(0,0,0,0.4)";
     if (!sel) {
-      mctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+      // transparent — nothing painted
     } else {
       const { x, y, w, h } = sel;
       mctx.fillRect(0, 0, window.innerWidth, y);
