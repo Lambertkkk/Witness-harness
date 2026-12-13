@@ -128,7 +128,7 @@ export class LiveSession {
   >();
   private approvalPolicy?: ApprovalPolicy;
   private steerQueue: string[] = [];
-  private followQueue: string[] = [];
+  private followQueue: Array<{ text: string; attachments?: ContentBlock[] }> = [];
   private seq = 0;
   private replayed = false;
 
@@ -195,9 +195,11 @@ export class LiveSession {
     opts?: { skills?: string[] },
   ): Promise<void> {
     if (this.running) {
-      // A prompt sent while running is treated as a follow-up turn, matching
-      // the CLI's steer/follow-up split without blocking the request.
-      this.followQueue.push(text);
+      // A prompt sent while running waits as a follow-up turn — WITH
+      // its attachments (queued sends previously dropped image blocks
+      // on the floor). Skills are run-scoped and don't survive the
+      // queue; the prompt text still carries any $mentions.
+      this.followQueue.push({ text, attachments });
       this.notify("session/update", {
         update: { type: "notice", level: "info", message: "已排队到下一轮" },
       });
@@ -320,7 +322,10 @@ export class LiveSession {
         askApproval: (callId, name, reason, opts) =>
           this.askApproval(callId, name, reason, opts?.turnId),
         steering: () => this.steerQueue.shift(),
-        followUp: () => this.followQueue.shift(),
+        followUp: () => {
+          const q = this.followQueue.shift();
+          return q ? { prompt: q.text, attachments: q.attachments } : undefined;
+        },
         onTodos: (todos) => {
           this.notify("session/update", { update: { type: "todos", todos } });
         },

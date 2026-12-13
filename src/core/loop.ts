@@ -99,7 +99,10 @@ export type RunInput = {
   ) => Promise<ApprovalAnswer>;
   /** Queued user input while running (steering = next-step, follow-up = next-turn). */
   steering?: () => string | undefined;
-  followUp?: () => string | undefined;
+  followUp?: () =>
+    | string
+    | { prompt: string; attachments?: ContentBlock[] }
+    | undefined;
   /** Injected after each tool batch (used by --json consumers if needed). */
   onEvent?: (e: StreamEvent) => void;
   onTodos?: (todos: { content: string; status: string }[]) => void;
@@ -327,8 +330,11 @@ export class AgentLoop {
     let budgetContinues = 0;
     // On a retry the prompt already exists in the log; skip re-appending it.
     let skipUserAppend = input.resumeLastUserTurn === true;
-    // Attachments ride on the first user message of this run only.
-    let useAttachments = true;
+    // Attachments ride on the first user message of each turn: the
+    // run's initial prompt carries input.attachments; a queued
+    // follow-up turn carries its own (desktop sends while running
+    // queue with their attachments intact instead of dropping them).
+    let pendingAttachments = input.attachments;
     let activeTurnId: ReturnType<Session["newTurnId"]> | undefined;
 
     try {
@@ -349,12 +355,11 @@ export class AgentLoop {
         if (skipUserAppend) {
           skipUserAppend = false; // only the first turn reuses the old message
         } else {
-          // ADR 0017: attach document/image blocks to the FIRST user message.
-          const withAttachments =
-            useAttachments && input.attachments?.length
-              ? [...input.attachments, { type: "text" as const, text: prompt }]
-              : prompt;
-          useAttachments = false; // only the first turn carries them
+          // ADR 0017: attach document/image blocks to the turn's user message.
+          const withAttachments = pendingAttachments?.length
+            ? [...pendingAttachments, { type: "text" as const, text: prompt }]
+            : prompt;
+          pendingAttachments = undefined; // each turn carries its own, once
           this.session.append({
             type: "item/user",
             turnId,
@@ -403,7 +408,19 @@ export class AgentLoop {
         // runTurn may already have returned "steer" by draining the buffer at a
         // step boundary; that is equivalent to what we detect here.
         const steered = input.steering?.();
-        prompt = steered ?? input.followUp?.();
+        if (steered) {
+          prompt = steered;
+        } else {
+          const fu = input.followUp?.();
+          if (typeof fu === "string") {
+            prompt = fu;
+          } else if (fu) {
+            prompt = fu.prompt;
+            pendingAttachments = fu.attachments;
+          } else {
+            prompt = undefined;
+          }
+        }
         if (prompt)
           this.session.append({
             type: "inbox/splice",

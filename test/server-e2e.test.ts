@@ -439,6 +439,86 @@ describe("AcpAdapter E2E over mock LLM", () => {
     expect(joined).toContain("相对路径的图");
   });
 
+  it("queued follow-up keeps its attachments into the next turn", async () => {
+    scenario = "bash_with_approval";
+    const first = makeAdapter(cfg());
+    await first.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await first.adapter.handle({ id: 2, method: "session/new", params: {} });
+    const newRes = first.outbound.find(
+      (m) => "id" in m && m.id === 2,
+    ) as { result: { sessionId: string } };
+    const sessionId = newRes.result.sessionId;
+    await first.adapter.handle({
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId, text: "第一轮" },
+    });
+    await waitFor(() =>
+      first.outbound.some(
+        (m) => "method" in m && m.method === "session/request_permission",
+      ),
+    );
+    // While the first turn is parked on approval, send a follow-up
+    // WITH an image: it must wait in the queue and keep its bytes.
+    await first.adapter.handle({
+      id: 4,
+      method: "session/prompt",
+      params: {
+        sessionId,
+        text: "第二轮带图",
+        attachments: [{ type: "image", data: "UVVF", mimeType: "image/png" }],
+      },
+    });
+    let accepted = 0;
+    const acceptNext = async () => {
+      await waitFor(
+        () =>
+          first.outbound.filter(
+            (m) => "method" in m && m.method === "session/request_permission",
+          ).length > accepted,
+      );
+      const seen = first.outbound.filter(
+        (m) => "method" in m && m.method === "session/request_permission",
+      ) as Array<{ id: string | number }>;
+      const req = seen[seen.length - 1]!;
+      accepted++;
+      await first.adapter.handle({ id: req.id, result: { decision: "accept" } });
+    };
+    await acceptNext();
+    // Follow-up turn starts and asks approval for its own bash call.
+    await acceptNext();
+    await waitFor(() =>
+      first.outbound.some(
+        (m) =>
+          "method" in m &&
+          m.method === "session/update" &&
+          JSON.stringify(m).includes("agent_end"),
+      ),
+    );
+
+    const second = makeAdapter(cfg());
+    await second.adapter.handle({ id: 1, method: "initialize", params: {} });
+    await second.adapter.handle({
+      id: 2,
+      method: "session/resume",
+      params: { sessionId },
+    });
+    const userUpdates = second.outbound.filter(
+      (m) =>
+        "method" in m &&
+        m.method === "session/update" &&
+        JSON.stringify(m).includes('"user_message"'),
+    );
+    const upd = userUpdates
+      .map(
+        (m) =>
+          (m as { params: { update: Record<string, unknown> } }).params.update,
+      )
+      .find((u) => String(u.text ?? "").includes("第二轮带图"));
+    expect(upd).toBeDefined();
+    expect(upd!.images).toEqual([{ data: "UVVF", mimeType: "image/png" }]);
+  });
+
   it("auto-names a new session after the first exchange", async () => {
     scenario = "simple";
     const first = makeAdapter(cfg());
