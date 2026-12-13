@@ -244,7 +244,8 @@ function Shell() {
     setDockOpen(true);
   }, [state.browserOpenSeq, state.browserAutoOpen]);
 
-  // Region-screenshot hotkey (Ctrl+Alt+A, QQ-style) lives in main;
+  // Region-screenshot hotkey lives in main (primary Ctrl+Alt+Shift+A,
+  // avoiding QQ's Ctrl+Alt+A and WeChat's Alt+A collisions);
   // keep its registration in sync with the persisted toggle.
   const screenshotHotkey = state.screenshotHotkey;
   useEffect(() => {
@@ -253,7 +254,7 @@ function Shell() {
       .setScreenshotHotkey(screenshotHotkey)
       .then((ok) => {
         if (screenshotHotkey && !ok) {
-          toast.error("截图快捷键 Ctrl+Alt+A 注册失败（可能已被其他软件占用）");
+          toast.error("截图快捷键注册失败（备用组合可能也被其他软件占用）");
         }
       })
       .catch(() => {});

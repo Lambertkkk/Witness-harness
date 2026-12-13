@@ -580,14 +580,14 @@ function GeneralPage({
 
       <Section
         title="截图"
-        desc="按 Ctrl+Alt+A（和 QQ 一样的快捷键）弹出区域截图：拖选范围后可以标注（矩形/画笔/箭头/马赛克）、复制到剪贴板、另存为文件或把截图钉在桌面上；Esc 取消，回车直接复制。模型查看图片仍走内置浏览器后台通道，不受这个开关影响。"
+        desc="按 Ctrl+Alt+Shift+A（避开 QQ 的 Ctrl+Alt+A 与微信的 Alt+A，防两个截图层叠在一起）弹出区域截图：拖选范围后可以标注（矩形/画笔/箭头/马赛克）、复制到剪贴板、另存为文件或把截图钉在桌面上；Esc 取消，回车直接复制。输入框里的相机按钮随时可用。模型查看图片仍走内置浏览器后台通道，不受这个开关影响。"
       >
         <Card>
           <Row>
             <RowText
               icon={Camera}
               label="区域截图快捷键"
-              desc={state.screenshotHotkey ? "Ctrl+Alt+A 已开启" : "已关闭"}
+              desc={state.screenshotHotkey ? "Ctrl+Alt+Shift+A 已开启（被占用时自动换备用组合）" : "已关闭"}
             />
             <Segmented
               ariaLabel="区域截图快捷键"

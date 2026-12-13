@@ -796,18 +796,22 @@ ipcMain.handle("screenshot:ready", () => {
 
 let screenshotAccelerator = null;
 const SCREENSHOT_ACCELERATOR_CANDIDATES = [
+  // Ctrl+Alt+A is QQ's screenshot chord and Alt+A is WeChat's: using
+  // either made both overlays open at once (QQ's window stacked on
+  // ours, stealing the confirm click). Prefer an unclaimed chord;
+  // fall back through the classics only if it is taken too.
+  "CommandOrControl+Alt+Shift+A",
   "CommandOrControl+Alt+A",
   "Alt+A",
-  "CommandOrControl+Shift+A",
 ];
 
 ipcMain.handle("screenshot:set-hotkey", (_event, enabled) => {
   try {
     if (enabled) {
       if (!screenshotHotkeyOn) {
-        // Ctrl+Alt+A is QQ's own screenshot hotkey — when QQ/WeChat
-        // is running it wins the registration, so fall back through
-        // alternate chords instead of silently having no hotkey.
+        // Walk the candidate chords (see list above for why the
+        // QQ/WeChat chords are last resorts) instead of silently
+        // having no hotkey when the first choice is taken.
         for (const acc of SCREENSHOT_ACCELERATOR_CANDIDATES) {
           if (
             globalShortcut.register(acc, () => {

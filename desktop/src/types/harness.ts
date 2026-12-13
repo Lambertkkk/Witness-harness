@@ -460,7 +460,7 @@ export interface AppState {
    *  False (default) = the model browses/views screenshots in the
    *  background without popping the panel over the conversation. */
   browserAutoOpen: boolean;
-  /** Ctrl+Alt+A region-screenshot hotkey registered in main. */
+  /** Region-screenshot hotkey registered in main (primary Ctrl+Alt+Shift+A). */
   screenshotHotkey: boolean;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
   annotations: Record<string, FileAnnotation[]>;
