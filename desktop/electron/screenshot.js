@@ -394,6 +394,9 @@
     // the clipboard/pin IPC below still completes. Save is exempt:
     // main hides the overlay itself around the dialog and re-shows it
     // on cancel.
+    // Capture dimensions BEFORE close(): close() resets sel to null.
+    const selW = Math.round(sel.w);
+    const selH = Math.round(sel.h);
     if (kind !== "save") close("done");
     try {
       if (kind === "copy") await bridge?.screenshotCopy?.(png);
@@ -404,7 +407,7 @@
           return; // user cancelled the dialog: main re-showed the overlay
         }
       } else if (kind === "pin") {
-        await bridge?.screenshotPin?.(png, Math.round(sel.w), Math.round(sel.h));
+        await bridge?.screenshotPin?.(png, selW, selH);
       }
     } catch {
       confirming = false;
@@ -415,6 +418,11 @@
   }
 
   function close(_reason) {
+    // Clear the selection the moment the screenshot finishes/cancels:
+    // the box must vanish with this capture, never linger into the
+    // next one (the next show's reset alone left a visible stale
+    // frame box when the window was revealed before the IPC landed).
+    reset();
     bridge?.screenshotClose?.();
   }
 

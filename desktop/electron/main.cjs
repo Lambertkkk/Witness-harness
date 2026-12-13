@@ -739,6 +739,15 @@ function ensureScreenshotWindow() {
 async function toggleScreenshot() {
   const w = ensureScreenshotWindow();
   if (w.isVisible()) {
+    // Toggling off also clears the page selection so a stale box can
+    // never be sitting there when the overlay next appears.
+    if (screenshotPayload) {
+      w.webContents.send("screenshot:show", {
+        seq: screenshotPayloadSeq,
+        ...screenshotPayload,
+        reset: true,
+      });
+    }
     w.hide();
     return;
   }
