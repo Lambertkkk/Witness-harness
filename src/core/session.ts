@@ -80,6 +80,46 @@ export class Session {
       : 1;
   }
 
+  /**
+   * Cumulative usage + archive state computed from the already-loaded
+   * events — same aggregation listDetailed applies to the scanned
+   * head/tail, but with zero extra IO. Resume uses this instead of a
+   * full directory scan (which made every cold switch pay for every
+   * session file in the store).
+   */
+  usageTotals(): {
+    tokensIn: number;
+    tokensOut: number;
+    tokensCached: number;
+    archived: boolean;
+  } {
+    const byTurn = new Map<string, { input: number; output: number; cached: number }>();
+    let archived = false;
+    for (const e of this.events) {
+      if (e.type === "usage/record") {
+        const r = e as unknown as Record<string, unknown>;
+        if (typeof r.turnId === "string") {
+          byTurn.set(r.turnId, {
+            input: typeof r.inputTokens === "number" ? r.inputTokens : 0,
+            output: typeof r.outputTokens === "number" ? r.outputTokens : 0,
+            cached: typeof r.cachedTokens === "number" ? r.cachedTokens : 0,
+          });
+        }
+      } else if (e.type === "thread/archive") {
+        archived = (e as unknown as Record<string, unknown>).archived === true;
+      }
+    }
+    let tokensIn = 0;
+    let tokensOut = 0;
+    let tokensCached = 0;
+    for (const u of byTurn.values()) {
+      tokensIn += u.input;
+      tokensOut += u.output;
+      tokensCached += u.cached;
+    }
+    return { tokensIn, tokensOut, tokensCached, archived };
+  }
+
   static create(cfg: Config): Session {
     mkdirSync(cfg.sessionsDir, { recursive: true });
     const id = asSessionId(randomUUID());

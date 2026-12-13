@@ -143,16 +143,15 @@ export class LiveSession {
       : Session.create(this.cfg);
     this.id = this.session.id as string;
     if (opts.sessionId) {
-      // Seed cumulative totals + archive state from the persisted log so
-      // summaries stay truthful after a resume.
+      // Seed cumulative totals + archive state from the already-loaded
+      // log events — no directory scan (listDetailed over every stored
+      // session made each cold resume pay seconds of IO).
       try {
-        const persisted = Session.listDetailed(this.cfg).find((s) => s.id === this.id);
-        if (persisted) {
-          this.usageBaseIn = persisted.tokensIn;
-          this.usageBaseOut = persisted.tokensOut;
-          this.usageBaseCached = persisted.tokensCached;
-          this.archivedFlag = persisted.archived ?? false;
-        }
+        const totals = this.session.usageTotals();
+        this.usageBaseIn = totals.tokensIn;
+        this.usageBaseOut = totals.tokensOut;
+        this.usageBaseCached = totals.tokensCached;
+        this.archivedFlag = totals.archived;
       } catch {
         /* totals fall back to this-process accumulation */
       }
