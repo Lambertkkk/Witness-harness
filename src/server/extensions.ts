@@ -1033,15 +1033,26 @@ async function discoverWorkbuddyModels(baseURL: string, token: string): Promise<
     const name = typeof m?.["name"] === "string" && m["name"] ? m["name"] : id;
     let hint = "";
     const credits = m?.["credits"];
-    const rate =
-      typeof credits === "number"
-        ? credits
-        : typeof asRecord(credits)?.["multiplier"] === "number"
-          ? (asRecord(credits) as Record<string, unknown>)["multiplier"] as number
-          : typeof asRecord(credits)?.["rate"] === "number"
-            ? (asRecord(credits) as Record<string, unknown>)["rate"] as number
-            : undefined;
-    if (typeof rate === "number" && rate > 0) hint = `${rate}x`;
+    // Live gateway shape is a STRING like "x0.15" (verified against
+    // /v3/config) — numeric/object shapes are older/fallback docs.
+    // Preserve the gateway's own formatting for the picker.
+    if (typeof credits === "string" && /^x[\d.]+$/i.test(credits.trim())) {
+      hint = credits.trim();
+    } else {
+      const rate =
+        typeof credits === "number"
+          ? credits
+          : typeof credits === "string"
+            ? Number.parseFloat(credits.replace(/^x/i, ""))
+            : typeof asRecord(credits)?.["multiplier"] === "number"
+              ? (asRecord(credits) as Record<string, unknown>)["multiplier"] as number
+              : typeof asRecord(credits)?.["rate"] === "number"
+                ? (asRecord(credits) as Record<string, unknown>)["rate"] as number
+                : undefined;
+      if (typeof rate === "number" && Number.isFinite(rate) && rate >= 0) {
+        hint = `x${rate}`;
+      }
+    }
     byId.set(id, {
       id,
       label: name,
