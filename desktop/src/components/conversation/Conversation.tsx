@@ -29,8 +29,21 @@ export function Conversation() {
   const loading = state.connection === "connecting" && nodes.length === 0;
   // Switching to a session with persisted history: nodes are cleared
   // and the replay batch lands a beat later — show the skeleton, not
-  // the Welcome page flashing in between.
-  const resuming = nodes.length === 0 && !!session && !session.empty;
+  // the Welcome page flashing in between. Ends when the first page
+  // lands (historyOldest set) or after an 8s safety timeout so a lost
+  // replay can never pin the skeleton forever.
+  const resumingRaw =
+    nodes.length === 0 && !!session && !session.empty && state.historyOldest === null;
+  const [resumeTimedOut, setResumeTimedOut] = useState(false);
+  useEffect(() => {
+    if (!resumingRaw) {
+      setResumeTimedOut(false);
+      return;
+    }
+    const t = setTimeout(() => setResumeTimedOut(true), 8000);
+    return () => clearTimeout(t);
+  }, [resumingRaw, state.activeId]);
+  const resuming = resumingRaw && !resumeTimedOut;
   const empty = !loading && !resuming && nodes.length === 0;
 
   // Stable identity so memoized row components actually bail out

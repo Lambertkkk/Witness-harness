@@ -63,6 +63,13 @@ export type HarnessEvent =
       activate?: boolean;
     }
   | { type: "status_change"; sessionId: string; status: SessionStatus; at: number }
+  | {
+      /** Resume of `sessionId` failed; the adapter fell back to
+       *  `previousId` — switch the view back to it. */
+      type: "resume_failed";
+      sessionId: string;
+      previousId: string;
+    }
   | { type: "session_title_changed"; sessionId: string; title: string; at: number }
   | {
       type: "message_delta";

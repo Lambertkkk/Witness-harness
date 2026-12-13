@@ -208,6 +208,15 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "resume_failed": {
+      if (state.activeId !== action.sessionId) return state;
+      return {
+        ...state,
+        ...sessionViewReset(),
+        activeId: action.previousId,
+      };
+    }
+
     case "session_title_changed": {
       // AI-generated title after the first exchange: rename in place, and
       // drop any search snippet so the row goes back to a clean title line.

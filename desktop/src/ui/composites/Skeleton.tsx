@@ -33,7 +33,7 @@ export function ConversationSkeleton() {
         <Skeleton className="h-3 w-full" />
         <Skeleton className="h-3 w-2/3" />
       </div>
-      <div className="flex w-[var(--transcript-max)] flex-col gap-2">
+      <div className="mx-auto flex w-full max-w-[var(--transcript-max)] flex-col gap-2">
         <Skeleton className="h-3 w-full" />
         <Skeleton className="h-3 w-11/12" />
         <Skeleton className="h-3 w-3/5" />

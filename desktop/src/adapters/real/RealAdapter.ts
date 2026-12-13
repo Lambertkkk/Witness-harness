@@ -567,6 +567,18 @@ export class RealAdapter implements HarnessAdapter {
     if (!this.sessionId || sessionId === this.sessionId) return;
     const previous = this.sessionId;
     this.sessionId = sessionId;
+    this.beginResume(sessionId, previous);
+  }
+
+  /**
+   * Collect-then-flush replay for `sessionId` (already the adapter's
+   * current pointer). On failure with a `revertTo` target: switch the
+   * store back via resume_failed and replay that session instead —
+   * previously the store stayed on the broken target with an empty
+   * transcript and the skeleton stuck forever. Revert happens at most
+   * once (the recursive call passes no revert target).
+   */
+  private beginResume(sessionId: string, revertTo?: string): void {
     this.assemblers.delete(sessionId);
     this.historyOldest = null;
     // Batch the replay: collect mapped events while the server streams
@@ -607,7 +619,6 @@ export class RealAdapter implements HarnessAdapter {
         }
       }
       if (m.error && this.sessionId === sessionId) {
-        this.sessionId = previous;
         this.emit?.({
           type: "error",
           sessionId,
@@ -616,6 +627,13 @@ export class RealAdapter implements HarnessAdapter {
           retryable: true,
           at: Date.now(),
         });
+        if (revertTo) {
+          this.sessionId = revertTo;
+          this.emit?.({ type: "resume_failed", sessionId, previousId: revertTo });
+          this.beginResume(revertTo);
+        } else {
+          this.sessionId = sessionId;
+        }
       }
     }).catch(() => {
       if (this.prependCollect === collect) this.prependCollect = null;
