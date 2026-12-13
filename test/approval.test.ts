@@ -9,8 +9,27 @@
  *  4. `cd src && node build.js` prompted while `node build.js` ran freely.
  */
 import { describe, it, expect } from "vitest";
-import { approvalScope, classifyCommand } from "../src/tools/bash.js";
+import { approvalScope, classifyCommand, guiLauncherHit } from "../src/tools/bash.js";
 import { refusalResult } from "../src/tools/helpers.js";
+
+describe("guiLauncherHit (external viewer soft gate)", () => {
+  it("catches the observed msedge opens", () => {
+    expect(guiLauncherHit('start "" "msedge.exe" --new-window "file:///C:/w/p02.png"')).toBe(true);
+    expect(guiLauncherHit('cd work/rv2 && start "" "msedge.exe" --new-window "file:///C:/w/p02.png"')).toBe(true);
+    expect(guiLauncherHit('msedge.exe --new-window "file:///C:/w/p03.png"')).toBe(true);
+    expect(guiLauncherHit('Start-Process msedge "file:///C:/w/p04.png"')).toBe(true);
+    expect(guiLauncherHit('start "" "C:\\w\\render.png"')).toBe(true);
+    expect(guiLauncherHit("explorer C:\\Users\\me\\shots")).toBe(true);
+  });
+
+  it("does not flag ordinary commands", () => {
+    expect(guiLauncherHit("npm start")).toBe(false);
+    expect(guiLauncherHit("git start")).toBe(false);
+    expect(guiLauncherHit("python render.py out/v2.pptx rv2")).toBe(false);
+    expect(guiLauncherHit("echo chrome")).toBe(false);
+    expect(guiLauncherHit("ls -la && node build.js")).toBe(false);
+  });
+});
 
 describe("approvalScope (ADR 0030)", () => {
   it("scopes git to its subcommand, not the exact command line", () => {

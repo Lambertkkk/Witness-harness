@@ -10,7 +10,7 @@ import type {
 } from "../core/types.js";
 import { finalizeResult, refusalResult } from "./helpers.js";
 import { cleanChildEnv, redactSecrets } from "./env.js";
-import { decodeWindowsOutput } from "./bash.js";
+import { decodeWindowsOutput, guiLauncherHit } from "./bash.js";
 
 /**
  * Parse a command-line argument string into an array of arguments,
@@ -123,8 +123,9 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       // must never auto-approve every other script in the session.
       const { createHash } = await import("node:crypto");
       const digest = createHash("sha256").update(a.code).digest("hex").slice(0, 12);
+      const guiHit = guiLauncherHit(a.code);
       const ans = await ctx.askApproval(
-        `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}）：\n${shown}`,
+        `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}${guiHit ? "，会调起外部浏览器/查看器（只是看图请改用内置浏览器后台查看）" : ""}）：\n${shown}`,
         { scope: `script:${isPy ? "python" : "node"}:${digest}` },
       );
       const accepted =

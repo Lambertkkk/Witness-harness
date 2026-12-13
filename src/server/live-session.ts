@@ -303,7 +303,7 @@ export class LiveSession {
         // Edge via `start msedge ...file.png` to eyeball PPT renders,
         // stealing focus mid-task; the embedded browser (background
         // by default) and image-capable read_file cover the need.
-        "## 后台查看规则\n查看本地图片、PDF 或渲染结果时，使用内置浏览器工具：browser_navigate 打开 file:// 地址后用 browser_screenshot/snapshot 查看，或直接用 read_file 读取图片。不要使用 start、msedge、xdg-open 或任何系统打开器把窗口弹到桌面抢占焦点；技能工作流要求打开渲染图检查时同样适用（改用内置浏览器后台查看）。仅当用户明确要求在外部程序中打开时，才可调用系统打开器。",
+        "## 后台查看规则\n查看本地图片、PDF 或渲染结果时，默认使用内置浏览器工具：browser_navigate 打开 file:// 地址后用 browser_screenshot/snapshot 查看，或直接用 read_file 读取图片。不要使用 start、msedge、xdg-open 或任何系统打开器把窗口弹到桌面抢占焦点；技能工作流要求打开渲染图检查时同样适用（改用内置浏览器后台查看）。例外：仅当用户明确要求在外部程序中打开，或内置浏览器已尝试且失败/空白时，才可回退到系统打开器。",
         ...skillCatalogSections(),
         ...skillSectionsFor(opts?.skills ?? []),
       ],

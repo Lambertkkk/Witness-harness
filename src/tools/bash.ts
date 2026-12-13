@@ -205,6 +205,30 @@ export function isSensitiveCommand(command: string): boolean {
   return false;
 }
 
+/**
+ * Does this command launch a system GUI browser/viewer (Edge/Chrome/
+ * Explorer/Photos…) that pops a window onto the user's desktop?
+ * Models reach for `start msedge …file.png` to eyeball renders despite
+ * the standing prompt rule — so the bash tool soft-gates these behind
+ * an approval (never a hard block: the user may genuinely want the
+ * external window, and the approval text steers them to the built-in
+ * background browser instead).
+ */
+export function guiLauncherHit(command: string): boolean {
+  const c = command;
+  // Direct browser binary aimed at a window/page.
+  if (/\b(msedge|chrome|chromium|firefox|brave)(\.exe)?\b[^&\n;|]*?(--new-window|--new-tab|file:\/\/|https?:\/\/)/i.test(c)) return true;
+  // start / Start-Process launching a browser or viewer binary.
+  if (/\b(start|Start-Process)\b[^&\n;|]*\b(msedge|chrome|chromium|firefox|brave|explorer|mspaint)(\.exe)?\b/i.test(c)) return true;
+  // start / Start-Process opening a document/image via the default app.
+  if (/\b(start|Start-Process)\b[^&\n;|]*\.(png|jpe?g|gif|webp|bmp|pdf|html?|docx?|pptx?|xlsx?)\b/i.test(c)) return true;
+  // explorer <path>, mspaint, xdg-open, macOS open -a.
+  if (/\bexplorer(\.exe)?\s+["']?[a-z]:/i.test(c)) return true;
+  if (/\bmspaint(\.exe)?\b/i.test(c)) return true;
+  if (/\bxdg-open\b|\bopen\s+-a\b/i.test(c)) return true;
+  return false;
+}
+
 export function classifyCommand(
   command: string,
   mode: Config["permissionMode"],
@@ -373,6 +397,24 @@ export function buildBashTool(
             isError: true,
           };
         }
+      }
+
+      // Soft gate for GUI launchers: in Full Access the verdict below
+      // is "allow", so without this the model can pop desktop windows
+      // unasked. Asking (not blocking) keeps the legitimate "open it
+      // for me" case one click away while defaulting to background.
+      if (
+        !readOnly &&
+        ctx.permissionMode === "danger-full-access" &&
+        guiLauncherHit(a.command)
+      ) {
+        const ans = await ctx.askApproval(
+          `命令会调起外部浏览器/查看器并弹到桌面：\n${a.command}\n如只是查看本地图片或渲染结果，请拒绝并改用内置浏览器：browser_navigate 打开 file:// 地址后 browser_screenshot 查看（后台运行，不弹窗）。`,
+          { scope: `gui-launch:${approvalScope(a.command) ?? "viewer"}` },
+        );
+        const accepted =
+          ans.decision === "accept" || ans.decision === "accept_session";
+        if (!accepted) return refusalResult(ans, "调起外部浏览器/查看器");
       }
 
       const verdict = classifyCommand(a.command, ctx.permissionMode);
