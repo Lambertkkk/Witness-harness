@@ -441,16 +441,21 @@ export function reducer(state: AppState, action: Action): AppState {
       });
       const session = state.sessions[action.sessionId];
       if (!matched && session?.status !== "awaiting_approval") return state;
-      // Decision-aware status: an accepted approval continues the
-      // turn (running); a decline/timeout refusal also continues it
-      // (the model receives the refusal) — but only while a turn is
-      // actually active. Previously every resolution flipped the
-      // session back to "running", even a timeout decline landing
-      // after the turn had already ended.
+      // Decision-aware status: accept continues the turn (running);
+      // decline/timeout also continues it (the model receives the
+      // refusal) — but only while a turn is actually active. Cancel
+      // aborts the whole run, so it must land on idle immediately,
+      // never flip back to running. Previously every resolution
+      // flipped the session to "running" unconditionally.
       const next =
         session && session.status === "awaiting_approval"
           ? patchSession(state, action.sessionId, {
-              status: state.runStartedAt !== null ? "running" : "idle",
+              status:
+                action.decision === "cancel"
+                  ? "idle"
+                  : state.runStartedAt !== null
+                    ? "running"
+                    : "idle",
             })
           : state;
       return matched ? { ...next, nodes } : next;

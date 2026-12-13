@@ -226,6 +226,31 @@ describe("reducer: approvals", () => {
     expect(resolved?.kind === "approval" && resolved.decision).toBe("decline");
   });
 
+  it("approval_resolved cancel lands on idle even mid-turn", () => {
+    let state = applyAll(boot(), [
+      { type: "status_change", sessionId: SESSION, status: "running", at: 0 },
+      {
+        type: "approval_request",
+        sessionId: SESSION,
+        approvalId: "ap-3",
+        callId: "c3",
+        toolName: "bash",
+        reason: "rm -rf dist",
+        danger: true,
+        at: 1,
+      },
+    ]);
+    expect(state.runStartedAt).not.toBeNull();
+    state = reducer(state, {
+      type: "approval_resolved",
+      sessionId: SESSION,
+      approvalId: "ap-3",
+      decision: "cancel",
+      at: 2,
+    });
+    expect(state.sessions[SESSION].status).toBe("idle");
+  });
+
   it("approval_resolved for an unknown id is a no-op (same reference)", () => {
     const state = boot();
     const next = reducer(state, {
