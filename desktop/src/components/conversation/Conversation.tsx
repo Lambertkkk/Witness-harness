@@ -6,7 +6,7 @@ import { formatElapsed } from "../../lib/format";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
 import { SCROLL_TO_BOTTOM_EVENT, requestScrollToBottom } from "../../lib/scrollBridge";
 import { useHarness } from "../../state/store";
-import type { ConversationNode } from "../../types/harness";
+import type { ConversationNode, FileAttachment } from "../../types/harness";
 import { ConversationSkeleton } from "../ui/skeleton";
 import { ApprovalCard } from "./ApprovalCard";
 import { AssistantMessage } from "./AssistantMessage";
@@ -50,11 +50,31 @@ export function Conversation() {
   // during replay/streaming re-renders.
   const retryLast = useCallback(
     (node: ConversationNode) => {
-      if (node.kind !== "error") return;
-      adapter.sendPrompt("继续", []);
+      if (node.kind === "error") {
+        adapter.sendPrompt("继续", []);
+      } else if (node.kind === "assistant") {
+        // Assistant "retry" re-sends the user prompt that produced
+        // this reply (previously the handler early-returned on every
+        // non-error node, making the button dead).
+        const idx = nodes.indexOf(node);
+        let userText = "";
+        let userAttachments: FileAttachment[] = [];
+        for (let i = idx - 1; i >= 0; i--) {
+          const cand = nodes[i];
+          if (cand.kind === "user") {
+            userText = cand.text;
+            userAttachments = cand.attachments ?? [];
+            break;
+          }
+        }
+        if (!userText) return;
+        adapter.sendPrompt(userText, userAttachments);
+      } else {
+        return;
+      }
       requestScrollToBottom();
     },
-    [adapter],
+    [adapter, nodes],
   );
 
   const items = useMemo(

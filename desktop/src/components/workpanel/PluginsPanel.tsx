@@ -18,7 +18,11 @@ import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { EmptyState } from "../../ui/composites/EmptyState";
-import { readDisabledPluginNames, writeDisabledPluginNames } from "../../lib/pluginProviders";
+import {
+  notifyPluginsChanged,
+  readDisabledPluginNames,
+  writeDisabledPluginNames,
+} from "../../lib/pluginProviders";
 import { DockHead } from "./DockHead";
 import type { PluginSummary } from "../../types/harness";
 
@@ -85,10 +89,12 @@ export function PluginsPanel() {
       if (next) rollback.add(p.name.toLowerCase());
       else rollback.delete(p.name.toLowerCase());
       writeDisabledPluginNames(rollback);
+      notifyPluginsChanged();
       toast.error("状态保存失败，已回滚");
       void load();
       return;
     }
+    notifyPluginsChanged();
     toast.success(next ? `已启用 ${p.name}` : `已停用 ${p.name}`);
   };
 

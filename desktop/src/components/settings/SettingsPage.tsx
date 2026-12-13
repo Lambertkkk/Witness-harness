@@ -39,6 +39,7 @@ import { toast } from "sonner";
 import { getProfileName, setProfileName } from "../../lib/profile";
 import {
   getApiKey,
+  getProviderBaseURL,
   PROVIDERS_FRONTEND,
   setApiKey,
   type ApprovalRule,
@@ -300,9 +301,13 @@ export function SettingsPage({
               <ArchivedPage
                 sessions={archivedSessions}
                 onOpen={(id) => {
-                  dispatch({ type: "ui/select_session", sessionId: id });
-                  dispatch({ type: "ui/clear_nodes" });
-                  adapter.resumeSession?.(id);
+                  // Same-id guard (the SessionRow bug class): opening
+                  // the already-active session must not clear+resume it.
+                  if (id !== state.activeId) {
+                    dispatch({ type: "ui/select_session", sessionId: id });
+                    dispatch({ type: "ui/clear_nodes" });
+                    adapter.resumeSession?.(id);
+                  }
                   onClose();
                 }}
               />
@@ -1041,17 +1046,36 @@ function ModelPage({ open }: { open: boolean }) {
       return;
     }
     const isPluginProvider = pluginProviders.some((p) => p.id === providerDraft);
+    const urlToApply = isPluginProvider
+      ? baseURLDraft.trim() || preset.baseURL
+      : baseURLDraft.trim();
+    if (urlToApply) {
+      let valid = false;
+      try {
+        const u = new URL(urlToApply);
+        valid = u.protocol === "http:" || u.protocol === "https:";
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        toast.error("自定义 Base URL 格式不正确，请填写完整 http(s):// 地址");
+        return;
+      }
+    }
     dispatch({
       type: "ui/set_provider_config",
       providerId: providerDraft,
-      baseURL: isPluginProvider
-        ? baseURLDraft.trim() || preset.baseURL
-        : baseURLDraft.trim(),
+      baseURL: urlToApply,
     });
     dispatch({ type: "ui/set_model", modelId });
     dispatch({ type: "ui/set_default_model", providerId: providerDraft, modelId });
     setApiKey(providerDraft, apiKeyDraft.trim());
-    markProviderConfigured(providerDraft);
+    // Only mark configured when credentials actually exist (a key was
+    // entered, a plugin local-login is available, or the provider
+    // needs no key) — an empty key must not badge the provider ready.
+    if (apiKeyDraft.trim() || isPluginProvider || !preset.keyEnv) {
+      markProviderConfigured(providerDraft);
+    }
     toast.success("模型已配置为默认，下一轮对话生效");
   };
 
@@ -1078,7 +1102,7 @@ function ModelPage({ open }: { open: boolean }) {
           ? state.providerBaseURL
           : isPlugin
             ? (row?.baseURL ?? "")
-            : "",
+            : getProviderBaseURL(providerId),
     });
     toast.success("已设为默认模型，新会话将使用它");
   };

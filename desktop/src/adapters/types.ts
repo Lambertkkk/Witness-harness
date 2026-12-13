@@ -84,6 +84,8 @@ export interface AdapterCommands {
   writeFile?(path: string, cwd: string | undefined, content: string): Promise<boolean>;
   terminalInput(terminalId: string, data: string): void;
   terminalResize(terminalId: string, cols: number, rows: number): void;
+  /** Tell the adapter which PTY tab is on screen (bash mirror target). */
+  setActiveTerminal?(terminalId: string | null): void;
 }
 
 /**

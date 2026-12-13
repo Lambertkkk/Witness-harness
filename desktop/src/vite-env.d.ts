@@ -39,7 +39,13 @@ export interface WitnessBridge {
   decryptSecretSync?: (blob: string) => string | null;
   /** Region screenshot overlay events + actions (screenshot.html). */
   onScreenshotShow?: (
-    cb: (payload: { dataUrl: string; width: number; height: number }) => void,
+    cb: (payload: {
+      dataUrl: string;
+      width: number;
+      height: number;
+      seq?: number;
+      reset?: boolean;
+    }) => void,
   ) => () => void;
   screenshotCopy?: (dataUrl: string) => Promise<boolean>;
   screenshotSave?: (dataUrl: string) => Promise<boolean>;

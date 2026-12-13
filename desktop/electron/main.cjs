@@ -16,6 +16,7 @@ const {
   Menu,
 } = require("electron");
 const { spawn } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
 const https = require("node:https");
 const {
@@ -193,9 +194,6 @@ function startHarnessServer() {
       // explains itself in the UI instead of an infinite "connecting".
       for (const line of text.split(/\r?\n/)) pushServerStderr(line);
     });
-  server.on("error", (err) => {
-    pushServerStderr(`spawn error: ${String(err && err.message ? err.message : err)}`);
-  });
   pushServerStderr(`spawned server pid=${server.pid} args=${args.join(" ")}`);
   if (server.stdout)
     server.stdout.on("data", (d) => {
@@ -215,7 +213,14 @@ function startHarnessServer() {
     serverRestartCount = 0;
   }, 15000);
   if (serverAliveTimer.unref) serverAliveTimer.unref();
-  child.on("exit", (code) => {
+  // A spawn failure (ENOENT etc.) emits 'error' and may never emit
+  // 'exit' — previously the dead child kept the restart slot forever
+  // (server non-null but killed) and the app stayed "connecting".
+  // Route both through one guarded handler.
+  let goneHandled = false;
+  const onServerGone = (code) => {
+    if (goneHandled) return;
+    goneHandled = true;
     // Only clear the slot if it still points at THIS child: a quick restart
     // could have replaced it, and clobbering that reference leaks a process.
     if (server === child) server = null;
@@ -232,6 +237,11 @@ function startHarnessServer() {
     }
     serverRestartTimer = setTimeout(startHarnessServer, 800);
     if (serverRestartTimer.unref) serverRestartTimer.unref();
+  };
+  child.on("exit", onServerGone);
+  child.on("error", (err) => {
+    pushServerStderr(`spawn error: ${String(err && err.message ? err.message : err)}`);
+    onServerGone(-1);
   });
 }
 
@@ -378,15 +388,43 @@ function createWindow() {
   // for web content).
   win.webContents.on("will-navigate", (event, url) => {
     const dev = process.env.NODE_ENV !== "production" && !app.isPackaged;
-    const allowed = dev
-      ? String(url).startsWith("http://127.0.0.1:5173")
-      : String(url).startsWith("file:");
+    let allowed = false;
+    if (dev) {
+      allowed = String(url).startsWith("http://127.0.0.1:5173/");
+    } else {
+      // Production: ONLY the exact packaged entry file (plus query/
+      // hash). Any other file: URL would hand the full witness
+      // bridge to attacker-written local HTML.
+      try {
+        const entry = pathToFileURL(
+          path.join(__dirname, "..", "dist", "index.html"),
+        ).href;
+        const u = String(url);
+        allowed = u === entry || u.startsWith(entry + "?") || u.startsWith(entry + "#");
+      } catch {
+        allowed = false;
+      }
+    }
     if (!allowed) event.preventDefault();
   });
-  // Surface renderer failures instead of showing a silent blank window.
-  win.webContents.on("render-process-gone", (_e, details) =>
-    safeWrite(process.stderr, `[renderer gone] ${JSON.stringify(details)}\n`),
-  );
+  // Surface renderer failures instead of showing a silent blank window,
+  // and offer a reload (sessions live server-side, so reload is safe).
+  win.webContents.on("render-process-gone", (_e, details) => {
+    safeWrite(process.stderr, `[renderer gone] ${JSON.stringify(details)}\n`);
+    if (!win || win.isDestroyed() || serverQuitting) return;
+    void dialog
+      .showMessageBox(win, {
+        type: "error",
+        message: "界面进程异常退出",
+        detail: "渲染进程已崩溃。重新加载界面可恢复（会话数据保存在本地服务中，不会丢失）。",
+        buttons: ["重新加载", "关闭"],
+        defaultId: 0,
+      })
+      .then(({ response }) => {
+        if (response === 0 && win && !win.isDestroyed()) win.webContents.reload();
+      })
+      .catch(() => {});
+  });
   win.webContents.on("did-fail-load", (_e, code, desc, url) =>
     safeWrite(process.stderr, `[load failed] ${code} ${desc} ${url}\n`),
   );
@@ -445,6 +483,16 @@ function ensureBrowserView() {
   // A crashed/destroyed view must not be handed out again: every
   // caller would keep talking to a dead webContents.
   if (browserView && !browserView.isDestroyed()) return browserView;
+  if (browserView) {
+    // Detach the dead view from the window so it doesn't linger as
+    // an invisible child intercepting layout/hit-testing.
+    try {
+      win?.contentView.removeChildView(browserView);
+    } catch {
+      /* already detached */
+    }
+    browserHasLoaded = false;
+  }
   browserView = null;
   const view = new WebContentsView({
     webPreferences: { contextIsolation: true, sandbox: true },
@@ -469,6 +517,19 @@ function ensureBrowserView() {
   wc.on("did-fail-load", (_e, code, desc) => {
     safeWrite(process.stderr, `[browser load failed] ${code} ${desc}\n`);
     emitBrowserState();
+  });
+  wc.once("destroyed", () => {
+    // A crashed view must reset the loaded flag and detach, or the
+    // next ensure would skip the recovery load / reuse stale state.
+    if (browserView === view) {
+      browserView = null;
+      browserHasLoaded = false;
+    }
+    try {
+      win?.contentView.removeChildView(view);
+    } catch {
+      /* already detached */
+    }
   });
   if (win && !win.isDestroyed()) {
     win.contentView.addChildView(view);
@@ -995,8 +1056,15 @@ ipcMain.handle("attachments:save-file", (_event, name, data) => {
   if (!buf || buf.length === 0 || buf.length > 25 * 1024 * 1024) {
     throw new Error("attachment bytes missing or too large");
   }
-  const rawName = path.basename(String(name ?? "pasted-file"));
-  const ext = path.extname(rawName).toLowerCase().slice(0, 8) || ".bin";
+  const rawName = path.basename(typeof name === "string" ? name : "pasted-file");
+  // Extension allowlist: materialized attachments must never land on
+  // disk as executables/scripts under a pasted file's name.
+  const ATTACH_EXTS = new Set([
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".avif",
+    ".pdf", ".txt", ".md", ".csv", ".json", ".log",
+  ]);
+  const rawExt = path.extname(rawName).toLowerCase().slice(0, 8);
+  const ext = ATTACH_EXTS.has(rawExt) ? rawExt : ".bin";
   const stem =
     path.basename(rawName, path.extname(rawName)).replace(/[^\w.-]+/g, "_").slice(0, 40) ||
     "pasted";
@@ -1426,8 +1494,11 @@ const EXECUTABLE_EXTS =
   /\.(exe|bat|cmd|ps1|psm1|msi|msp|scr|com|vbs|vbe|js|jse|wsf|wsc|wsh|lnk|hta|jar|msc|reg|url|cpl|ins|isp|gadget|application|xbap|sh|bash|zsh|py|pl|rb|php|dll|sys|drv|ocx|inf|scf|sct|pif|lib|mde|nsh|rgs|u3p|xnk)$/i;
 ipcMain.handle("app:open-path", async (_event, target) => {
   if (typeof target !== "string" || !target.trim()) return "invalid path";
-  if (EXECUTABLE_EXTS.test(target)) return "refused: executable files cannot be opened from preview";
-  return shell.openPath(target);
+  // Win32 strips trailing dots/spaces when resolving, so test the
+  // normalized form ("evil.exe " must not slip past the $ anchor).
+  const normalized = target.trim().replace(/[. ]+$/, "");
+  if (EXECUTABLE_EXTS.test(normalized)) return "refused: executable files cannot be opened from preview";
+  return shell.openPath(normalized);
 });
 
 /** Buffered server stderr lines (startup diagnostics) for the renderer to pull. */

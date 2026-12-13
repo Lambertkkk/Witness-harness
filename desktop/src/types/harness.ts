@@ -157,7 +157,15 @@ export type HarnessEvent =
       advice?: string;
       retryable: boolean;
       at: number;
+      /** Transport-level failure (handshake/server exit): the store
+       *  flips connection to "closed" ONLY for these. App-level errors
+       *  with an empty sessionId must not mark a healthy socket dead. */
+      transport?: boolean;
     }
+  /** The persisted session list has been fully emitted; pin-write
+   *  gating keys off this (the handshake creates a fresh session
+   *  BEFORE listing, so "sessions non-empty" is not a safe signal). */
+  | { type: "sessions_listed" }
   | {
       /** Resume paging metadata: total derived messages, whether
        *  older pages exist, and the oldest index currently held. */
@@ -491,6 +499,9 @@ export interface AppState {
   historyTotal: number;
   historyHasMore: boolean;
   historyOldest: number | null;
+  /** True once the persisted session list finished emitting (pin
+   *  persistence must not write before this point). */
+  listed: boolean;
 }
 
 export type SandboxMode = "workspace" | "trusted" | "off";
@@ -532,4 +543,5 @@ export const EMPTY_STATE: AppState = {
   historyHasMore: false,
   historyOldest: null,
   resuming: false,
+  listed: false,
 };

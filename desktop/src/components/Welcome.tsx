@@ -21,7 +21,7 @@ import {
   filesToAttachmentPaths,
   looksLikePath,
 } from "./composer/attachments";
-import { modelSupportsImages } from "../lib/models";
+import { getProviderBaseURL, modelSupportsImages } from "../lib/models";
 import { usePluginProviders } from "../lib/pluginProviders";
 import { AttachmentChips } from "./composer/AttachmentChips";
 import { VoiceButton } from "./composer/VoiceButton";
@@ -221,18 +221,29 @@ export function Welcome() {
     stopVoice();
     adapter.sendPrompt(text || "请查看附加文件", attachments);
     requestScrollToBottom();
-    pushHistory(text || "请查看附加文件");
+    // Only real user text enters prompt history — the synthetic
+    // placeholder would otherwise be recalled by ↑ and re-sent verbatim.
+    if (text) pushHistory(text);
     setMentionOpen(false);
     setValue("");
     setAttachments([]);
   };
 
   const insertMention = () => {
-    setValue((v) => {
-      if (!v) return "@";
-      return v.endsWith("@") || /\s@[\w./-]*$/.test(v) ? v : `${v} @`;
-    });
+    // Programmatic setValue never fires onChange, so the @-menu (driven
+    // by onWelcomeChange's regex) stayed closed — drive it explicitly.
+    const next =
+      !value || value.endsWith("@") || /\s@[\w./-]*$/.test(value)
+        ? value || "@"
+        : `${value} @`;
+    onWelcomeChange(next);
+    setMenuQuery("");
+    setMentionOpen(true);
     areaRef.current?.focus();
+    requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (el) el.setSelectionRange(el.value.length, el.value.length);
+    });
   };
 
   const capabilities = [
@@ -397,7 +408,7 @@ export function Welcome() {
                     dispatch({
                       type: "ui/set_provider_config",
                       providerId: provId,
-                      baseURL: plugin?.baseURL ?? "",
+                      baseURL: plugin?.baseURL ?? getProviderBaseURL(provId),
                     });
                   }
                 }}

@@ -9,7 +9,7 @@ import { MarkdownView } from "../conversation/MarkdownView";
 import { DockHead } from "./DockHead";
 import type { FileReadResult } from "../../types/harness";
 import { copyText } from "../../lib/clipboard";
-import { formatTokens } from "../../lib/format";
+import { formatBytes } from "../../lib/format";
 
 /**
  * File preview surface: Markdown renders (and can be edited + saved back
@@ -22,6 +22,7 @@ function toFileUrl(absPath: string): string {
   if (/^file:\/\//i.test(absPath)) return absPath;
   const slashed = absPath.replace(/\\/g, "/");
   const encoded = slashed
+    .replace(/%/g, "%25")
     .replace(/ /g, "%20")
     .replace(/#/g, "%23")
     .replace(/\?/g, "%3F");
@@ -147,7 +148,7 @@ export function PreviewPanel({
               )}
               {data && (
                 <span className="shrink-0 font-code text-[length:var(--font-size-caption)] tabular-nums text-[var(--color-muted)]">
-                  {formatTokens(data.size)} B
+                  {formatBytes(data.size)}
                 </span>
               )}
             </span>
@@ -233,7 +234,7 @@ export function PreviewPanel({
           <div className="min-h-0 flex-1 overflow-y-auto">
             {data.truncated && (
               <p className="m-0 border-b border-[var(--color-line)] px-3 py-1.5 text-[length:var(--font-size-caption)] text-[var(--color-warning)]">
-                文件较大，仅显示前 {formatTokens(data.content?.length ?? 0)} 字节（共 {formatTokens(data.size)} B）
+                文件较大，仅显示前 {formatBytes(data.content?.length ?? 0)}（共 {formatBytes(data.size)}）
               </p>
             )}
             {isMarkdown ? (

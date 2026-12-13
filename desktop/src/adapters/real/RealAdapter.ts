@@ -408,6 +408,20 @@ export class RealAdapter implements HarnessAdapter {
   }
   /** Most recently created PTY id (default restart/input fallback). */
   private lastTerminalId: string | null = null;
+  /** PTY tab currently on screen (set by the panel) — bash output
+   *  mirrors there, not blindly into the most recently created PTY. */
+  private activeTerminalId: string | null = null;
+
+  setActiveTerminal(terminalId: string | null): void {
+    this.activeTerminalId = terminalId;
+  }
+
+  private mirrorTerminalId(): string {
+    if (this.activeTerminalId && this.terminalIds.has(this.activeTerminalId)) {
+      return this.activeTerminalId;
+    }
+    return this.lastTerminalId ?? "term-1";
+  }
   /** In-flight terminal/create, shared so rapid clicks spawn one PTY. */
   private terminalCreatePending: Promise<string | null> | null = null;
   /** Per-session delta assemblers: notifications carry their real
@@ -439,6 +453,7 @@ export class RealAdapter implements HarnessAdapter {
         message: "未检测到桌面桥接（window.witness）",
         advice: "本地服务需要在 Electron 桌面端中运行；浏览器预览仅供查看布局。",
         retryable: false,
+        transport: true,
         at: Date.now(),
       });
       return;
@@ -467,6 +482,8 @@ export class RealAdapter implements HarnessAdapter {
     this.stopped = true;
     // Release every server-side PTY so shells do not outlive the client.
     for (const terminalId of this.terminalIds) {
+      clearTerminalBuffer(terminalId);
+      this.emit?.({ type: "terminal_closed", terminalId });
       window.witness?.send(
         JSON.stringify({
           id: this.nextId++,
@@ -542,8 +559,12 @@ export class RealAdapter implements HarnessAdapter {
     // the server queues them as follow-up turns (with attachments
     // intact) that execute after the current turn ends. The composer
     // shows them in its waiting queue meanwhile.
+    // Capture the target session NOW: attributing a late failure to
+    // whatever session is current when the response lands would dump
+    // the error into the wrong transcript after a switch.
+    const promptSessionId = this.sessionId;
     void this.request("session/prompt", {
-      sessionId: this.sessionId,
+      sessionId: promptSessionId,
       text: text + extra,
       ...(imageAttachments.length
         ? {
@@ -568,10 +589,10 @@ export class RealAdapter implements HarnessAdapter {
     }).then((m) => {
       // Surface transport failures: the optimistic bubble already
       // rendered, so a dropped request must not fail silently.
-      if (m.error && this.sessionId) {
+      if (m.error && promptSessionId) {
         this.emit?.({
           type: "error",
-          sessionId: this.sessionId,
+          sessionId: promptSessionId,
           message: `消息发送失败：${m.error.message}`,
           advice: "本地服务可能未就绪，请稍后重试。",
           retryable: true,
@@ -583,11 +604,12 @@ export class RealAdapter implements HarnessAdapter {
 
   cancel(): void {
     if (!this.sessionId) return;
-    void this.request("session/cancel", { sessionId: this.sessionId }).then((m) => {
-      if (m.error && this.sessionId) {
+    const cancelSessionId = this.sessionId;
+    void this.request("session/cancel", { sessionId: cancelSessionId }).then((m) => {
+      if (m.error && cancelSessionId) {
         this.emit?.({
           type: "error",
-          sessionId: this.sessionId,
+          sessionId: cancelSessionId,
           message: `停止请求失败：${m.error.message}`,
           retryable: true,
           at: Date.now(),
@@ -717,7 +739,10 @@ export class RealAdapter implements HarnessAdapter {
         { sessionId, limit: 300, before },
         30000,
       );
-      this.prependCollect = null;
+      // Guarded clear (same as beginResume): a resume that started
+      // during the await owns prependCollect now — nulling it would
+      // tear that collect apart and drop its batching.
+      if (this.prependCollect === collect) this.prependCollect = null;
       if (this.sessionId !== sessionId || m.error) return false;
       const r = m.result as
         | { total?: unknown; hasMore?: unknown; oldestIndex?: unknown }
@@ -740,7 +765,7 @@ export class RealAdapter implements HarnessAdapter {
       }
       return hasMore;
     } catch {
-      this.prependCollect = null;
+      if (this.prependCollect === collect) this.prependCollect = null;
       return false;
     }
   }
@@ -796,11 +821,31 @@ export class RealAdapter implements HarnessAdapter {
   }
 
   archiveSession(sessionId: string, archived: boolean): void {
-    void this.request("witness/sessions/archive", { sessionId, archived });
+    void this.request("witness/sessions/archive", { sessionId, archived }).then((m) => {
+      if (m.error) {
+        this.emit?.({
+          type: "error",
+          sessionId,
+          message: `${archived ? "归档" : "取消归档"}会话失败：${m.error.message}`,
+          retryable: true,
+          at: Date.now(),
+        });
+      }
+    });
   }
 
   renameSession(sessionId: string, title: string): void {
-    void this.request("witness/sessions/rename", { sessionId, title });
+    void this.request("witness/sessions/rename", { sessionId, title }).then((m) => {
+      if (m.error) {
+        this.emit?.({
+          type: "error",
+          sessionId,
+          message: `重命名会话失败：${m.error.message}`,
+          retryable: true,
+          at: Date.now(),
+        });
+      }
+    });
   }
 
   async forkSession(sessionId: string): Promise<string | null> {
@@ -849,6 +894,8 @@ export class RealAdapter implements HarnessAdapter {
         at: Number.isFinite(updated) ? updated : Date.now(),
       });
     }
+    // Listing complete: pin persistence may now write safely.
+    emit({ type: "sessions_listed" });
   }
 
   async listPlugins(): Promise<PluginSummary[]> {
@@ -979,7 +1026,10 @@ export class RealAdapter implements HarnessAdapter {
           connected: typeof o.connected === "boolean" ? o.connected : null,
           toolCount: Number(o.toolCount ?? 0),
           source:
-            o.source === "user" || o.source === "workbuddy" || o.source === "codebuddy"
+            o.source === "user" ||
+            o.source === "workbuddy" ||
+            o.source === "codebuddy" ||
+            o.source === "bundled"
               ? o.source
               : ("workspace" as const),
           ...(typeof o.error === "string" && o.error ? { error: o.error } : {}),
@@ -1249,6 +1299,12 @@ export class RealAdapter implements HarnessAdapter {
     this.approvalServerIds.clear();
     this.assemblers.clear();
     this.sessionId = null;
+    // Dead transport: tabs must not linger as zombies — clear their
+    // buffers and close them out before reconnect re-handshakes.
+    for (const terminalId of this.terminalIds) {
+      clearTerminalBuffer(terminalId);
+      this.emit?.({ type: "terminal_closed", terminalId });
+    }
     this.terminalIds.clear();
     this.lastTerminalId = null;
     this.terminalCreatePending = null;
@@ -1267,6 +1323,7 @@ export class RealAdapter implements HarnessAdapter {
           ? `服务端记录：${tail}`
           : "检查 `witness --server` 进程是否仍在运行。",
         retryable: true,
+        transport: true,
         at: Date.now(),
       });
       return;
@@ -1343,6 +1400,7 @@ export class RealAdapter implements HarnessAdapter {
         ? `服务端报错：${tail}。修复后点重新连接重试。`
         : "服务端无响应。稍后点重新连接重试。",
       retryable: true,
+      transport: true,
       at: Date.now(),
     });
 
@@ -1358,6 +1416,7 @@ export class RealAdapter implements HarnessAdapter {
           ? `服务端记录：${tail}`
           : "检查 `witness --server` 进程是否仍在运行。",
         retryable: true,
+        transport: true,
         at: Date.now(),
       });
       return;
@@ -1402,6 +1461,21 @@ export class RealAdapter implements HarnessAdapter {
 
     const emit = this.emit;
     if (!emit) return;
+
+    // Server-level error notification (e.g. prompt threw outside a
+    // turn): previously dropped on the floor, so the failure was
+    // invisible in the UI.
+    if (msg.method === "error") {
+      const params = msg.params ?? {};
+      emit({
+        type: "error",
+        sessionId: String(params.sessionId ?? ""),
+        message: String(params.message ?? "服务端错误"),
+        retryable: true,
+        at: Date.now(),
+      });
+      return;
+    }
 
     if (msg.method === "session/update") {
       const params = msg.params ?? {};
@@ -1449,7 +1523,13 @@ export class RealAdapter implements HarnessAdapter {
       for (const e of mapUpdate(realId, update, Date.now(), ids)) {
         if (collect) {
           if (realId === collect.sessionId) {
-            // Replay batch: keep only transcript-shaping events.
+            // Replay batch: transcript-shaping events collect for the
+            // single prepend; everything else (status/usage/todos/
+            // diff/title) applies live to summaries right away —
+            // dropping it lost updates for the whole resume window.
+            // Approval events stay dropped: the replay itself
+            // re-materializes historical cards, and a live card
+            // mid-collect would duplicate against the batch.
             if (
               e.type === "message_delta" ||
               e.type === "tool_call_start" ||
@@ -1457,6 +1537,8 @@ export class RealAdapter implements HarnessAdapter {
               e.type === "files_created"
             ) {
               collect.events.push(e);
+            } else if (e.type !== "approval_request" && e.type !== "approval_resolved") {
+              emit(e);
             }
           } else {
             // Another session's live event during our replay: let it
@@ -1481,7 +1563,7 @@ export class RealAdapter implements HarnessAdapter {
         const args = String(update.args ?? "");
         const command = extractCommand(args);
         this.queueTerminalOutput(
-          this.lastTerminalId ?? "term-1",
+          this.mirrorTerminalId(),
           `\x1b[38;5;245m$ ${command}\x1b[0m\r\n`,
         );
       }
@@ -1489,7 +1571,7 @@ export class RealAdapter implements HarnessAdapter {
         const summary = String(update.summary ?? "");
         if (summary) {
           this.queueTerminalOutput(
-            this.lastTerminalId ?? "term-1",
+            this.mirrorTerminalId(),
             `${summary}\r\n`,
           );
         }
@@ -1587,7 +1669,10 @@ export class RealAdapter implements HarnessAdapter {
         this.lastTerminalId = this.terminalIds.values().next().value ?? null;
       }
       emit({ type: "terminal_closed", terminalId: termId });
-      clearTerminalBuffer(termId);
+      // Deliberately keep the buffer: the panel may not have flushed
+      // the exit line yet (clearing here raced the flush timer and
+      // the "[进程退出]" line was lost). The store cap bounds memory;
+      // stop()/onServerExit clear buffers for dead transports.
     }
   }
 }

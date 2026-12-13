@@ -207,6 +207,27 @@ export interface ApprovalRule {
   addedAt: string;
 }
 
+/** Per-provider custom baseURL slots: switching providers must not
+ *  discard the other provider's saved endpoint (the single-slot
+ *  prefs value is overwritten on every provider switch). */
+export function getProviderBaseURL(providerId: string): string {
+  try {
+    return localStorage.getItem(`witness:base-url:${providerId}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setProviderBaseURL(providerId: string, url: string): void {
+  try {
+    const trimmed = url.trim();
+    if (trimmed) localStorage.setItem(`witness:base-url:${providerId}`, trimmed);
+    else localStorage.removeItem(`witness:base-url:${providerId}`);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
 const ENC_PREFIX = "enc:v1:";
 
 /**

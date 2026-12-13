@@ -18,8 +18,23 @@ export function MentionMenu({
   const [results, setResults] = useState<FileAttachment[]>([]);
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => setIndex(0), [query]);
+  // New query: drop stale results synchronously so Enter can't pick
+  // a hit from the previous query during the debounce window.
+  useEffect(() => {
+    setIndex(0);
+    setResults([]);
+  }, [query]);
+
+  // Outside-click dismissal (previously only Esc/select closed it).
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, [onClose]);
 
   useEffect(() => {
     let alive = true;
@@ -68,7 +83,10 @@ export function MentionMenu({
 
   if (!results.length) {
     return (
-      <div className="absolute bottom-full left-0 z-20 mb-1 w-full rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-2 text-[length:var(--font-size-meta)] text-[var(--color-muted)]">
+      <div
+        ref={rootRef}
+        className="absolute bottom-full left-0 z-20 mb-1 w-full rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-2 text-[length:var(--font-size-meta)] text-[var(--color-muted)]"
+      >
         没有匹配的文件
       </div>
     );
@@ -76,7 +94,10 @@ export function MentionMenu({
 
   return (
     <div
-      ref={listRef}
+      ref={(el) => {
+        listRef.current = el;
+        rootRef.current = el;
+      }}
       role="listbox"
       aria-label="文件引用"
       className="absolute bottom-full left-0 z-20 mb-1 max-h-64 w-full overflow-y-auto rounded-[var(--radius-control)] border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-1 shadow-[var(--shadow-menu)]"

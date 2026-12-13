@@ -6,6 +6,14 @@ import type { PluginProviderInfo } from "../types/harness";
 
 const DISABLED_KEY = "witness:disabled-plugins";
 
+/** Fired by the plugins panel after a toggle so long-lived provider
+ *  consumers (model picker) refetch instead of showing stale models. */
+export const PLUGINS_CHANGED_EVENT = "witness:plugins-changed";
+
+export function notifyPluginsChanged(): void {
+  window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
+}
+
 /** Local mirror of the server-side disabled-plugin set (instant filter
  *  for cached presets before the server list refreshes). */
 export function readDisabledPluginNames(): Set<string> {
@@ -64,6 +72,12 @@ export function usePluginProviders(): ProviderPreset[] {
     return readCachedPluginProviders().filter((p) => !disabled.has(p.id.toLowerCase()));
   });
   const healScheduledRef = useRef(false);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    const onChanged = () => setNonce((n) => n + 1);
+    window.addEventListener(PLUGINS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PLUGINS_CHANGED_EVENT, onChanged);
+  }, []);
   useEffect(() => {
     let alive = true;
     let retries = 0;
@@ -119,6 +133,6 @@ export function usePluginProviders(): ProviderPreset[] {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [adapter]);
+  }, [adapter, nonce]);
   return presets;
 }

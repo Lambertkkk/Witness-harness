@@ -5,6 +5,7 @@ import { usePluginProviders } from "../../lib/pluginProviders";
 import { IconButton } from "../../ui/primitives/IconButton";
 import { useHarness } from "../../state/store";
 import { basename } from "../../lib/format";
+import { getProviderBaseURL } from "../../lib/models";
 import { ColumnHead } from "../layout/Column";
 import { CaptionButtons } from "./CaptionButtons";
 import { ModelPicker, PermissionPicker } from "./ModelPicker";
@@ -127,7 +128,7 @@ export function TopBar({
                 dispatch({
                   type: "ui/set_provider_config",
                   providerId: provId,
-                  baseURL: plugin?.baseURL ?? "",
+                  baseURL: plugin?.baseURL ?? getProviderBaseURL(provId),
                 });
               }
             }}

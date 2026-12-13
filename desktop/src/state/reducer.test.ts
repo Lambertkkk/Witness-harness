@@ -199,6 +199,52 @@ describe("reducer: approvals", () => {
     expect(resolved?.kind === "approval" && resolved.status).toBe("resolved");
     expect(resolved?.kind === "approval" && resolved.decision).toBe("accept");
   });
+
+  it("approval_resolved decline does not resurrect a finished turn to running", () => {
+    const awaiting = applyAll(boot(), [
+      {
+        type: "approval_request",
+        sessionId: SESSION,
+        approvalId: "ap-2",
+        callId: "c2",
+        toolName: "bash",
+        reason: "git push",
+        danger: true,
+        at: 0,
+      },
+    ]);
+    expect(awaiting.runStartedAt).toBeNull();
+    const state = reducer(awaiting, {
+      type: "approval_resolved",
+      sessionId: SESSION,
+      approvalId: "ap-2",
+      decision: "decline",
+      at: 1,
+    });
+    expect(state.sessions[SESSION].status).toBe("idle");
+    const resolved = state.nodes.find((n) => n.kind === "approval");
+    expect(resolved?.kind === "approval" && resolved.decision).toBe("decline");
+  });
+
+  it("approval_resolved for an unknown id is a no-op (same reference)", () => {
+    const state = boot();
+    const next = reducer(state, {
+      type: "approval_resolved",
+      sessionId: SESSION,
+      approvalId: "ap-ghost",
+      decision: "decline",
+      at: 0,
+    });
+    expect(next).toBe(state);
+  });
+
+  it("sessions_listed flips the listed gate exactly once", () => {
+    const state = boot();
+    expect(state.listed).toBe(false);
+    const listed = reducer(state, { type: "sessions_listed" });
+    expect(listed.listed).toBe(true);
+    expect(reducer(listed, { type: "sessions_listed" })).toBe(listed);
+  });
 });
 
 describe("reducer: transport isolation", () => {

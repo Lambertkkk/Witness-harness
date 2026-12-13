@@ -62,11 +62,15 @@ function patchSession(
 ): AppState {
   const existing = state.sessions[sessionId];
   if (!existing) return state;
+  // No implicit updatedAt bump: most patches (usage counters, diff,
+  // unread flags) are not user-visible activity, and stamping
+  // Date.now() on every one re-sorted the sidebar constantly during
+  // streaming. Callers representing real activity pass updatedAt.
   return {
     ...state,
     sessions: {
       ...state.sessions,
-      [sessionId]: { ...existing, ...patch, updatedAt: Date.now() },
+      [sessionId]: { ...existing, ...patch },
     },
   };
 }
@@ -136,7 +140,7 @@ export function reducer(state: AppState, action: Action): AppState {
 
   // First content in a session makes it real history (sidebar visibility).
   if (action.type === "message_delta" && state.sessions[action.sessionId]?.empty) {
-    state = patchSession(state, action.sessionId, { empty: false });
+    state = patchSession(state, action.sessionId, { empty: false, updatedAt: action.at });
   }
 
   switch (action.type) {
@@ -145,7 +149,9 @@ export function reducer(state: AppState, action: Action): AppState {
       if (existing) {
         // Already known: a later emit may carry a fresh search snippet
         // and/or the persisted archive state.
-        const snippetChanged = !!action.snippet && action.snippet !== existing.snippet;
+        // `!==` (not truthiness) so a snippet-less re-list CLEARS a
+        // stale search snippet instead of leaving it forever.
+        const snippetChanged = action.snippet !== existing.snippet;
         const archivedChanged =
           action.archived !== undefined && action.archived !== existing.archived;
         const tokensChanged =
@@ -235,7 +241,10 @@ export function reducer(state: AppState, action: Action): AppState {
     }
 
     case "status_change": {
-      const next = patchSession(state, action.sessionId, { status: action.status });
+      const next = patchSession(state, action.sessionId, {
+        status: action.status,
+        updatedAt: action.at,
+      });
       const running = action.status === "running";
       return {
         ...next,
@@ -417,18 +426,34 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...next, nodes: withNode };
     }
 
+    case "sessions_listed": {
+      return state.listed ? state : { ...state, listed: true };
+    }
+
     case "approval_resolved": {
-      const nodes = state.nodes.map((n) =>
-        n.kind === "approval" && n.approvalId === action.approvalId
-          ? { ...n, status: "resolved" as const, decision: action.decision }
-          : n,
-      );
+      let matched = false;
+      const nodes = state.nodes.map((n) => {
+        if (n.kind === "approval" && n.approvalId === action.approvalId) {
+          matched = true;
+          return { ...n, status: "resolved" as const, decision: action.decision };
+        }
+        return n;
+      });
       const session = state.sessions[action.sessionId];
+      if (!matched && session?.status !== "awaiting_approval") return state;
+      // Decision-aware status: an accepted approval continues the
+      // turn (running); a decline/timeout refusal also continues it
+      // (the model receives the refusal) — but only while a turn is
+      // actually active. Previously every resolution flipped the
+      // session back to "running", even a timeout decline landing
+      // after the turn had already ended.
       const next =
         session && session.status === "awaiting_approval"
-          ? patchSession(state, action.sessionId, { status: "running" })
+          ? patchSession(state, action.sessionId, {
+              status: state.runStartedAt !== null ? "running" : "idle",
+            })
           : state;
-      return { ...next, nodes };
+      return matched ? { ...next, nodes } : next;
     }
 
     case "diff_updated": {
@@ -612,13 +637,12 @@ function uiReducer(state: AppState, action: UiAction): AppState {
         ...sessionViewReset(),
         resuming: true,
         activeId: action.sessionId,
-        // A still-running target keeps a run clock (its own start is
-        // unknown here; updatedAt is the least-wrong anchor). An idle
-        // target must not inherit the previous session's clock/todos.
-        runStartedAt:
-          target?.status === "running"
-            ? (state.runStartedAt ?? target.updatedAt)
-            : null,
+        // A still-running target keeps a run clock anchored at ITS
+        // OWN updatedAt (least-wrong proxy for its start). Never
+        // reuse the previous session's clock — the elapsed display
+        // would show another session's runtime. An idle target gets
+        // no clock (and must not inherit the previous todos either).
+        runStartedAt: target?.status === "running" ? target.updatedAt : null,
       };
     }
 

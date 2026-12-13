@@ -29,12 +29,21 @@ function realFilePath(file: File): string {
  * showed, but the server found no such file and silently dropped the
  * image — it never reached the model or the stored history.
  */
+/** Per-file intake cap: attachments are inlined into the prompt
+ *  (images as base64), so an unbounded file would blow up the
+ *  request (and the session log). Files over the cap count as failed. */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
 export async function filesToAttachmentPaths(
   files: FileList | File[],
 ): Promise<{ paths: string[]; failed: number }> {
   const paths: string[] = [];
   let failed = 0;
   for (const file of Array.from(files)) {
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      failed++;
+      continue;
+    }
     const real = realFilePath(file);
     if (real) {
       paths.push(real);

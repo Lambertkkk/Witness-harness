@@ -24,4 +24,4 @@ export { DiffStat, KeyValue, Stat } from "./Stat";
 export { FileChip, InlineCode, type FileStatus } from "./FileChip";
 export { EmptyState } from "./EmptyState";
 export { ConversationSkeleton, SidebarSkeleton, Skeleton } from "./Skeleton";
-export { FilterRow, UsageMeter } from "./UsageMeter";
+export { FilterRow } from "./UsageMeter";

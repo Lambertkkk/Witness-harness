@@ -1,8 +1,8 @@
 /** Compact human durations: 0.4s / 2.3s / 1m 12s. */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "0s";
-  if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  // 59_950+ rounds to "60.0s" at 1dp — roll over to the minutes form.
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)}s`;
   let m = Math.floor(ms / 60_000);
   let s = Math.round((ms % 60_000) / 1000);
   if (s === 60) {

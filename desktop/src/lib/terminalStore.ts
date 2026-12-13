@@ -12,6 +12,11 @@ const MAX_CHUNKS = 2000;
 const EMPTY: string[] = [];
 
 const chunksById = new Map<string, string[]>();
+/** Absolute index of chunksById[id][0] in the terminal's lifetime
+ *  stream. The panel consumes by absolute index: after the sliding
+ *  cap drops old chunks, a relative index froze forever at the cap
+ *  (writtenRef == length, pending always empty). */
+const droppedById = new Map<string, number>();
 const listenersById = new Map<string, Set<() => void>>();
 
 function notify(id: string): void {
@@ -24,11 +29,20 @@ export function appendTerminalOutput(terminalId: string, data: string): void {
   if (!data) return;
   const prev = chunksById.get(terminalId) ?? EMPTY;
   const next = [...prev, data];
-  chunksById.set(
-    terminalId,
-    next.length > MAX_CHUNKS ? next.slice(next.length - MAX_CHUNKS) : next,
-  );
+  if (next.length > MAX_CHUNKS) {
+    const trimmed = next.length - MAX_CHUNKS;
+    chunksById.set(terminalId, next.slice(trimmed));
+    droppedById.set(terminalId, (droppedById.get(terminalId) ?? 0) + trimmed);
+  } else {
+    chunksById.set(terminalId, next);
+  }
   notify(terminalId);
+}
+
+/** Absolute stream index of the first retained chunk for this terminal. */
+export function getTerminalDropped(terminalId: string | null | undefined): number {
+  if (!terminalId) return 0;
+  return droppedById.get(terminalId) ?? 0;
 }
 
 /** Stable snapshot reference for useSyncExternalStore (EMPTY when unknown). */
@@ -55,6 +69,7 @@ export function subscribeTerminalChunks(
 
 /** Drop a closed terminal's buffer (exit event; ids are never reused). */
 export function clearTerminalBuffer(terminalId: string): void {
+  droppedById.delete(terminalId);
   if (!chunksById.delete(terminalId)) return;
   notify(terminalId);
 }

@@ -5,7 +5,11 @@ import { DockHead } from "./DockHead";
 import { useHarness } from "../../state/store";
 import { resolveTheme, type ThemeName } from "../../ui/tokens";
 import { cn } from "../../lib/cn";
-import { getTerminalChunks, subscribeTerminalChunks } from "../../lib/terminalStore";
+import {
+  getTerminalChunks,
+  getTerminalDropped,
+  subscribeTerminalChunks,
+} from "../../lib/terminalStore";
 import { IconButton } from "../../ui/primitives/IconButton";
 
 let xtermCssInjected = false;
@@ -70,6 +74,11 @@ export function TerminalPanel({
     const maybe = adapter as { ensureTerminal?: () => void };
     maybe.ensureTerminal?.();
   }, [adapter]);
+
+  // Keep the adapter's bash-mirror target on the visible tab.
+  useEffect(() => {
+    adapter.setActiveTerminal?.(terminalId);
+  }, [adapter, terminalId]);
 
   useEffect(() => {
     let disposed = false;
@@ -161,9 +170,11 @@ export function TerminalPanel({
       };
 
       // Flush anything that arrived before xterm was ready (from the
-      // live buffer mirror, not the mount-time snapshot).
-      for (const chunk of bufferRef.current.slice(writtenRef.current)) term.write(chunk);
-      writtenRef.current = bufferRef.current.length;
+      // live buffer mirror, not the mount-time snapshot). writtenRef
+      // is an ABSOLUTE stream index (see append effect below).
+      for (const chunk of bufferRef.current) term.write(chunk);
+      writtenRef.current =
+        getTerminalDropped(terminalId) + bufferRef.current.length;
     })();
 
     return () => {
@@ -178,15 +189,22 @@ export function TerminalPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapter, state.theme, state.codeFont, terminalId]);
 
-  // Append only the newly arrived chunks.
+  // Append only the newly arrived chunks. Consumption is by
+  // ABSOLUTE stream index: the retained window slides when the
+  // 2000-chunk cap drops old chunks, and a relative index would
+  // freeze at the cap with pending always empty (terminal output
+  // permanently stops until remount).
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    const pending = buffer.slice(writtenRef.current);
-    if (!pending.length) return;
-    for (const chunk of pending) term.write(chunk);
-    writtenRef.current = buffer.length;
-  }, [buffer]);
+    const dropped = getTerminalDropped(terminalId);
+    const start = writtenRef.current - dropped;
+    const pending = start >= 0 ? buffer.slice(start) : buffer;
+    if (pending.length) {
+      for (const chunk of pending) term.write(chunk);
+    }
+    writtenRef.current = dropped + buffer.length;
+  }, [buffer, terminalId]);
 
   const statusText = !terminalId
     ? terminalIds.length === 0

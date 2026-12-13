@@ -18,6 +18,8 @@ import {
   DEFAULT_PERMISSION_ID,
   DEFAULT_PROVIDER_ID,
   DEFAULT_REASONING_ID,
+  getProviderBaseURL,
+  setProviderBaseURL,
 } from "../lib/models";
 import { effectiveSelection } from "../lib/customModels";
 
@@ -168,9 +170,18 @@ function initialPrefs(): Prefs {
         : typeof saved.providerId === "string" && saved.providerId
           ? saved.providerId
           : DEFAULT_PROVIDER_ID,
-    providerBaseURL: saved.providerBaseURL ?? "",
+    // Migration: prefs written before the owner marker existed have
+    // a baseURL with owner "" — previously discarded on upgrade
+    // (silently losing the user's custom endpoint). Adopt it under
+    // the saved provider instead. Fall back to the per-provider slot.
+    providerBaseURL:
+      saved.providerBaseURL ?? getProviderBaseURL(effProviderId) ?? "",
     providerBaseURLOwner:
-      typeof saved.providerBaseURLOwner === "string" ? saved.providerBaseURLOwner : "",
+      typeof saved.providerBaseURLOwner === "string" && saved.providerBaseURLOwner
+        ? saved.providerBaseURLOwner
+        : saved.providerBaseURL
+          ? effProviderId
+          : "",
     // No saved tier yet: Full Access users start with the sandbox off
     // (their permission already means unrestricted); everyone else
     // starts at the trusted-read default.
@@ -217,10 +228,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   const emitRef = useRef<(e: HarnessEvent) => void>(() => {});
   const activeIdRef = useRef(state.activeId);
   activeIdRef.current = state.activeId;
-  // Pinned ids parsed once per provider lifetime (the handshake emits
-  // one session_created per listed session; re-reading localStorage
-  // for each was pure startup waste). Kept in sync by the pin effect.
-  const pinnedCacheRef = useRef<Set<string> | null>(null);
+  // True once the persisted list finished emitting. The handshake
+  // creates a fresh session BEFORE listing, so neither "sessions
+  // non-empty" nor a cached pin set is a safe restore signal — the
+  // pin effect must not write until this flips (it previously wrote
+  // "[]" from the fresh session alone and wiped persisted pins).
+  const listedRef = useRef(false);
 
   // The emit callback is stable so adapters never capture a stale dispatch.
   emitRef.current = (e: HarnessEvent) => {
@@ -236,20 +249,34 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     ) {
       dispatch({ type: "ui/settle_streaming" });
     }
+    if (e.type === "sessions_listed") {
+      listedRef.current = true;
+    }
     // Transport-level signals (no session): connection state follows the
     // real handshake, and failures become a visible banner instead of an
-    // endless skeleton. A created session means the server answered.
+    // endless skeleton. A created session means the server answered —
+    // but only during the handshake phase: a later search hit must not
+    // flip a genuinely closed connection back to "open".
     if (e.type === "session_created") {
-      dispatch({ type: "ui/set_connection", connection: "open" });
-      dispatch({ type: "ui/set_error_banner", message: null });
+      if (!listedRef.current) {
+        dispatch({ type: "ui/set_connection", connection: "open" });
+        dispatch({ type: "ui/set_error_banner", message: null });
+      }
       // Restore a persisted pin the fresh summary doesn't carry.
-      if (pinnedCacheRef.current === null) pinnedCacheRef.current = readPinnedIds();
-      if (pinnedCacheRef.current.has(e.sessionId)) {
+      // Always read fresh storage here: a cached set could have been
+      // poisoned by an early pin-effect write (see listedRef above).
+      if (readPinnedIds().has(e.sessionId)) {
         dispatch({ type: "ui/pin_session", sessionId: e.sessionId, pinned: true });
       }
     }
     if (e.type === "error" && e.sessionId === "") {
-      dispatch({ type: "ui/set_connection", connection: "closed" });
+      // Only transport failures mark the connection closed; app-level
+      // errors with an empty session (new-session failure, terminal
+      // start failure) keep the healthy socket usable. All of them
+      // surface as a banner.
+      if (e.transport) {
+        dispatch({ type: "ui/set_connection", connection: "closed" });
+      }
       dispatch({
         type: "ui/set_error_banner",
         message: e.advice ? `${e.message} ${e.advice}` : e.message,
@@ -314,6 +341,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       browserAutoOpen: state.browserAutoOpen,
       screenshotHotkey: state.screenshotHotkey,
     });
+    // Mirror the custom endpoint into its owner's per-provider slot
+    // so switching providers away and back restores it instead of
+    // the "" every provider-switch dispatch used to install.
+    if (state.providerBaseURL && state.providerBaseURLOwner === state.providerId) {
+      setProviderBaseURL(state.providerId, state.providerBaseURL);
+    }
   }, [
     state.theme,
     state.density,
@@ -335,18 +368,19 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   ]);
 
   // Persist pin changes (write only when the set actually changes).
-  // NEVER write while the session map is still empty: this effect
-  // runs on mount before the handshake's first session_created, and
-  // writing "[]" there wiped the persisted pins before the restore
-  // path could ever read them (pins never survived a restart).
+  // NEVER write before the persisted list finished emitting: the
+  // handshake creates a fresh (unpinned) session first, so a
+  // non-empty session map alone still wrote "[]" and wiped pins
+  // before the listing (with restore) arrived ~0.5s later. Gating on
+  // `listed` closes that window regardless of handshake order.
   useEffect(() => {
+    if (!state.listed) return;
     if (Object.keys(state.sessions).length === 0) return;
     const ids = Object.values(state.sessions)
       .filter((s) => s.pinned)
       .map((s) => s.sessionId)
       .sort();
     const next = JSON.stringify(ids);
-    pinnedCacheRef.current = new Set(ids);
     try {
       if (localStorage.getItem(PINNED_KEY) !== next) {
         localStorage.setItem(PINNED_KEY, next);
@@ -354,7 +388,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     } catch {
       /* storage unavailable */
     }
-  }, [state.sessions]);
+  }, [state.sessions, state.listed]);
 
   if (!adapterRef.current) adapterRef.current = buildAdapter();
   const adapter = adapterRef.current as HarnessAdapter;

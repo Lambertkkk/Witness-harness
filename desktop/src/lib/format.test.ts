@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { formatRelative, formatTimestamp } from "./format";
+import { formatDuration, formatRelative, formatTimestamp } from "./format";
+
+describe("formatDuration", () => {
+  it("formats sub-minute values at 1dp", () => {
+    expect(formatDuration(400)).toBe("0.4s");
+    expect(formatDuration(2300)).toBe("2.3s");
+    expect(formatDuration(59_900)).toBe("59.9s");
+    expect(formatDuration(59_950)).toBe("1m");
+  });
+  it("minutes form, incl. the 60s rollover edge", () => {
+    expect(formatDuration(60_000)).toBe("1m");
+    expect(formatDuration(72_000)).toBe("1m 12s");
+    expect(formatDuration(119_600)).toBe("2m");
+  });
+  it("guards non-finite and negative input", () => {
+    expect(formatDuration(-5)).toBe("0s");
+    expect(formatDuration(Number.NaN)).toBe("0s");
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe("0s");
+  });
+});
 
 const NOW = new Date(2026, 11, 9, 12, 0, 0).getTime();
 

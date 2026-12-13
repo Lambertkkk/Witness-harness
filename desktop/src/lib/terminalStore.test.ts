@@ -3,6 +3,7 @@ import {
   appendTerminalOutput,
   clearTerminalBuffer,
   getTerminalChunks,
+  getTerminalDropped,
   subscribeTerminalChunks,
 } from "./terminalStore";
 
@@ -29,6 +30,21 @@ describe("terminalStore", () => {
     expect(chunks[0]).toBe("c5");
     clearTerminalBuffer("ts-cap");
     expect(getTerminalChunks("ts-cap")).toEqual([]);
+  });
+
+  it("exposes an absolute dropped offset so consumers don't freeze at the cap", () => {
+    // Regression: the panel consumed by relative index; once the
+    // window slid at 2000 chunks, writtenRef == length forever and
+    // no further output reached xterm.
+    for (let i = 0; i < 2005; i++) appendTerminalOutput("ts-drop", `c${i}`);
+    expect(getTerminalDropped("ts-drop")).toBe(5);
+    expect(getTerminalChunks("ts-drop")[0]).toBe("c5");
+    // Consumer math: absolute written=2005 -> start=2005-5=2000=len.
+    appendTerminalOutput("ts-drop", "c2005");
+    expect(getTerminalDropped("ts-drop")).toBe(6);
+    expect(getTerminalChunks("ts-drop").slice(2005 - 6)).toEqual(["c2005"]);
+    clearTerminalBuffer("ts-drop");
+    expect(getTerminalDropped("ts-drop")).toBe(0);
   });
 
   it("snapshot reference is stable between appends", () => {

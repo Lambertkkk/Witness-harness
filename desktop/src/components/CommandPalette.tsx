@@ -49,6 +49,12 @@ export function CommandPalette({
 
   useEffect(() => setIndex(0), [query]);
 
+  // Actions can change under an open palette (theme/dock labels are
+  // computed from state): clamp the highlight into the new results.
+  useEffect(() => {
+    if (index >= results.length) setIndex(Math.max(0, results.length - 1));
+  }, [results, index]);
+
   const runAt = (i: number) => {
     const action = results[i];
     if (!action) return;
