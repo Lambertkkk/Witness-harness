@@ -1203,10 +1203,10 @@ export class RealAdapter implements HarnessAdapter {
       return;
     }
 
-    // List existing sessions first (live + persisted on the server) so
-    // recent tasks are visible after a restart, not just this run's.
-    await this.emitListedSessions();
-
+    // Create the fresh session FIRST so the UI becomes interactive
+    // immediately; the persisted-list scan (~0.5s over ~200 session
+    // files) then fills the sidebar in the background. Listing first
+    // put the whole scan on the critical path of every cold start.
     const created = await this.request("session/new", {}, 8000);
     const result = created.result as
       | { sessionId?: string; cwd?: string; model?: string }
@@ -1230,6 +1230,7 @@ export class RealAdapter implements HarnessAdapter {
       activate: true,
     });
 
+    void this.emitListedSessions();
     this.refreshDiff();
   }
 

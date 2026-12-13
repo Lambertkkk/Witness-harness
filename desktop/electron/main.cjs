@@ -263,6 +263,7 @@ function createWindow() {
     // theme exactly. The OS titleBarOverlay painted a visible patch
     // whose color never matched the themed surfaces.
     frame: false,
+    show: false,
     trafficLightPosition: { x: 12, y: 12 },
     // No native File/Edit/View menu: the app has its own 38px titlebar and
     // stacking both would show two chrome rows (v2 §1).
@@ -301,6 +302,16 @@ function createWindow() {
     destroyBrowserView();
     if (win === createdWindow) win = null;
   });
+  // Reveal only when the renderer has painted something: avoids the
+  // white-flash window that made startup feel slower than it was.
+  // Fallback timer guarantees the window appears even if
+  // ready-to-show never fires (failed load).
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.show();
+  });
+  setTimeout(() => {
+    if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+  }, 4000).unref?.();
   const isDev = process.env.NODE_ENV !== "production" && !app.isPackaged;
   if (isDev) win.loadURL("http://127.0.0.1:5173");
   else
