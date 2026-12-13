@@ -284,19 +284,33 @@ export class AcpAdapter {
         const id = String(p.sessionId ?? p.id ?? "");
         if (!id) throw new RpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId required");
         const cfg = loadConfig(this.configOverrides);
-        // The session may live in an extra store (dev/CLI history seen from a
-        // packaged build): resume from the directory that actually has it.
-        const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
-        const resumeCfg = persisted
-          ? { ...cfg, sessionsDir: dirname(persisted.file) }
-          : cfg;
-        const session = new LiveSession({
-          cfg: resumeCfg,
-          writer: this.writer,
-          sessionId: id,
-          approvalPolicy: this.policyFor(resumeCfg),
-        });
-        this.sessions.set(session.id, session);
+        const limitRaw0 = typeof p.limit === "number" ? p.limit : undefined;
+        const beforeRaw0 = typeof p.before === "number" ? p.before : undefined;
+        // Reuse the live instance when the session already exists in
+        // this process: minting a second LiveSession for the same id
+        // (history paging does this on every page turn!) leaves two
+        // writers appending to one session file, and the orphaned
+        // instance's notifications interleave with the current one.
+        let session = this.sessions.get(id);
+        if (!session) {
+          // The session may live in an extra store (dev/CLI history seen from a
+          // packaged build): resume from the directory that actually has it.
+          const persisted = this.allPersistedSummaries(cfg).find((s) => s.id === id);
+          const resumeCfg = persisted
+            ? { ...cfg, sessionsDir: dirname(persisted.file) }
+            : cfg;
+          session = new LiveSession({
+            cfg: resumeCfg,
+            writer: this.writer,
+            sessionId: id,
+            approvalPolicy: this.policyFor(resumeCfg),
+          });
+          this.sessions.set(session.id, session);
+        } else if (beforeRaw0 === undefined) {
+          // Full re-resume of an already-replayed instance (client
+          // switched away and back): allow a fresh tail replay.
+          session.resetReplay();
+        }
         // Replay derived history so the client can render the resumed
         // conversation without a separate history RPC. Pages are capped
         // server-side (default 300); clients pass `before` (oldest index

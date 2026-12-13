@@ -521,6 +521,13 @@ export class LiveSession {
     this.pendingBrowser.clear();
   }
 
+  /** Allow a fresh tail replay after this instance already replayed
+   *  once (client switched away and back). Paging (before=…) bypasses
+   *  the guard on its own and does not need this. */
+  resetReplay(): void {
+    this.replayed = false;
+  }
+
   /**
    * Replay the derived history as session/update notifications so a
    * resumed client can render the conversation. deriveMessages() already
