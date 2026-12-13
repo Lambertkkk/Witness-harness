@@ -623,7 +623,12 @@ function uiReducer(state: AppState, action: UiAction): AppState {
     }
 
     case "ui/set_connection":
-      return { ...state, connection: action.connection };
+      // Handshake emits this per listed session; returning the same
+      // state object lets React bail out instead of re-rendering the
+      // shell 150+ times during startup listing.
+      return state.connection === action.connection
+        ? state
+        : { ...state, connection: action.connection };
 
     case "ui/set_theme":
       return { ...state, theme: action.theme };
@@ -769,7 +774,9 @@ function uiReducer(state: AppState, action: UiAction): AppState {
       };
 
     case "ui/set_error_banner":
-      return { ...state, errorBanner: action.message };
+      return state.errorBanner === action.message
+        ? state
+        : { ...state, errorBanner: action.message };
 
     case "ui/settle_streaming":
       return { ...state, nodes: settleStreaming(state.nodes), runStartedAt: null };

@@ -390,6 +390,15 @@ function LiveActivity({ nodes }: { nodes: ConversationNode[] }) {
 }
 
 /**
+ * Nodes replayed from history (or a session switch) are already old:
+ * animating 100+ fade-ins at once is pure startup/switch jank, so
+ * only freshly streamed nodes get the enter animation.
+ */
+function isReplayOld(at: number): boolean {
+  return Date.now() - at > 120_000;
+}
+
+/**
  * Render the timeline, collapsing long consecutive runs of tool/thinking
  * activity into one counting header row (click to expand the rows).
  */
@@ -437,7 +446,7 @@ function renderItems(
         items.push(
           <motion.div
             key={rn.key}
-            initial={reduce ? false : { opacity: 0 }}
+            initial={reduce || isReplayOld(rn.at) ? false : { opacity: 0 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
             className="-my-1"
@@ -503,7 +512,7 @@ function renderItems(
       items.push(
         <motion.div
           key={firstKey}
-          initial={reduce ? false : { opacity: 0 }}
+          initial={reduce || isReplayOld(node.at) ? false : { opacity: 0 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
           className="-my-1"
@@ -516,7 +525,7 @@ function renderItems(
     items.push(
       <motion.div
         key={node.key}
-        initial={reduce ? false : { opacity: 0 }}
+        initial={reduce || isReplayOld(node.at) ? false : { opacity: 0 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
         className={cn(

@@ -301,6 +301,8 @@ export function Sidebar({
                         key={s.sessionId}
                         session={s}
                         highlightQuery={query.trim() || undefined}
+                        active={s.sessionId === state.activeId}
+                        runStartedAt={state.runStartedAt}
                       />
                     ))}
                   </div>

@@ -217,6 +217,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   const emitRef = useRef<(e: HarnessEvent) => void>(() => {});
   const activeIdRef = useRef(state.activeId);
   activeIdRef.current = state.activeId;
+  // Pinned ids parsed once per provider lifetime (the handshake emits
+  // one session_created per listed session; re-reading localStorage
+  // for each was pure startup waste). Kept in sync by the pin effect.
+  const pinnedCacheRef = useRef<Set<string> | null>(null);
 
   // The emit callback is stable so adapters never capture a stale dispatch.
   emitRef.current = (e: HarnessEvent) => {
@@ -239,7 +243,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "ui/set_connection", connection: "open" });
       dispatch({ type: "ui/set_error_banner", message: null });
       // Restore a persisted pin the fresh summary doesn't carry.
-      if (readPinnedIds().has(e.sessionId)) {
+      if (pinnedCacheRef.current === null) pinnedCacheRef.current = readPinnedIds();
+      if (pinnedCacheRef.current.has(e.sessionId)) {
         dispatch({ type: "ui/pin_session", sessionId: e.sessionId, pinned: true });
       }
     }
@@ -341,6 +346,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       .map((s) => s.sessionId)
       .sort();
     const next = JSON.stringify(ids);
+    pinnedCacheRef.current = new Set(ids);
     try {
       if (localStorage.getItem(PINNED_KEY) !== next) {
         localStorage.setItem(PINNED_KEY, next);

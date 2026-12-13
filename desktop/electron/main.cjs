@@ -319,6 +319,13 @@ function createWindow() {
   createdWindow.on("unmaximize", sendMaximizeState);
   createdWindow.on("closed", () => {
     destroyBrowserView();
+    // Destroy the (hidden) screenshot overlay with the main window:
+    // a lingering hidden BrowserWindow suppresses window-all-closed,
+    // so the app would keep running invisibly, holding the
+    // single-instance lock — every later shortcut click then quit
+    // silently and the user could never bring the app back.
+    if (screenshotWin && !screenshotWin.isDestroyed()) screenshotWin.destroy();
+    screenshotWin = null;
     if (win === createdWindow) win = null;
   });
   // Reveal only when the renderer has painted something: avoids the
@@ -328,14 +335,20 @@ function createWindow() {
   win.once("ready-to-show", () => {
     if (!win.isDestroyed()) win.show();
     // Pre-create the (hidden) screenshot overlay so its page is
-    // loaded and its listener registered BEFORE the first click on
+    // loaded and its listener registered before the first click on
     // the camera button — otherwise the first capture raced page
-    // load and the pushed frame was lost.
-    try {
-      ensureScreenshotWindow();
-    } catch {
-      /* overlay is created lazily on first toggle if prewarm fails */
-    }
+    // load and the pushed frame was lost. Deferred past startup:
+    // spawning a second renderer during launch competed with the
+    // main renderer/server for CPU and made cold start feel stuck.
+    // (The ready-handshake covers clicks that land before this.)
+    setTimeout(() => {
+      if (!win || win.isDestroyed()) return;
+      try {
+        ensureScreenshotWindow();
+      } catch {
+        /* overlay is created lazily on first toggle if prewarm fails */
+      }
+    }, 3000).unref?.();
   });
   setTimeout(() => {
     if (win && !win.isDestroyed() && !win.isVisible()) win.show();
@@ -721,6 +734,22 @@ async function toggleScreenshot() {
     return;
   }
   const display = screen.getPrimaryDisplay();
+  w.setBounds(display.bounds);
+  // Repeat captures reveal instantly on the PREVIOUS frame (same
+  // display geometry, so selection coordinates stay valid); the
+  // fresh capture swaps in when it lands, preserving any selection
+  // already started. This removes the capture+encode+decode pause
+  // from every screenshot after the first.
+  const hasPrev = !!screenshotPayload;
+  if (hasPrev) {
+    w.webContents.send("screenshot:show", {
+      seq: screenshotPayloadSeq,
+      ...screenshotPayload,
+      reset: true,
+    });
+    w.show();
+    w.focus();
+  }
   const scale = display.scaleFactor || 1;
   const sources = await desktopCapturer.getSources({
     types: ["screen"],
@@ -732,7 +761,7 @@ async function toggleScreenshot() {
   });
   const src =
     sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
-  if (!src) return;
+  if (!src || w.isDestroyed()) return;
   const dataUrl =
     "data:image/jpeg;base64," + src.thumbnail.toJPEG(85).toString("base64");
   screenshotPayload = {
@@ -741,22 +770,22 @@ async function toggleScreenshot() {
     height: display.bounds.height,
   };
   const seq = ++screenshotPayloadSeq;
-  w.setBounds(display.bounds);
   // Wait for the overlay page to signal it registered its listener
   // (screenshot:ready) before pushing — on first creation the page
   // is still loading and an immediate send was silently lost, leaving
   // an invisible-but-blocking window the user could not drag on.
-  // Only reveal the window AFTER the frame is on its way, so the
-  // user clicks the button and can immediately drag a selection.
   if (screenshotReadyPromise) {
     await Promise.race([
       screenshotReadyPromise,
       new Promise((r) => setTimeout(r, 2000)),
     ]);
   }
+  if (w.isDestroyed()) return;
   w.webContents.send("screenshot:show", { seq, ...screenshotPayload });
-  w.show();
-  w.focus();
+  if (!hasPrev) {
+    w.show();
+    w.focus();
+  }
 }
 
 ipcMain.handle("screenshot:ready", () => {
@@ -1253,10 +1282,18 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
+    // A shortcut click while the app runs must ALWAYS surface a
+    // window: focus the main window, or recreate it if it was closed
+    // (the previous no-op here left an invisible app unrecoverable).
+    if (screenshotWin && !screenshotWin.isDestroyed() && screenshotWin.isVisible()) {
+      screenshotWin.hide();
+    }
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
+    } else {
+      createWindow();
     }
   });
   app.whenReady().then(() => {
@@ -1266,7 +1303,7 @@ if (!gotSingleInstanceLock) {
     createWindow();
     startHarnessServer();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (!win || win.isDestroyed()) createWindow();
     });
   });
 }

@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { formatElapsed, formatRelative } from "../../lib/format";
-import { useHarness } from "../../state/store";
+import { useHarnessActions } from "../../state/store";
 import type { SessionSummary } from "../../types/harness";
 import { StatusDot } from "../StatusDot";
 import { IconButton } from "../../ui/primitives/IconButton";
@@ -74,20 +74,28 @@ function Hint({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function SessionRow({
+// Memoized by props (session identity is preserved for untouched
+// rows by the reducer): with 150+ listed sessions, an unmemoized row
+// subtree re-rendered on every store change made startup and
+// streaming visibly jank. `active`/`runStartedAt` arrive as props
+// from the sidebar, which already subscribes to session state.
+export const SessionRow = React.memo(function SessionRow({
   session,
   highlightQuery,
+  active,
+  runStartedAt,
 }: {
   session: SessionSummary;
   highlightQuery?: string;
+  active: boolean;
+  runStartedAt: number | null;
 }) {
-  const { state, dispatch, adapter } = useHarness();
-  const active = state.activeId === session.sessionId;
+  const { dispatch, adapter } = useHarnessActions();
   const running = session.status === "running";
   // Tick the elapsed clock locally: stream events alone don't
   // re-render this row during long tool calls, so a bare
   // formatElapsed(Date.now()) froze at its first value.
-  const showElapsed = running && active && state.runStartedAt !== null;
+  const showElapsed = running && active && runStartedAt !== null;
   const [now, setNow] = React.useState(Date.now());
   React.useEffect(() => {
     if (!showElapsed) return;
@@ -102,7 +110,7 @@ export function SessionRow({
     // Clicking the already-active row must be a no-op: clearing +
     // resumeSession(sameId) early-returns in the adapter, which used
     // to leave a permanently blank timeline.
-    if (sessionId === state.activeId) return;
+    if (active && sessionId === session.sessionId) return;
     dispatch({ type: "ui/select_session", sessionId });
     if (adapter.kind === "real") {
       // Clear the previous session's timeline, then resume server-side;
@@ -348,10 +356,10 @@ export function SessionRow({
               spinner + elapsed), never a bare clock-like number:
               active sessions tick every second, background running
               sessions show 运行中. */}
-          {showElapsed && state.runStartedAt ? (
+          {showElapsed && runStartedAt ? (
             <span className="flex shrink-0 items-center gap-1 tabular-nums text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
               <LoaderCircle size={11} strokeWidth={1.5} aria-hidden className="animate-spin" />
-              {formatElapsed(state.runStartedAt, now)}
+              {formatElapsed(runStartedAt, now)}
             </span>
           ) : running ? (
             <span className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-caption)] text-[var(--dot-running)]">
@@ -400,4 +408,4 @@ export function SessionRow({
       <ContextMenuContent>{renderMenuItems("ctx")}</ContextMenuContent>
     </ContextMenu>
   );
-}
+});

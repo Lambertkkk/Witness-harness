@@ -567,15 +567,30 @@
   let seenSeq = 0;
   function handleShow(payload) {
     if (!payload?.dataUrl) return;
+    // Re-show of the previous frame (main reveals instantly, then
+    // swaps in a fresh capture): just clear the old selection.
+    if (payload.reset) {
+      reset();
+      if (imgReady) hint.style.display = "block";
+      return;
+    }
     const seq = typeof payload.seq === "number" ? payload.seq : 0;
     if (seq && seq <= seenSeq) return;
     if (seq) seenSeq = seq;
+    // Fresh frame arriving while the user is already selecting on
+    // the previous frame: swap the image WITHOUT clearing the
+    // selection (identical display geometry, coordinates stay valid).
+    const hadSelection = !!sel || !!drag || !!strokeStart;
     imgReady = false;
     img.onload = () => {
       imgReady = true;
       setupCanvases();
-      reset();
-      hint.style.display = "block";
+      if (hadSelection && sel) {
+        render();
+      } else {
+        reset();
+        hint.style.display = "block";
+      }
     };
     img.src = payload.dataUrl;
   }
