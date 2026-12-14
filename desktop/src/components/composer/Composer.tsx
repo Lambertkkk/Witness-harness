@@ -747,6 +747,11 @@ export function Composer({
                       <StatRow label="缓存读取（累计）" value={exact(s?.tokensCached ?? 0)} />
                       <StatRow label="总计" value={`${exact(total)} tok`} strong />
                       <StatRow label="缓存命中率" value={`${cacheRate}%`} />
+                      {(s?.tokensCached ?? 0) === 0 && total > 10000 && (
+                        <p className="m-0 text-[length:var(--font-size-caption)] leading-relaxed text-[var(--color-muted)]">
+                          累计输入已较多但缓存恒为 0：当前网关（如 WorkBuddy）可能不回传缓存统计，此处 0% 不代表实际未命中。Trae/直连 DeepSeek 路由历史上可达 85%+。
+                        </p>
+                      )}
                     </dl>
                   )}
                 </div>
