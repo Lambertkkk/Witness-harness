@@ -144,12 +144,14 @@ export function ModelMenuButton({
           type="button"
           aria-label="选择模型"
           className={cn(
-            "flex items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
+            "flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[length:var(--font-size-meta)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]",
             className,
           )}
         >
           <span
+            title={current?.label}
             className={cn(
+              "min-w-0 truncate",
               currentConfigured
                 ? "font-medium text-[var(--color-primary)]"
                 : "text-[var(--color-muted)]",

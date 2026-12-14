@@ -722,7 +722,14 @@ function Shell() {
               onResize={(dx) => setDockWidth((w) => Math.min(760, Math.max(280, w - dx)))}
               onReset={() => setDockWidth(440)}
             />
-            <Column surface="dock" width={`${dockWidth}px`}>
+            <Column
+              surface="dock"
+              // Clamp to 42vw: a persisted 760px dock on a 1800px
+              // window squeezed the conversation column to ~600px
+              // and clipped the composer. The drag state keeps the
+              // user's width; only the rendered width is clamped.
+              width={`${Math.min(dockWidth, Math.max(320, Math.floor(window.innerWidth * 0.42)))}px`}
+            >
               <WorkPanel
                 active={panel}
                 onChange={handlePanelChange}

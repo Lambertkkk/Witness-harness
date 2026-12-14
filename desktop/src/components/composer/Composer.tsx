@@ -523,7 +523,7 @@ export function Composer({
           style={{ minHeight: 34, maxHeight: 200, fieldSizing: "content" } as React.CSSProperties}
         />
 
-        <div className="flex items-center gap-1.5 px-3 pb-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5">
           <IconButton
             label="附加文件"
             icon={Plus}
@@ -613,8 +613,8 @@ export function Composer({
         </div>
       </div>
 
-      <div className="mx-auto mt-2 flex w-full max-w-[var(--transcript-max)] items-center gap-3 px-1 text-[length:var(--font-size-caption)] text-[var(--color-secondary)]">
-        <span className="flex items-center gap-1.5">
+      <div className="mx-auto mt-2 flex w-full max-w-[var(--transcript-max)] min-w-0 items-center gap-3 overflow-hidden px-1 text-[length:var(--font-size-caption)] text-[var(--color-secondary)]">
+        <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
           <Command
             size={12}
             strokeWidth={1.5}

@@ -69,7 +69,10 @@ export function TopBar({
             onClick={() => dispatch({ type: "ui/toggle_sidebar" })}
           />
         )}
-        <span className="min-w-0 truncate whitespace-nowrap text-[length:var(--font-size-body)] font-semibold leading-none text-[var(--color-primary)]">
+        <span
+          title={projectLabel}
+          className="min-w-0 truncate whitespace-nowrap text-[length:var(--font-size-body)] font-semibold leading-none text-[var(--color-primary)]"
+        >
           {projectLabel}
         </span>
         {showCwdName && (

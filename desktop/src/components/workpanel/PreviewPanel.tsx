@@ -33,6 +33,15 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
 }
 
+/** Directory of an absolute path (for the cross-workspace read
+ *  fallback: deliverables often live in the workspace of the session
+ *  that created them, not the currently-viewed session). */
+function dirOf(p: string): string | undefined {
+  if (!/^[a-zA-Z]:[\\/]/.test(p) && !p.startsWith("\\\\")) return undefined;
+  const idx = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+  return idx > 1 ? p.slice(0, idx) : undefined;
+}
+
 function extOf(p: string): string {
   const name = baseName(p);
   const dot = name.lastIndexOf(".");
@@ -58,6 +67,9 @@ export function PreviewPanel({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  /** Cwd the successful read actually used (may be the file's own
+   *  directory via fallback) — saves must target the same root. */
+  const [readCwd, setReadCwd] = useState<string | undefined>(undefined);
 
   // Request-sequence guard: rapid file clicks can resolve out of
   // order; without it a slow read of file A could overwrite file B's
@@ -70,13 +82,27 @@ export function PreviewPanel({
     setFailed(false);
     setEditing(false);
     try {
-      const result = await adapter.readFile?.(path, cwd);
+      let result = await adapter.readFile?.(path, cwd);
+      let usedCwd = cwd;
+      if (!result) {
+        // Cross-workspace fallback: the file may belong to another
+        // session's workspace (deliverable opened from a newer
+        // session). The server confines reads to the given cwd, so
+        // retry rooted at the file's own directory.
+        const dir = dirOf(path);
+        if (dir && dir !== cwd) {
+          result = await adapter.readFile?.(path, dir);
+          if (result) usedCwd = dir;
+        }
+      }
       if (seq !== loadSeqRef.current) return;
       if (!result) {
         setFailed(true);
         setData(null);
+        setReadCwd(undefined);
       } else {
         setData(result);
+        setReadCwd(usedCwd);
       }
     } catch {
       if (seq !== loadSeqRef.current) return;
@@ -115,7 +141,8 @@ export function PreviewPanel({
       return;
     }
     setSaving(true);
-    const ok = (await adapter.writeFile?.(path, cwd, draft).catch(() => false)) ?? false;
+    const ok =
+      (await adapter.writeFile?.(path, readCwd ?? cwd, draft).catch(() => false)) ?? false;
     setSaving(false);
     if (ok) {
       toast.success("已保存");
@@ -191,12 +218,43 @@ export function PreviewPanel({
             正在读取 {baseName(path)}…
           </p>
         ) : failed || !data ? (
-          <EmptyState
-            icon={FileText}
-            text="文件不存在，或不在当前工作区内（预览仅限工作区文件）。"
-            action="重新读取"
-            onAction={() => void load()}
-          />
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+            <span className="grid h-11 w-11 place-items-center rounded-full border border-[var(--color-line)] bg-[var(--color-elevated)]">
+              <FileText size={18} strokeWidth={1.5} aria-hidden className="text-[var(--color-muted)]" />
+            </span>
+            <p className="m-0 max-w-80 text-[length:var(--font-size-meta)] leading-relaxed text-[var(--color-muted)]">
+              文件不存在，或不在当前工作区内（预览仅限工作区文件）。
+            </p>
+            <p className="m-0 max-w-full truncate font-code text-[length:var(--font-size-caption)] text-[var(--color-muted)]" title={path}>
+              {path}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button type="button" size="sm" variant="secondary" onClick={() => void load()}>
+                重新读取
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  const err = await window.witness?.openPath?.(path).catch(() => "打开失败");
+                  if (err) toast.error(`打开失败：${err}`);
+                }}
+              >
+                用外部应用打开
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  await window.witness?.revealPath?.(path).catch(() => undefined);
+                }}
+              >
+                在文件夹中显示
+              </Button>
+            </div>
+          </div>
         ) : editing ? (
           <textarea
             value={draft}
