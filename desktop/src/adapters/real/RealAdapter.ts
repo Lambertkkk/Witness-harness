@@ -203,6 +203,24 @@ export function mapUpdate(
       });
       break;
 
+    case "text_final":
+      out.push({
+        type: "text_final",
+        sessionId,
+        text: String(update.text ?? ""),
+        at,
+      });
+      break;
+
+    case "reasoning_final":
+      out.push({
+        type: "reasoning_final",
+        sessionId,
+        text: String(update.text ?? ""),
+        at,
+      });
+      break;
+
     case "tool_start":
       // A tool call ends the current prose run; the next text is a new block.
       ids.rotate();
@@ -434,6 +452,7 @@ export class RealAdapter implements HarnessAdapter {
    *  looks at another one — a single shared assembler would rotate
    *  ids across sessions and corrupt both transcripts. */
   private assemblers = new Map<string, MessageAssembler>();
+  private lastSeqBySession = new Map<string, number>();
   /** sessionId -> cwd, learned from session_created payloads (diff/list is per-workspace). */
   private sessionCwds = new Map<string, string>();
 
@@ -1533,6 +1552,19 @@ export class RealAdapter implements HarnessAdapter {
     if (msg.method === "session/update") {
       const params = msg.params ?? {};
       const update = (params.update ?? {}) as Record<string, unknown>;
+      // Seq-gap diagnostic: server notifications carry a monotonic
+      // per-session seq. A gap here proves loss between server emit
+      // and this handler (the step-final text reconciliation covers
+      // the visible damage either way).
+      if (typeof params.seq === "number" && typeof params.sessionId === "string") {
+        const prev = this.lastSeqBySession.get(params.sessionId);
+        if (prev !== undefined && params.seq !== prev + 1) {
+          console.warn(
+            `[witness] session/update seq gap for ${params.sessionId}: expected ${prev + 1}, got ${params.seq}`,
+          );
+        }
+        this.lastSeqBySession.set(params.sessionId, params.seq);
+      }
       // Route by the sessionId the SERVER stamped on this notification,
       // never by the client's current pointer: background sessions keep
       // streaming while the user views another one, and stamping their

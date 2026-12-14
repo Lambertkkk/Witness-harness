@@ -144,6 +144,9 @@ export type HarnessEvent =
       at: number;
     }
   | { type: "files_created"; sessionId: string; paths: string[]; at: number }
+  /** Authoritative step-final text (self-heal for lost deltas). */
+  | { type: "text_final"; sessionId: string; text: string; at: number }
+  | { type: "reasoning_final"; sessionId: string; text: string; at: number }
   | {
       type: "todos_changed";
       sessionId: string;

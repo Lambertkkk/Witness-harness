@@ -208,6 +208,11 @@ export type StreamEvent =
   | { type: "turn_start"; turnId: TurnId; prompt?: string }
   | { type: "text_delta"; delta: string }
   | { type: "reasoning_delta"; delta: string }
+  /** Authoritative full text for the just-finished step (self-heal):
+   *  if any delta was lost downstream, the client reconciles its
+   *  streaming block to this at step end. */
+  | { type: "text_final"; text: string }
+  | { type: "reasoning_final"; text: string }
   /** Output hit the provider's max_tokens: content is truncated. ADR 0005. */
   | { type: "truncated"; finishReason: string }
   | { type: "tool_start"; callId: CallId; name: string; args: string }

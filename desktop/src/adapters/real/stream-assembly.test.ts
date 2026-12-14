@@ -74,4 +74,39 @@ describe("live delta assembly (tmp probe)", () => {
       .join("");
     expect(texts).toBe(FULL);
   });
+
+  it("text_final heals dropped deltas at step end", () => {
+    const ids = new MessageAssembler();
+    let state = reducer(EMPTY_STATE, {
+      type: "session_created",
+      sessionId: "s1",
+      title: "t",
+      project: "p",
+      cwd: "C:\\w",
+      model: "m",
+      at: 0,
+      activate: true,
+    } as never);
+    let at = 0;
+    // Simulate transport loss: every other chunk never arrives.
+    for (const [i, chunk] of chunkText(FULL).entries()) {
+      if (i % 2 === 1) continue;
+      for (const e of mapUpdate("s1", { type: "text_delta", delta: chunk }, at++, ids)) {
+        state = reducer(state, e as never);
+      }
+    }
+    const before = state.nodes
+      .filter((n): n is AssistantNode => n.kind === "assistant")
+      .map((n) => n.text)
+      .join("");
+    expect(before).not.toBe(FULL);
+    for (const e of mapUpdate("s1", { type: "text_final", text: FULL }, at++, ids)) {
+      state = reducer(state, e as never);
+    }
+    const after = state.nodes
+      .filter((n): n is AssistantNode => n.kind === "assistant")
+      .map((n) => n.text)
+      .join("");
+    expect(after).toBe(FULL);
+  });
 });

@@ -395,6 +395,31 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "text_final":
+    case "reasoning_final": {
+      // Self-heal: overwrite the current streaming block with the
+      // server's authoritative step-final text. Any delta lost in
+      // transit (observed at high stream rates: alternate fragments
+      // missing from the live view while the stored log was intact)
+      // is repaired here at every step boundary.
+      if (!isActive(action.sessionId) || !action.text) return state;
+      const kind = action.type === "text_final" ? "assistant" : "reasoning";
+      for (let i = state.nodes.length - 1; i >= 0; i--) {
+        const n = state.nodes[i]!;
+        if (n.kind !== kind) continue;
+        if (n.text === action.text) return state;
+        // Latest block only. A settled block (reasoning settles when
+        // text starts, before the step-final arrives) may still be
+        // healed — but only toward the longer authoritative text,
+        // never shrink or rewrite downward.
+        if (!n.streaming && action.text.length <= n.text.length) return state;
+        const nodes = [...state.nodes];
+        nodes[i] = { ...n, text: action.text };
+        return { ...state, nodes };
+      }
+      return state;
+    }
+
     case "tool_call_start": {
       if (!isActive(action.sessionId)) return state;
       return {

@@ -754,6 +754,14 @@ export class AgentLoop {
                 ? { firstTokenMs: firstTokenAt - requestStart }
                 : {}),
             });
+            // Step-end reconciliation: clients assemble text from
+            // deltas, and a lost delta anywhere downstream would
+            // leave permanent holes. The authoritative full text
+            // lets them overwrite the streaming block exactly.
+            if (content) this.emit({ type: "text_final", text: content });
+            if (reasoning) {
+              this.emit({ type: "reasoning_final", text: reasoning });
+            }
             this.recordUsage(turnId);
           }
           // ADR 0016: persist the server-generated conversation title.
