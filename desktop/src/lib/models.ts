@@ -232,25 +232,33 @@ const ENC_PREFIX = "enc:v1:";
  * localStorage was one XSS away from full disclosure. Legacy
  * plaintext values are returned as-is and migrated in the background.
  */
+const migrationAttempted = new Set<string>();
+
 export function getApiKey(providerId: string): string {
   try {
     const storageKey = `witness:api-key:${providerId}`;
     const raw = localStorage.getItem(storageKey) ?? "";
     if (!raw) return "";
     if (!raw.startsWith(ENC_PREFIX)) {
-      void window.witness
-        ?.encryptSecret?.(raw)
-        .then((enc) => {
-          if (enc) {
-            try {
-              if (localStorage.getItem(storageKey) === raw)
-                localStorage.setItem(storageKey, enc);
-            } catch {
-              /* storage may be unavailable */
+      // Legacy plaintext: migrate once per provider per session. If
+      // the encryptor is unavailable the attempt is remembered too —
+      // otherwise every read re-fires the migration forever.
+      if (!migrationAttempted.has(providerId)) {
+        migrationAttempted.add(providerId);
+        void window.witness
+          ?.encryptSecret?.(raw)
+          .then((enc) => {
+            if (enc) {
+              try {
+                if (localStorage.getItem(storageKey) === raw)
+                  localStorage.setItem(storageKey, enc);
+              } catch {
+                /* storage may be unavailable */
+              }
             }
-          }
-        })
-        .catch(() => {});
+          })
+          .catch(() => {});
+      }
       return raw;
     }
     const plain = window.witness?.decryptSecretSync?.(raw.slice(ENC_PREFIX.length));
@@ -277,7 +285,14 @@ export function apiKeyDecryptFailed(providerId: string): boolean {
 
 const encryptSeqByProvider = new Map<string, number>();
 
-export function setApiKey(providerId: string, key: string): Promise<void> {
+/**
+ * Persist a key. Returns true when stored (or cleared), false when
+ * the OS encryptor is unavailable — in that case NOTHING is written:
+ * silently falling back to plaintext in the same key space both
+ * exposes the secret on disk and makes every later read re-trigger
+ * the legacy-plaintext migration. Callers must surface the false.
+ */
+export function setApiKey(providerId: string, key: string): Promise<boolean> {
   const trimmed = key.trim();
   // Sequence guard: a clear/retype racing the async encrypt must not
   // resurrect the previous value.
@@ -290,12 +305,11 @@ export function setApiKey(providerId: string, key: string): Promise<void> {
     } catch {
       /* storage may be unavailable */
     }
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
-  // Encrypt BEFORE writing: when safeStorage is available the
-  // plaintext never touches localStorage at all (the previous
-  // write-plaintext-then-encrypt flow left a plaintext window).
-  // Plaintext is stored only when encryption is unavailable.
+  // Encrypt BEFORE writing: the plaintext never touches
+  // localStorage at all (the previous write-plaintext-then-encrypt
+  // flow left a plaintext window).
   return (async () => {
     let stored: string | null = null;
     try {
@@ -303,11 +317,13 @@ export function setApiKey(providerId: string, key: string): Promise<void> {
     } catch {
       stored = null;
     }
-    if (encryptSeqByProvider.get(providerId) !== seq) return;
+    if (encryptSeqByProvider.get(providerId) !== seq) return false;
+    if (!stored) return false;
     try {
-      localStorage.setItem(storageKey, stored ?? trimmed);
+      localStorage.setItem(storageKey, stored);
+      return true;
     } catch {
-      /* storage may be unavailable */
+      return false;
     }
   })();
 }

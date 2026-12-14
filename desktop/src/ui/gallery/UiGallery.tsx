@@ -297,10 +297,10 @@ export function UiGallery() {
                     [
                       ["welcome", "欢迎使用 Witness"],
                       ["section", "会话标题与分区标题"],
-                      ["body", "正文 13px —— 对话、说明与绝大多数界面文字"],
-                      ["meta", "元信息 12px —— 时间、路径、工具名"],
-                      ["group", "分组 11px —— 侧栏分组标题"],
-                      ["caption", "注释 10px —— 快捷键、计数、次要标签"],
+                      ["body", "正文 —— 对话、说明与绝大多数界面文字"],
+                      ["meta", "元信息 —— 时间、路径、工具名"],
+                      ["group", "分组 —— 侧栏分组标题"],
+                      ["caption", "注释 —— 快捷键、计数、次要标签"],
                     ] as const
                   ).map(([step, sample]) => (
                     <div key={step} className="flex items-baseline gap-4 px-4 py-2.5">

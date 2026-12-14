@@ -89,6 +89,15 @@ export function effectiveSelection(
     if (plugin.models.some((m) => m.id === modelId || m.id === norm)) {
       return { modelId, providerId };
     }
+    // A user custom registered under the plugin provider is verbatim
+    // by definition — never redirect it away.
+    if ((readCustomModels()[providerId] ?? []).includes(modelId)) {
+      return { modelId, providerId };
+    }
+    // The cached roster may be stale/partial (previous session's
+    // fetch, or this session's discovery hasn't landed yet): only
+    // redirect once a fetch this session has verified the roster.
+    if (!pluginCacheVerified) return { modelId, providerId };
     const owner = PROVIDERS_FRONTEND.find((p) =>
       p.models.some((m) => m.id === norm),
     );
@@ -142,7 +151,13 @@ export function readCachedPluginProviders(): ProviderPreset[] {
   }
 }
 
+/** Set when cachePluginProviders runs this session (a completed
+ *  discovery fetch). Until then the localStorage roster is
+ *  unverified and must not drive redirects (see effectiveSelection). */
+let pluginCacheVerified = false;
+
 export function cachePluginProviders(presets: ProviderPreset[]): void {
+  pluginCacheVerified = true;
   try {
     localStorage.setItem(PLUGIN_CACHE_KEY, JSON.stringify(presets));
   } catch {

@@ -22,7 +22,7 @@ import {
   getProviderBaseURL,
   setProviderBaseURL,
 } from "../lib/models";
-import { effectiveSelection } from "../lib/customModels";
+import { effectiveSelection, readCustomModels } from "../lib/customModels";
 
 interface HarnessContextValue {
   state: AppState;
@@ -140,9 +140,16 @@ function initialPrefs(): Prefs {
   );
   const effProviderId = eff.providerId ?? DEFAULT_PROVIDER_ID;
   // Display→wire migration applies only on the direct-DeepSeek path;
-  // a plugin roster listing the raw id keeps it verbatim.
+  // a plugin roster listing the raw id keeps it verbatim, and so
+  // does a USER CUSTOM registered under that exact id (the shared
+  // effectiveSelection guard must not be bypassed by this migration).
+  const isDeepseekUserCustom = (
+    readCustomModels()["deepseek"] ?? []
+  ).includes("deepseek-v4.1-flash");
   const migratedModelId =
-    eff.modelId === "deepseek-v4.1-flash" && effProviderId === "deepseek"
+    eff.modelId === "deepseek-v4.1-flash" &&
+    effProviderId === "deepseek" &&
+    !isDeepseekUserCustom
       ? DEFAULT_MODEL_ID
       : (eff.modelId ?? DEFAULT_MODEL_ID);
   return {
@@ -235,6 +242,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // pin effect must not write until this flips (it previously wrote
   // "[]" from the fresh session alone and wiped persisted pins).
   const listedRef = useRef(false);
+  /** Set on transport death, cleared on the next sessions_listed:
+   *  late in-flight events (e.g. pre-disconnect search hits) must
+   *  not flip the connection back to "open" or clear the banner. */
+  const transportClosedRef = useRef(false);
 
   // The emit callback is stable so adapters never capture a stale dispatch.
   emitRef.current = (e: HarnessEvent) => {
@@ -260,6 +271,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
     if (e.type === "sessions_listed") {
       listedRef.current = true;
+      transportClosedRef.current = false;
     }
     // Transport-level signals (no session): connection state follows the
     // real handshake, and failures become a visible banner instead of an
@@ -267,7 +279,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     // but only during the handshake phase: a later search hit must not
     // flip a genuinely closed connection back to "open".
     if (e.type === "session_created") {
-      if (!listedRef.current) {
+      if (!listedRef.current && !transportClosedRef.current) {
         dispatch({ type: "ui/set_connection", connection: "open" });
         dispatch({ type: "ui/set_error_banner", message: null });
       }
@@ -281,7 +293,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     // A fatal error for the ACTIVE session must settle streaming
     // (spinner/caret/run clock) even if no agent_end follows it —
     // transport death after a turn started otherwise spins forever.
-    if (e.type === "error" && e.sessionId && e.sessionId === activeIdRef.current) {
+    if (
+      e.type === "error" &&
+      e.fatal === true &&
+      e.sessionId &&
+      e.sessionId === activeIdRef.current
+    ) {
       dispatch({ type: "ui/settle_streaming" });
     }
     if (e.type === "error" && e.sessionId === "") {
@@ -293,6 +310,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         // Reconnect must re-run the handshake-phase signals below
         // (connection open + banner clear), so forget listing state.
         listedRef.current = false;
+        transportClosedRef.current = true;
         dispatch({ type: "ui/set_connection", connection: "closed" });
       }
       dispatch({
@@ -319,6 +337,13 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       adapterRef.current = null;
     };
   }, [buildAdapter]);
+
+  // Keep main's embedded-browser file: fence in sync with the active
+  // workspace (user-typed panel navigations take the same path).
+  const activeCwd = state.activeId ? state.sessions[state.activeId]?.cwd : undefined;
+  useEffect(() => {
+    window.witness?.browserSetFileRoots?.(activeCwd ? [activeCwd] : []);
+  }, [activeCwd]);
 
   // Persist prefs and reflect them on <html>.
   useEffect(() => {
@@ -362,7 +387,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     // Mirror the custom endpoint into its owner's per-provider slot
     // so switching providers away and back restores it instead of
     // the "" every provider-switch dispatch used to install.
-    if (state.providerBaseURL && state.providerBaseURLOwner === state.providerId) {
+    if (state.providerBaseURLOwner && state.providerBaseURLOwner === state.providerId) {
+      // Sync even when empty: clearing the URL in Settings must
+      // DELETE the per-provider slot, not leave the old endpoint
+      // to resurrect on the next provider switch.
       setProviderBaseURL(state.providerId, state.providerBaseURL);
     }
   }, [

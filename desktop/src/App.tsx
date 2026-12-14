@@ -133,6 +133,16 @@ function Shell() {
   const bottomTerminalSlotRef = useCallback((el: HTMLDivElement | null) => {
     setBottomTerminalSlot((prev) => (prev === el ? prev : el));
   }, []);
+  // TerminalPanel must stay MOUNTED once opened (xterm dispose on
+  // unmount loses scrollback/fit state). When neither slot is live
+  // (dock closed / bottom bar collapsed) it parks in a hidden host
+  // instead of unmounting — the WorkPanel slot already does this
+  // within the dock; this covers the dock-closed case.
+  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
+  const [terminalParkSlot, setTerminalParkSlot] = useState<HTMLDivElement | null>(null);
+  const terminalParkSlotRef = useCallback((el: HTMLDivElement | null) => {
+    setTerminalParkSlot((prev) => (prev === el ? prev : el));
+  }, []);
   useEffect(() => {
     try {
       localStorage.setItem("witness:terminal-placement", terminalPlacement);
@@ -198,6 +208,11 @@ function Shell() {
   // Terminal/Preview. A permanently docked 400px column crushes the
   // transcript at any window width below ~1500px.
   const [dockOpen, setDockOpen] = useState(false);
+  useEffect(() => {
+    if (bottomTerminalOpen || (dockOpen && panel === "terminal")) {
+      setTerminalEverOpened(true);
+    }
+  }, [bottomTerminalOpen, dockOpen, panel]);
 
   const collapsed = state.sidebarCollapsed;
 
@@ -708,7 +723,7 @@ function Shell() {
           bar); portaling between them keeps the panel mounted across
           placement switches. */}
       {(() => {
-        const slot =
+        const liveSlot =
           terminalPlacement === "bottom"
             ? bottomTerminalOpen
               ? bottomTerminalSlot
@@ -716,6 +731,8 @@ function Shell() {
             : dockOpen && panel === "terminal"
               ? dockTerminalSlot
               : null;
+        const slot =
+          liveSlot ?? (terminalEverOpened ? terminalParkSlot : null);
         if (!slot) return null;
         return createPortal(
           <TerminalPanel
@@ -728,6 +745,9 @@ function Shell() {
           slot,
         );
       })()}
+
+      {/* Permanent hidden park host for TerminalPanel (see above). */}
+      <div ref={terminalParkSlotRef} hidden />
 
       <CommandPalette
         open={paletteOpen}

@@ -39,6 +39,21 @@ export type UiAction =
   | { type: "ui/set_error_banner"; message: string | null }
   | { type: "ui/settle_streaming" }
   | { type: "ui/clear_search_snippets" }
+  | {
+      /** Full-text search hit merge: upserts the summary + snippet
+       *  WITHOUT session_created's side effects (order front,
+       *  activeId grab, connection flip) — a background search must
+       *  never change which session is viewed or resurrect a dead
+       *  connection. */
+      type: "ui/search_hit";
+      sessionId: string;
+      title: string;
+      project: string;
+      cwd: string;
+      model: string;
+      snippet?: string;
+      at: number;
+    }
   | { type: "ui/clear_nodes" }
   | { type: "ui/reset" };
 
@@ -213,17 +228,37 @@ export function reducer(state: AppState, action: Action): AppState {
         },
         order: [action.sessionId, ...state.order],
         activeId: action.activate ? action.sessionId : (state.activeId ?? action.sessionId),
-        connection: "open",
+        // A late session_created (e.g. in-flight search hits from
+        // before a transport death) must not resurrect a connection
+        // the transport error just closed; the reconnect handshake
+        // (sessions_listed) is what reopens it.
+        connection: state.connection === "closed" ? state.connection : "open",
       };
     }
 
     case "resume_failed": {
       if (state.activeId !== action.sessionId) return state;
+      // The reset wipes the just-emitted error node for the failed
+      // session — re-home the reason onto the fallback view so the
+      // user can see WHY they were bounced back, not just that.
+      const reason = action.reason?.trim();
       return {
         ...state,
         ...sessionViewReset(),
         resuming: true,
         activeId: action.previousId,
+        nodes: reason
+          ? [
+              {
+                kind: "error",
+                key: nextKey("error"),
+                message: `恢复会话失败：${reason}`,
+                advice: "已回到上一个会话；该会话文件可能已损坏或被移动。",
+                retryable: true,
+                at: action.at ?? Date.now(),
+              },
+            ]
+          : [],
       };
     }
 
@@ -444,21 +479,20 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!matched && session?.status !== "awaiting_approval") return state;
       // Decision-aware status: accept continues the turn (running);
       // decline/timeout also continues it (the model receives the
-      // refusal) — but only while a turn is actually active. Cancel
-      // aborts the whole run, so it must land on idle immediately,
-      // never flip back to running. Previously every resolution
-      // flipped the session to "running" unconditionally.
-      const next =
-        session && session.status === "awaiting_approval"
-          ? patchSession(state, action.sessionId, {
-              status:
-                action.decision === "cancel"
-                  ? "idle"
-                  : state.runStartedAt !== null
-                    ? "running"
-                    : "idle",
-            })
-          : state;
+      // refusal). awaiting_approval ITSELF proves a turn is in
+      // flight — do not gate on runStartedAt: after a session switch
+      // round-trip the clock is gone (select_session only anchors it
+      // for "running" targets), which used to strand a live turn in
+      // "idle" on approval. Cancel aborts the run → idle + clock off.
+      let next = state;
+      if (session && session.status === "awaiting_approval") {
+        next = patchSession(state, action.sessionId, {
+          status: action.decision === "cancel" ? "idle" : "running",
+        });
+        if (action.decision === "cancel" && isActive(action.sessionId)) {
+          next = { ...next, runStartedAt: null };
+        }
+      }
       return matched ? { ...next, nodes } : next;
     }
 
@@ -616,11 +650,22 @@ export function reducer(state: AppState, action: Action): AppState {
         return state.listed ? { ...state, listed: false } : state;
       }
       // Only fatal (server turn-death) errors mark the session
-      // failed; adapter-local request failures (send/cancel/archive)
-      // must not strand it in "failed" with no agent_end to reset.
-      const next = action.fatal
+      // failed — and only while a turn is actually in flight
+      // (running/awaiting_approval). A late fatal landing on an
+      // idle/completed session must not rewrite its history, and
+      // adapter-local request failures (send/cancel/archive) are
+      // never fatal. The reducer also drops the run clock itself
+      // (not just the store settle) so status and clock agree.
+      const target = state.sessions[action.sessionId];
+      const fatalityApplies =
+        action.fatal === true &&
+        (target?.status === "running" || target?.status === "awaiting_approval");
+      let next = fatalityApplies
         ? patchSession(state, action.sessionId, { status: "failed" })
         : state;
+      if (fatalityApplies && isActive(action.sessionId)) {
+        next = { ...next, runStartedAt: null };
+      }
       if (!isActive(action.sessionId)) return next;
       return {
         ...next,
@@ -659,7 +704,10 @@ function uiReducer(state: AppState, action: UiAction): AppState {
         // reuse the previous session's clock — the elapsed display
         // would show another session's runtime. An idle target gets
         // no clock (and must not inherit the previous todos either).
-        runStartedAt: target?.status === "running" ? target.updatedAt : null,
+        runStartedAt:
+          target?.status === "running" || target?.status === "awaiting_approval"
+            ? target.updatedAt
+            : null,
       };
     }
 
@@ -822,6 +870,52 @@ function uiReducer(state: AppState, action: UiAction): AppState {
     case "ui/settle_streaming":
       return { ...state, nodes: settleStreaming(state.nodes), runStartedAt: null };
 
+    case "ui/search_hit": {
+      const existing = state.sessions[action.sessionId];
+      if (existing) {
+        if (existing.snippet === action.snippet && existing.title === action.title) {
+          return state;
+        }
+        return {
+          ...state,
+          sessions: {
+            ...state.sessions,
+            [action.sessionId]: {
+              ...existing,
+              title: action.title,
+              snippet: action.snippet,
+              updatedAt: Math.max(existing.updatedAt, action.at),
+            },
+          },
+        };
+      }
+      return {
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [action.sessionId]: {
+            sessionId: action.sessionId,
+            title: action.title,
+            project: action.project,
+            cwd: action.cwd,
+            model: action.model,
+            snippet: action.snippet,
+            archived: false,
+            empty: false,
+            status: "idle",
+            pinned: false,
+            createdAt: action.at,
+            updatedAt: action.at,
+            diff: [],
+            tokensIn: 0,
+            tokensOut: 0,
+            tokensCached: 0,
+          },
+        },
+        order: [...state.order, action.sessionId],
+      };
+    }
+
     case "ui/clear_search_snippets": {
       if (!Object.values(state.sessions).some((s) => s.snippet)) return state;
       const sessions: AppState["sessions"] = {};
@@ -832,7 +926,11 @@ function uiReducer(state: AppState, action: UiAction): AppState {
     }
 
     case "ui/clear_nodes":
-      return { ...state, ...sessionViewReset() };
+      // Preserve `resuming`: SessionRow dispatches select_session
+      // (resuming=true) immediately followed by clear_nodes; the
+      // reset must not cancel the in-flight resume flag or the
+      // TopBar/skeleton flash the welcome-empty state mid-switch.
+      return { ...state, ...sessionViewReset(), resuming: state.resuming };
 
     case "ui/reset":
       return {

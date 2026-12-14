@@ -200,7 +200,7 @@ describe("reducer: approvals", () => {
     expect(resolved?.kind === "approval" && resolved.decision).toBe("accept");
   });
 
-  it("approval_resolved decline does not resurrect a finished turn to running", () => {
+  it("approval_resolved decline returns an awaiting session to running (turn continues)", () => {
     const awaiting = applyAll(boot(), [
       {
         type: "approval_request",
@@ -221,7 +221,10 @@ describe("reducer: approvals", () => {
       decision: "decline",
       at: 1,
     });
-    expect(state.sessions[SESSION].status).toBe("idle");
+    // awaiting_approval proves a turn is in flight regardless of the
+    // run clock (which a session-switch round-trip may have cleared):
+    // a decline hands the refusal to the model and the turn continues.
+    expect(state.sessions[SESSION].status).toBe("running");
     const resolved = state.nodes.find((n) => n.kind === "approval");
     expect(resolved?.kind === "approval" && resolved.decision).toBe("decline");
   });
@@ -304,9 +307,91 @@ describe("reducer: errors", () => {
       fatal: true,
       at: 0,
     };
-    const state = applyAll(boot(), [err, err, err]);
+    // Fatal marks failed only while a turn is in flight.
+    const running = applyAll(boot(), [
+      { type: "status_change", sessionId: SESSION, status: "running", at: 0 },
+    ]);
+    const state = applyAll(running, [err, err, err]);
     expect(state.nodes.filter((n) => n.kind === "error")).toHaveLength(1);
     expect(state.sessions[SESSION].status).toBe("failed");
+    expect(state.runStartedAt).toBeNull();
+  });
+
+  it("late fatal on an idle session does not rewrite it to failed", () => {
+    const err: Action = {
+      type: "error",
+      sessionId: SESSION,
+      message: "402 Usage limit reached",
+      retryable: true,
+      fatal: true,
+      at: 0,
+    };
+    const state = applyAll(boot(), [err]);
+    expect(state.sessions[SESSION].status).toBe("idle");
+  });
+});
+
+describe("reducer: resume & switching", () => {
+  it("resume_failed surfaces the reason on the fallback view", () => {
+    const other: HarnessEvent = {
+      type: "session_created",
+      sessionId: "s-2",
+      title: "t2",
+      project: "p",
+      cwd: "C:\\w",
+      model: "m",
+      at: 0,
+    };
+    let state = reducer(boot(), other);
+    state = reducer(state, { type: "ui/select_session", sessionId: SESSION });
+    state = reducer(state, {
+      type: "resume_failed",
+      sessionId: SESSION,
+      previousId: "s-2",
+      reason: "session log not found",
+      at: 5,
+    });
+    expect(state.activeId).toBe("s-2");
+    const errs = state.nodes.filter((n) => n.kind === "error");
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.kind === "error" && errs[0]!.message).toContain("session log not found");
+  });
+
+  it("select_session then clear_nodes keeps resuming=true until history lands", () => {
+    let state = reducer(boot(), { type: "ui/select_session", sessionId: SESSION });
+    expect(state.resuming).toBe(true);
+    state = reducer(state, { type: "ui/clear_nodes" });
+    expect(state.resuming).toBe(true);
+    state = reducer(state, {
+      type: "history_page",
+      sessionId: SESSION,
+      total: 0,
+      hasMore: false,
+      oldestIndex: 0,
+    });
+    expect(state.resuming).toBe(false);
+  });
+
+  it("selecting an awaiting_approval session anchors a run clock", () => {
+    let state = applyAll(boot(), [
+      { type: "status_change", sessionId: SESSION, status: "running", at: 10 },
+      {
+        type: "approval_request",
+        sessionId: SESSION,
+        approvalId: "ap-9",
+        callId: "c9",
+        toolName: "bash",
+        reason: "x",
+        danger: false,
+        at: 10,
+      },
+    ]);
+    state = applyAll(state, [
+      { type: "session_created", sessionId: "s-3", title: "t3", project: "p", cwd: "C:\\w", model: "m", at: 0 },
+      { type: "ui/select_session", sessionId: SESSION },
+    ]);
+    expect(state.sessions[SESSION].status).toBe("awaiting_approval");
+    expect(state.runStartedAt).not.toBeNull();
   });
 });
 

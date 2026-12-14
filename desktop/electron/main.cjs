@@ -479,6 +479,42 @@ function normalizeBrowserUrl(raw) {
   return `https://www.google.com/search?q=${encodeURIComponent(input)}`;
 }
 
+/** Defense-in-depth fence for file: navigation in the embedded
+ *  browser. The server tool layer also fences model navigations to
+ *  workspace roots, but this main-process view is the actual load
+ *  site (wc.loadURL bypasses Chromium's http→file block), so the
+ *  fence must hold here too regardless of who asked: only files
+ *  under userData or a renderer-registered workspace root load. */
+const browserFileRoots = new Set();
+function normalizeLocalPath(p) {
+  return path.resolve(String(p)).replace(/\\/g, "/").toLowerCase();
+}
+function isAllowedBrowserFileUrl(rawUrl) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(String(rawUrl)).pathname);
+  } catch {
+    return false;
+  }
+  // Windows file URLs: /C:/... -> C:/...
+  const norm = pathname.replace(/\\/g, "/").replace(/^\/(?=[a-zA-Z]:\/)/, "").toLowerCase();
+  const roots = [normalizeLocalPath(app.getPath("userData")), ...browserFileRoots];
+  return roots.some((r) => norm === r || norm.startsWith(r + "/"));
+}
+ipcMain.on("browser:set-file-roots", (event, roots) => {
+  if (!isMainSender(event)) return;
+  if (!Array.isArray(roots)) return;
+  browserFileRoots.clear();
+  for (const r of roots) {
+    if (typeof r !== "string" || !r.trim()) continue;
+    try {
+      browserFileRoots.add(normalizeLocalPath(r.trim()));
+    } catch {
+      /* ignore malformed root */
+    }
+  }
+});
+
 function browserState() {
   if (!browserView) {
     return { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
@@ -523,23 +559,22 @@ function ensureBrowserView() {
     if (scheme === "http" || scheme === "https") {
       void wc.loadURL(url).catch(() => {});
     } else if (scheme === "file") {
-      // Page-initiated file: popups are fenced to the app's userData
-      // tree (workspace renders, attachments). A main-process
-      // loadURL bypasses Chromium's http→file block, so the fence
-      // has to live here — the model-tool path is fenced server-side
-      // at the workspace roots.
-      try {
-        const target = pathToFileURL(url).pathname;
-        const root = app.getPath("userData").replace(/\\/g, "/").toLowerCase();
-        const norm = decodeURIComponent(target).replace(/\\/g, "/").toLowerCase();
-        if (norm === root || norm.startsWith(root + "/")) {
-          void wc.loadURL(url).catch(() => {});
-        }
-      } catch {
-        /* malformed file URL — deny */
+      // Page-initiated file: popups/loads are fenced here (see
+      // isAllowedBrowserFileUrl) — a main-process loadURL bypasses
+      // Chromium's http→file block.
+      if (isAllowedBrowserFileUrl(url)) {
+        void wc.loadURL(url).catch(() => {});
       }
     }
     return { action: "deny" };
+  });
+  wc.on("will-navigate", (e, url) => {
+    // In-page link/redirect to a fenced-out file: page — block here
+    // too (Chromium generally blocks http→file, but a file: page
+    // navigating sideways must stay inside the fence).
+    if (/^file:/i.test(String(url ?? "")) && !isAllowedBrowserFileUrl(url)) {
+      e.preventDefault();
+    }
   });
   wc.on("did-finish-load", () => {
     browserHasLoaded = true;
@@ -727,6 +762,11 @@ async function browserControl(op, args = {}) {
   switch (op) {
     case "navigate": {
       const url = normalizeBrowserUrl(args.url ?? args.href);
+      if (url && /^file:/i.test(url) && !isAllowedBrowserFileUrl(url)) {
+        return {
+          error: `拒绝用内置浏览器打开工作区外的本地文件：${url}（只允许工作区/信任目录与应用数据目录内的文件）`,
+        };
+      }
       if (url) {
         void wc.loadURL(url).catch(() => {});
         await waitForBrowserIdle();
@@ -1016,6 +1056,11 @@ ipcMain.handle("screenshot:save", async (event, dataUrl) => {
 
 ipcMain.handle("screenshot:pin", (event, dataUrl, w, h) => {
   if (!isScreenshotSender(event)) return false;
+  // Validate BEFORE creating the frameless always-on-top window: an
+  // invalid payload must never spawn a blank window the user cannot
+  // dismiss (no taskbar entry, no frame buttons).
+  const safeDataUrl = String(dataUrl ?? "");
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(safeDataUrl)) return false;
   const width = Math.max(80, Math.min(560, Math.round(Number(w) || 320)));
   const height = Math.max(60, Math.round((Number(h) || 200) * (width / Math.max(1, Number(w) || 1))));
   const display = screen.getPrimaryDisplay();
@@ -1032,13 +1077,13 @@ ipcMain.handle("screenshot:pin", (event, dataUrl, w, h) => {
     backgroundColor: "#111113",
     webPreferences: { contextIsolation: true, sandbox: true },
   });
-  // Validate + escape: the data URL is interpolated into HTML —
-  // only accept the exact shape our own canvas produces, and pin
-  // the page with a CSP so even a crafted value can't navigate out.
-  const safeDataUrl = String(dataUrl ?? "");
-  if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(safeDataUrl)) return false;
+  // The data URL was validated above (exact base64-PNG shape) and is
+  // the only interpolation. CSP keeps the page inert except the
+  // inline close handler — script-src 'unsafe-inline' is required for
+  // that onclick; without it default-src 'none' silently disables
+  // the ✕ button on an undecorated always-on-top window.
   const html =
-    "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"></head><body style='margin:0;background:#111;display:flex;align-items:center;justify-content:center;height:100vh;-webkit-app-region:drag'>" +
+    "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\"></head><body style='margin:0;background:#111;display:flex;align-items:center;justify-content:center;height:100vh;-webkit-app-region:drag'>" +
     "<img src='" + safeDataUrl + "' style='width:100%;height:100%;object-fit:contain' draggable='false'>" +
     "<span onclick='window.close()' title='关闭' style='position:fixed;top:6px;right:8px;color:#fff;background:rgba(0,0,0,.55);border-radius:6px;padding:2px 8px;font:12px system-ui;cursor:pointer;-webkit-app-region:no-drag'>✕</span>" +
     "</body></html>";
@@ -1723,6 +1768,16 @@ ipcMain.handle("app:open-path", async (event, target) => {
   // normalized form ("evil.exe " must not slip past the $ anchor).
   const normalized = target.trim().replace(/[. ]+$/, "");
   if (EXECUTABLE_EXTS.test(normalized)) return "refused: executable files cannot be opened from preview";
+  // Credential stores and UNC shares are never legitimate preview
+  // targets (a model-emitted path must not become "open ~/.ssh/…"
+  // or a network-share launchpad on one click).
+  const lower = normalized.toLowerCase();
+  if (
+    normalized.startsWith("\\\\") ||
+    /(^|[\\/])\.(ssh|aws|gnupg|azure|kube)([\\/]|$)/.test(lower)
+  ) {
+    return "refused: credential and network-share paths cannot be opened from preview";
+  }
   return shell.openPath(normalized);
 });
 

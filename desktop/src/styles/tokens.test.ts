@@ -128,6 +128,18 @@ describe("grid constitution", () => {
     expect(TOKENS).toMatch(/--col-segment-bg:\s*transparent/);
   });
 
+  // Regression: --indicator/--select-min/--caret-width were consumed
+  // by components but missing from the generator output for a whole
+  // release while every test stayed green. Pin their presence (and
+  // --color-overlay per theme + --radius-card per override theme).
+  it("generator emits every consumed layout token", () => {
+    expect(TOKENS).toMatch(/--indicator:\s*\d+px/);
+    expect(TOKENS).toMatch(/--select-min:\s*\d+px/);
+    expect(TOKENS).toMatch(/--caret-width:\s*\d+px/);
+    expect(TOKENS.match(/--color-overlay:/g)).toHaveLength(8);
+    expect(TOKENS.match(/--radius-card:/g)?.length).toBeGreaterThanOrEqual(5);
+  });
+
   it("content blocks use one radius, composer is the only exception", () => {
     const blockRadius = /--radius-block:\s*(\d+)px/.exec(TOKENS)?.[1];
     const cardRadius = /--radius-card:\s*(\d+)px/.exec(TOKENS)?.[1];

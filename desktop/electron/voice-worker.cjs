@@ -262,7 +262,15 @@ function streamDrain(st) {
 }
 
 function streamProvisional(st) {
-  const window = streamSlice(st, st.lastSegEndAbs, st.fedAbs);
+  // Cap the provisional decode window: an in-progress segment can
+  // run to the VAD max (30s), and re-decoding the whole growing
+  // window every 800ms is O(n^2) — the worker falls behind the live
+  // chunk stream on long utterances. Provisional is preview-only
+  // (committed segments + the stop-time tail decode stay exact),
+  // so trailing ~12s is enough to feel live.
+  const PROVISIONAL_MAX = 12 * 16000;
+  const from = Math.max(st.lastSegEndAbs, st.fedAbs - PROVISIONAL_MAX);
+  const window = streamSlice(st, from, st.fedAbs);
   if (window.length < 8000) return "";
   try {
     return streamDecode(window, st.language);

@@ -107,6 +107,8 @@ export interface WitnessBridge {
     bounds: { x: number; y: number; width: number; height: number },
     visible?: boolean,
   ) => void;
+  /** Workspace roots allowed for file: navigation in the embedded browser. */
+  browserSetFileRoots?: (roots: string[]) => void;
   browserState?: () => Promise<BrowserViewState>;
   onBrowserState?: (cb: (state: BrowserViewState) => void) => () => void;
 }

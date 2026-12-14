@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { cn } from "../../lib/cn";
 
 /**
@@ -85,16 +86,28 @@ export function SurfaceBody({
   children,
   innerRef,
   onScroll,
+  role,
+  id,
+  tabIndex,
+  "aria-labelledby": ariaLabelledBy,
 }: {
   className?: string;
   children: React.ReactNode;
   innerRef?: React.Ref<HTMLDivElement>;
   onScroll?: React.UIEventHandler<HTMLDivElement>;
+  role?: string;
+  id?: string;
+  tabIndex?: number;
+  "aria-labelledby"?: string;
 }) {
   return (
     <div
       ref={innerRef}
       onScroll={onScroll}
+      role={role}
+      id={id}
+      tabIndex={tabIndex}
+      aria-labelledby={ariaLabelledBy}
       className={cn("min-h-0 flex-1 overflow-y-auto", className)}
       style={{ background: "transparent" }}
     >
@@ -146,6 +159,16 @@ export function Gutter({
   onReset?: () => void;
   ariaLabel?: string;
 }) {
+  // Active-drag cleanup so unmount mid-drag cannot leak window
+  // pointer listeners (same pattern as the App terminal drag).
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    [],
+  );
   if (!onResize) {
     return (
       <span
@@ -166,6 +189,7 @@ export function Gutter({
       style={{ width: 1 }}
       onPointerDown={(e) => {
         e.preventDefault();
+        dragCleanupRef.current?.();
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -185,9 +209,13 @@ export function Gutter({
         function up() {
           window.removeEventListener("pointermove", move);
           window.removeEventListener("pointerup", up);
+          window.removeEventListener("pointercancel", up);
+          if (dragCleanupRef.current === up) dragCleanupRef.current = null;
         }
+        dragCleanupRef.current = up;
         window.addEventListener("pointermove", move);
         window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", up);
       }}
       onDoubleClick={() => onReset?.()}
       onKeyDown={(e) => {

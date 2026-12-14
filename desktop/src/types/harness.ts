@@ -69,6 +69,10 @@ export type HarnessEvent =
       type: "resume_failed";
       sessionId: string;
       previousId: string;
+      /** Server error message for the failed resume, surfaced as an
+       *  error node on the fallback session's view. */
+      reason?: string;
+      at?: number;
     }
   | { type: "session_title_changed"; sessionId: string; title: string; at: number }
   | {

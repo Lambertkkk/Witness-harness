@@ -167,6 +167,11 @@ export function useVoiceInput(
       startingRef.current = false;
       return;
     }
+    // Publish the stream to the ref NOW: teardownCapture (unmount /
+    // stop during the ctx.resume()/voiceStreamStart awaits below)
+    // stops tracks via streamRef — assigning only after those awaits
+    // leaked the mic when unmount landed in between.
+    streamRef.current = stream;
     discardRef.current = false;
     try {
       const ctx = new AudioContext({ sampleRate: 16000 });

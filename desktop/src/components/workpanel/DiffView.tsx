@@ -48,15 +48,21 @@ export function DiffView({
   // (rows live in an absolutely positioned slice), so when the
   // active hunk's header row has scrolled above the window, overlay
   // a copy pinned to the viewport top of the scroll content.
+  // Key off the first VISIBLE row (not the overscan start): with
+  // OVERSCAN=12 rows the pin otherwise appeared ~240px late.
+  const firstVisible = Math.min(
+    rows.length - 1,
+    Math.max(0, Math.floor(scrollTop / ROW_HEIGHT)),
+  );
   let activeHunk: { index: number; text: string } | null = null;
-  for (let i = Math.min(start, rows.length - 1); i >= 0; i--) {
+  for (let i = firstVisible; i >= 0; i--) {
     if (rows[i]!.kind === "hunk") {
       activeHunk = { index: i, text: rows[i]!.text };
       break;
     }
   }
   const pinnedHunk =
-    activeHunk !== null && activeHunk.index < start ? activeHunk : null;
+    activeHunk !== null && activeHunk.index < firstVisible ? activeHunk : null;
 
   if (!rows.length) {
     return (

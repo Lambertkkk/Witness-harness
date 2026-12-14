@@ -47,6 +47,20 @@ describe("terminalStore", () => {
     expect(getTerminalDropped("ts-drop")).toBe(0);
   });
 
+  it("byte cap trims oldest chunks even under the chunk cap", () => {
+    const big = "x".repeat(512 * 1024);
+    appendTerminalOutput("ts-bytes", big);
+    appendTerminalOutput("ts-bytes", big);
+    appendTerminalOutput("ts-bytes", big);
+    appendTerminalOutput("ts-bytes", big);
+    appendTerminalOutput("ts-bytes", big);
+    const chunks = getTerminalChunks("ts-bytes");
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    expect(total).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(getTerminalDropped("ts-bytes")).toBeGreaterThan(0);
+    clearTerminalBuffer("ts-bytes");
+  });
+
   it("snapshot reference is stable between appends", () => {
     appendTerminalOutput("ts-snap", "x");
     const first = getTerminalChunks("ts-snap");

@@ -14,6 +14,7 @@ import type {
 } from "../../types/harness";
 import { effectiveSelection, readCachedPluginProviders } from "../../lib/customModels";
 import { appendTerminalOutput, clearTerminalBuffer } from "../../lib/terminalStore";
+import { parseUnifiedDiff } from "../../lib/diff";
 import { getApiKey, type ApprovalRule } from "../../lib/models";
 
 /**
@@ -316,19 +317,20 @@ export function mapUpdate(
   return out;
 }
 
-/** Convert harness diff-service output into the UI model. */
+/** Convert harness diff-service output into the UI model. Counts come
+ *  from the same parser the diff body renders with (parseUnifiedDiff):
+ *  a naive startsWith("+")/"-" count disagrees with the body whenever
+ *  a deleted line's content starts with "--" (raw "--- ..."), which
+ *  showed −1 in the header over 2 deleted body rows. */
 export function mapDiff(raw: unknown): DiffFile[] {
   const files = (raw as { files?: unknown })?.files;
   if (!Array.isArray(files)) return [];
   return files.map((f) => {
     const o = f as { path?: string; status?: string; patch?: string };
     const patch = String(o.patch ?? "");
-    let additions = 0;
-    let deletions = 0;
-    for (const line of patch.split(/\r?\n/)) {
-      if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
-    }
+    const parsed = parseUnifiedDiff(patch);
+    const additions = parsed.additions;
+    const deletions = parsed.deletions;
     const status = o.status;
     return {
       path: String(o.path ?? ""),
@@ -713,7 +715,13 @@ export class RealAdapter implements HarnessAdapter {
         });
         if (revertTo) {
           this.sessionId = revertTo;
-          this.emit?.({ type: "resume_failed", sessionId, previousId: revertTo });
+          this.emit?.({
+            type: "resume_failed",
+            sessionId,
+            previousId: revertTo,
+            reason: String(m.error.message ?? ""),
+            at: Date.now(),
+          });
           this.beginResume(revertTo);
         } else {
           this.sessionId = sessionId;
@@ -1654,6 +1662,13 @@ export class RealAdapter implements HarnessAdapter {
       }
       void (async () => {
         try {
+          // Register the owning session's workspace as an allowed
+          // file: root before forwarding — main enforces the fence
+          // at load time (defense in depth behind the server gate).
+          const rootCwd =
+            (ownerId ? this.sessionCwds.get(ownerId) : undefined) ??
+            (this.sessionId ? this.sessionCwds.get(this.sessionId) : undefined);
+          if (rootCwd) window.witness?.browserSetFileRoots?.([rootCwd]);
           const result = await window.witness?.browserControl?.(op, args);
           window.witness?.send(
             JSON.stringify({
@@ -1697,10 +1712,13 @@ export class RealAdapter implements HarnessAdapter {
         this.lastTerminalId = this.terminalIds.values().next().value ?? null;
       }
       emit({ type: "terminal_closed", terminalId: termId });
-      // Deliberately keep the buffer: the panel may not have flushed
-      // the exit line yet (clearing here raced the flush timer and
-      // the "[进程退出]" line was lost). The store cap bounds memory;
-      // stop()/onServerExit clear buffers for dead transports.
+      // Keep the buffer briefly for the panel's flush of the exit
+      // line (clearing synchronously raced it and lost "[进程退出]"),
+      // then reclaim it — terminal ids are never reused, so a
+      // delayed clear cannot wipe a live terminal's output.
+      setTimeout(() => {
+        if (!this.terminalIds.has(termId)) clearTerminalBuffer(termId);
+      }, 2000);
     }
   }
 }

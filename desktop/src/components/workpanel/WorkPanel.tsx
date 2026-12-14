@@ -140,7 +140,15 @@ export function WorkPanel({
         </div>
       </ColumnHead>
 
-      <ColumnBody>
+      {/* ARIA contract: the TabStrip's role="tab" needs a matching
+          tabpanel labelled by the active tab — carried by the body
+          itself so no wrapper disturbs the height chain. */}
+      <ColumnBody
+        role="tabpanel"
+        id={`tabpanel-${active}`}
+        aria-labelledby={`tab-${active}`}
+        tabIndex={0}
+      >
         {active === "overview" && (
           <OverviewPanel
             onOpenPreview={openPreview}

@@ -54,4 +54,46 @@ describe("parseUnifiedDiff", () => {
     expect(parsed.deletions).toBe(2);
     expect(parsed.hunks[1]!.lines[0]!.oldNo).toBe(5);
   });
+
+  it("separates multi-file patches that only use ---/+++ headers", () => {
+    const patch = [
+      "--- a/one.ts",
+      "+++ b/one.ts",
+      "@@ -1,1 +1,1 @@",
+      "-old",
+      "+new",
+      "--- a/two.ts",
+      "+++ b/two.ts",
+      "@@ -5,1 +5,1 @@",
+      "-gone",
+      "+here",
+      "",
+    ].join("\n");
+    const parsed = parseUnifiedDiff(patch);
+    expect(parsed.hunks.length).toBe(2);
+    expect(parsed.additions).toBe(2);
+    expect(parsed.deletions).toBe(2);
+    expect(parsed.hunks[1]!.lines[0]!.oldNo).toBe(5);
+    expect(parsed.hunks[1]!.lines[0]!.text).toBe("gone");
+  });
+
+  it("parses combined (merge) diffs instead of dropping them", () => {
+    const patch = [
+      "diff --cc src/x.ts",
+      "index 111,222..333",
+      "@@@ -1,3 -1,3 +1,4 @@@",
+      "  common",
+      "- removed-by-one",
+      "++added-by-merge",
+      "  tail",
+      "",
+    ].join("\n");
+    const parsed = parseUnifiedDiff(patch);
+    expect(parsed.hunks.length).toBe(1);
+    expect(parsed.additions).toBe(1);
+    expect(parsed.deletions).toBe(1);
+    const kinds = parsed.hunks[0]!.lines.map((l) => l.kind);
+    expect(kinds).toEqual(["context", "del", "add", "context"]);
+    expect(parsed.hunks[0]!.lines[2]!.text).toBe("added-by-merge");
+  });
 });

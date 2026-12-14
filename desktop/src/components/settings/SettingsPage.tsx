@@ -934,10 +934,12 @@ function ModelPage({ open }: { open: boolean }) {
     const p = allProviders.find((x) => x.id === id);
     setModelDraft(p?.models[0]?.id ?? "");
     setCustomModel("");
+    // Draft shows only the USER's saved slot value. Prefilling the
+    // preset default here would submit it back as a user value on
+    // Apply, making "empty = provider default" inexpressible (and
+    // silently pinning e.g. a custom provider to api.openai.com).
     setBaseURLDraft(
-      state.providerId === id
-        ? state.providerBaseURL
-        : getProviderBaseURL(id) || p?.baseURL || "",
+      state.providerId === id ? state.providerBaseURL : getProviderBaseURL(id),
     );
     setApiKeyDraft(getApiKey(id));
   };
@@ -971,6 +973,14 @@ function ModelPage({ open }: { open: boolean }) {
         return;
       }
     }
+    // Save the key FIRST: if the OS encryptor is unavailable the
+    // key is not persisted at all (no plaintext fallback) — surface
+    // that instead of marking the provider configured/selected.
+    const keySaved = await setApiKey(providerDraft, apiKeyDraft.trim());
+    if (apiKeyDraft.trim() && !keySaved) {
+      toast.error("系统安全存储不可用，密钥未保存到本地，请检查系统凭据服务后重试");
+      return;
+    }
     dispatch({
       type: "ui/set_provider_config",
       providerId: providerDraft,
@@ -978,11 +988,11 @@ function ModelPage({ open }: { open: boolean }) {
     });
     dispatch({ type: "ui/set_model", modelId });
     dispatch({ type: "ui/set_default_model", providerId: providerDraft, modelId });
-    await setApiKey(providerDraft, apiKeyDraft.trim());
     // Only mark configured when credentials actually exist (a key was
     // entered, a plugin local-login is available, or the provider
-    // needs no key) — an empty key must not badge the provider ready.
-    if (apiKeyDraft.trim() || isPluginProvider || !preset.keyEnv) {
+    // needs no key — ollama/local included) — an empty key must not
+    // badge the provider ready.
+    if (apiKeyDraft.trim() || isPluginProvider || !preset.keyEnv || providerDraft === "ollama") {
       markProviderConfigured(providerDraft);
     }
     toast.success("模型已配置为默认，下一轮对话生效");
@@ -1016,20 +1026,23 @@ function ModelPage({ open }: { open: boolean }) {
     toast.success("已设为默认模型，新会话将使用它");
   };
 
-  const saveAddedProvider = () => {
+  const saveAddedProvider = async () => {
     const id = addProviderId || preset.id;
     const p = allProviders.find((x) => x.id === id);
     if (!p) return;
     // Empty input must not wipe a stored key: setApiKey("") deletes.
     // Only overwrite when the user actually typed a new key.
     const trimmedKey = addKey.trim();
-    if (trimmedKey) setApiKey(id, trimmedKey);
+    const keySaved = trimmedKey ? await setApiKey(id, trimmedKey) : true;
+    if (trimmedKey && !keySaved) {
+      toast.error("系统安全存储不可用，密钥未保存到本地，请检查系统凭据服务后重试");
+    }
     // Same rule as the main apply path: only badge "configured" when
     // credentials actually exist (typed/stored key, usable local
     // login, or a keyless local provider). Saving the selection alone
     // must not make an unconfigured provider's models selectable.
     const ready =
-      trimmedKey !== "" ||
+      (trimmedKey !== "" && keySaved) ||
       getApiKey(id).trim() !== "" ||
       p.authAvailable === true ||
       !p.keyEnv ||
@@ -1567,6 +1580,13 @@ function ArchivedPage({
   onOpen: (id: string) => void;
 }) {
   const { dispatch, adapter } = useHarnessActions();
+  // Ticking "now" for relative timestamps via state+interval, not
+  // Date.now() evaluated during render.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
   return (
     <Section title="已归档会话" desc="归档的会话不在主列表显示，可随时取消归档或直接打开。">
       {sessions.length === 0 ? (
@@ -1582,7 +1602,7 @@ function ArchivedPage({
               <RowText
                 icon={Archive}
                 label={s.title || s.sessionId}
-                desc={`${s.model} · ${formatRelative(s.updatedAt, Date.now())}`}
+                desc={`${s.model} · ${formatRelative(s.updatedAt, nowMs)}`}
               />
               <span className="flex shrink-0 items-center gap-1.5">
                 <Button type="button" variant="secondary" size="sm" onClick={() => onOpen(s.sessionId)}>

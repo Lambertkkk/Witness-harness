@@ -6,8 +6,7 @@ import { useHarness } from "../../state/store";
 import { resolveTheme, type ThemeName } from "../../ui/tokens";
 import { cn } from "../../lib/cn";
 import {
-  getTerminalChunks,
-  getTerminalDropped,
+  getTerminalSnapshot,
   subscribeTerminalChunks,
 } from "../../lib/terminalStore";
 import { IconButton } from "../../ui/primitives/IconButton";
@@ -61,11 +60,15 @@ export function TerminalPanel({
       terminalId ? subscribeTerminalChunks(terminalId, onStoreChange) : () => {},
     [terminalId],
   );
-  const buffer = useSyncExternalStore(
+  // Atomic snapshot: chunks + dropped offset from the same version,
+  // so the absolute-index math below can never pair a new chunk list
+  // with a stale dropped count (torn read → duplicated rows).
+  const snapshot = useSyncExternalStore(
     subscribe,
-    () => getTerminalChunks(terminalId),
-    () => getTerminalChunks(terminalId),
+    () => getTerminalSnapshot(terminalId),
+    () => getTerminalSnapshot(terminalId),
   );
+  const buffer = snapshot.chunks;
   bufferRef.current = buffer;
   const theme = resolveTheme(state.theme as ThemeName);
 
@@ -174,7 +177,7 @@ export function TerminalPanel({
       // is an ABSOLUTE stream index (see append effect below).
       for (const chunk of bufferRef.current) term.write(chunk);
       writtenRef.current =
-        getTerminalDropped(terminalId) + bufferRef.current.length;
+        getTerminalSnapshot(terminalId).dropped + bufferRef.current.length;
     })();
 
     return () => {
@@ -197,14 +200,14 @@ export function TerminalPanel({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    const dropped = getTerminalDropped(terminalId);
+    const dropped = snapshot.dropped;
     const start = writtenRef.current - dropped;
     const pending = start >= 0 ? buffer.slice(start) : buffer;
     if (pending.length) {
       for (const chunk of pending) term.write(chunk);
     }
     writtenRef.current = dropped + buffer.length;
-  }, [buffer, terminalId]);
+  }, [snapshot, terminalId]);
 
   const statusText = !terminalId
     ? terminalIds.length === 0

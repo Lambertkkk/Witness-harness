@@ -2,7 +2,7 @@ import { cn } from "../../lib/cn";
 import { Button } from "../primitives/Button";
 import { Icon, type IconSize } from "../primitives/Icon";
 import { Check, Copy, type LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { copyText } from "../../lib/clipboard";
 
@@ -52,7 +52,7 @@ export function ActionCluster({
       {actions.map((action) => (
         <Button
           key={action.id}
-          size={size === "xs" ? "iconSm" : "iconSm"}
+          size="iconSm"
           variant="ghost"
           onClick={action.onClick}
           aria-label={action.label}
@@ -83,12 +83,20 @@ export function CopyAction({
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   const copy = async () => {
     const ok = await copyText(text);
     if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1400);
     } else {
       toast.error("复制失败");
     }

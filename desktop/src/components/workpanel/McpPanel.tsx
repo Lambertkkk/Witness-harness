@@ -40,6 +40,10 @@ export function McpPanel() {
   const [saving, setSaving] = useState(false);
 
   const loadSeqRef = useRef(0);
+  // Separate sequence for probe: sharing load's counter meant a
+  // load during probing (or vice versa) silently discarded the
+  // other operation's result.
+  const probeSeqRef = useRef(0);
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     try {
@@ -58,11 +62,11 @@ export function McpPanel() {
   }, [load, nonce]);
 
   const probe = async (onlyName?: string) => {
-    const seq = ++loadSeqRef.current;
+    const seq = ++probeSeqRef.current;
     setProbingName(onlyName ?? "all");
     try {
       const probed = (await adapter.listMcpServers?.(true, onlyName)) ?? { servers: [] };
-      if (loadSeqRef.current !== seq) return;
+      if (probeSeqRef.current !== seq) return;
       setResult((prev) => {
         if (!prev) return probed;
         const byName = new Map(probed.servers.map((s) => [s.name, s]));

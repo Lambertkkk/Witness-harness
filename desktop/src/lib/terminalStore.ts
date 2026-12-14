@@ -9,7 +9,19 @@
  * 2000 chunks; xterm keeps its own 5000-line scrollback.
  */
 const MAX_CHUNKS = 2000;
+/** Byte cap in addition to the chunk cap: 2000 huge chunks (e.g. a
+ *  `cat` of a big file) could otherwise pin tens of MB per terminal. */
+const MAX_BYTES = 2 * 1024 * 1024;
 const EMPTY: string[] = [];
+
+export interface TerminalSnapshot {
+  chunks: string[];
+  /** Absolute stream index of chunks[0] (see droppedById). Bundled
+   *  with the chunks in ONE snapshot object so a consumer can never
+   *  read a torn (chunks, dropped) pair across an append. */
+  dropped: number;
+}
+const EMPTY_SNAPSHOT: TerminalSnapshot = { chunks: EMPTY, dropped: 0 };
 
 const chunksById = new Map<string, string[]>();
 /** Absolute index of chunksById[id][0] in the terminal's lifetime
@@ -23,7 +35,8 @@ const listenersById = new Map<string, Set<() => void>>();
  *  place (O(1) amortized) — previously every append copied up to
  *  2000 entries even when nobody was subscribed yet. */
 const versionById = new Map<string, number>();
-const snapshotById = new Map<string, { version: number; chunks: string[] }>();
+const snapshotById = new Map<string, { version: number; snap: TerminalSnapshot }>();
+const bytesById = new Map<string, number>();
 
 function notify(id: string): void {
   const set = listenersById.get(id);
@@ -39,33 +52,52 @@ export function appendTerminalOutput(terminalId: string, data: string): void {
     chunksById.set(terminalId, buf);
   }
   buf.push(data);
-  if (buf.length > MAX_CHUNKS) {
-    const trimmed = buf.length - MAX_CHUNKS;
+  let bytes = (bytesById.get(terminalId) ?? 0) + data.length;
+  if (buf.length > MAX_CHUNKS || bytes > MAX_BYTES) {
+    let trimmed = 0;
+    while (buf.length - trimmed > MAX_CHUNKS || bytes > MAX_BYTES) {
+      const head = buf[trimmed]!;
+      trimmed++;
+      bytes -= head.length;
+      // Never drop the chunk just appended (single chunk larger
+      // than the byte cap stays whole; the next append re-trims).
+      if (trimmed >= buf.length) break;
+    }
     buf.splice(0, trimmed);
     droppedById.set(terminalId, (droppedById.get(terminalId) ?? 0) + trimmed);
   }
+  bytesById.set(terminalId, bytes);
   versionById.set(terminalId, (versionById.get(terminalId) ?? 0) + 1);
   notify(terminalId);
 }
 
-/** Absolute stream index of the first retained chunk for this terminal. */
-export function getTerminalDropped(terminalId: string | null | undefined): number {
-  if (!terminalId) return 0;
-  return droppedById.get(terminalId) ?? 0;
+/** Atomic (chunks, dropped) snapshot for useSyncExternalStore.
+ *  Rebuilt only when the buffer changed since the last read. */
+export function getTerminalSnapshot(
+  terminalId: string | null | undefined,
+): TerminalSnapshot {
+  if (!terminalId) return EMPTY_SNAPSHOT;
+  const buf = chunksById.get(terminalId);
+  if (!buf) return EMPTY_SNAPSHOT;
+  const version = versionById.get(terminalId) ?? 0;
+  const cached = snapshotById.get(terminalId);
+  if (cached && cached.version === version) return cached.snap;
+  const snap: TerminalSnapshot = {
+    chunks: [...buf],
+    dropped: droppedById.get(terminalId) ?? 0,
+  };
+  snapshotById.set(terminalId, { version, snap });
+  return snap;
 }
 
-/** Stable snapshot reference for useSyncExternalStore (EMPTY when unknown).
- *  Rebuilt only when the buffer changed since the last read. */
+/** Absolute stream index of the first retained chunk for this terminal. */
+export function getTerminalDropped(terminalId: string | null | undefined): number {
+  return getTerminalSnapshot(terminalId).dropped;
+}
+
+/** Stable snapshot reference for useSyncExternalStore (EMPTY when unknown). */
 export function getTerminalChunks(terminalId: string | null | undefined): string[] {
-  if (!terminalId) return EMPTY;
-  const buf = chunksById.get(terminalId);
-  if (!buf) return EMPTY;
-  const version = versionById.get(terminalId) ?? 0;
-  const snap = snapshotById.get(terminalId);
-  if (snap && snap.version === version) return snap.chunks;
-  const chunks = [...buf];
-  snapshotById.set(terminalId, { version, chunks });
-  return chunks;
+  return getTerminalSnapshot(terminalId).chunks;
 }
 
 export function subscribeTerminalChunks(
@@ -86,6 +118,7 @@ export function subscribeTerminalChunks(
 
 /** Drop a closed terminal's buffer (exit event; ids are never reused). */
 export function clearTerminalBuffer(terminalId: string): void {
+  bytesById.delete(terminalId);
   droppedById.delete(terminalId);
   versionById.delete(terminalId);
   snapshotById.delete(terminalId);

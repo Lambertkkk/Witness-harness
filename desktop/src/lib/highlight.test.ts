@@ -22,6 +22,17 @@ describe("highlightCode token boundaries", () => {
     expect(segs.some((s) => s.kind === "comment")).toBe(false);
   });
 
+  it("does not treat an unquoted URL's // as a comment", () => {
+    const segs = highlightCode("curl https://example.com/path --data x", "bash").flat();
+    expect(segs.some((s) => s.kind === "comment")).toBe(false);
+  });
+
+  it("unclosed /* colors only to end of line", () => {
+    const segs = flat("let x = /* oops\nlet y = 2;");
+    const yLine = segs.find((s) => s.text.includes("let y"));
+    expect(yLine?.kind).not.toBe("comment");
+  });
+
   it("block comments still tokenize as comments", () => {
     const segs = flat("/* hello */ const x = 1;");
     expect(segs.find((s) => s.text.includes("hello"))?.kind).toBe("comment");

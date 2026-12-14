@@ -48,17 +48,30 @@ export function highlightCode(code: string, lang = ""): HighlightSegment[][] {
   while (i < src.length) {
     const ch = src[i];
 
-    // Block comment (may span lines).
-    if (src.startsWith("/*", i)) {
+    // Block comment (may span lines). Not in #-comment languages:
+    // in shell/python a "/*" is a glob, not a comment opener.
+    if (!hashComments && src.startsWith("/*", i)) {
       const end = src.indexOf("*/", i + 2);
-      const stop = end === -1 ? src.length : end + 2;
+      // Unclosed "/*" in a pasted fragment: color only to end of
+      // line instead of washing out the rest of the block.
+      const stop =
+        end === -1
+          ? (() => {
+              const nl = src.indexOf("\n", i);
+              return nl === -1 ? src.length : nl;
+            })()
+          : end + 2;
       push(src.slice(i, stop), "comment");
       i = stop;
       continue;
     }
 
-    // Line comments.
-    if (src.startsWith("//", i) || (hashComments && ch === "#")) {
+    // Line comments. A "//" immediately after a scheme ("https://")
+    // is an unquoted URL, not a comment opener.
+    const isSlashSlash = src.startsWith("//", i);
+    const afterScheme =
+      isSlashSlash && /[A-Za-z][A-Za-z0-9+.-]*:$/.test(src.slice(0, i));
+    if ((isSlashSlash && !afterScheme) || (hashComments && ch === "#")) {
       const nl = src.indexOf("\n", i);
       const stop = nl === -1 ? src.length : nl;
       push(src.slice(i, stop), "comment");

@@ -106,7 +106,10 @@ export function Sidebar({
           if (!alive || searchSeqRef.current !== seq) return;
           for (const h of hits) {
             dispatch({
-              type: "session_created",
+              // Side-effect-free merge: session_created would also
+              // grab activeId, front-insert order, and flip the
+              // connection to "open" from a background search.
+              type: "ui/search_hit",
               sessionId: h.sessionId,
               title: h.title,
               project: basename(h.cwd) || "workspace",
