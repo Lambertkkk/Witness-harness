@@ -300,13 +300,17 @@ function Shell() {
     // Ask the adapter for a fresh session (session/new RPC). Merely
     // re-setting state cleared the UI into "connecting" forever with
     // nothing coming back — the old bug.
+    // Defensive: a DOM event must never be treated as the workspace
+    // path (see Sidebar's onClick wrapper) — its circular React-fiber
+    // graph crashes JSON.stringify in the transport.
+    const dir = typeof cwd === "string" && cwd.trim() ? cwd : undefined;
     dispatch({ type: "ui/reset" });
     // A fresh conversation starts with a clean workspace: collapse
     // the right dock (and bottom terminal) instead of carrying the
     // previous session's panels over.
     setDockOpen(false);
     setBottomTerminalOpen(false);
-    adapter.newSession?.(cwd);
+    adapter.newSession?.(dir);
   };
 
   // New workspace: pick a folder (the native dialog also lets the

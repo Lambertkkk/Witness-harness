@@ -1124,6 +1124,11 @@ export class RealAdapter implements HarnessAdapter {
    *  persists across restarts; the settings default only matters at
    *  bootstrap, when marking a model default also selects it now. */
   newSession(cwd?: string): void {
+    // Boundary guard: only a real string path may enter the RPC
+    // params — anything else (a stray DOM/React event object from a
+    // mis-wired onClick) would explode JSON.stringify downstream
+    // and take the whole window to the error boundary.
+    cwd = typeof cwd === "string" && cwd.trim() ? cwd : undefined;
     const sel = readStoredSelection();
     void this.request(
       "session/new",
@@ -1468,7 +1473,22 @@ export class RealAdapter implements HarnessAdapter {
         if (this.pending.delete(id)) resolve({ error: { code: -1, message: "timeout" } });
       }, timeoutMs);
       this.pending.set(id, { resolve, timer });
-      window.witness?.send(JSON.stringify({ id, method, params }));
+      try {
+        window.witness?.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        // Unserializable params (e.g. a DOM event mistaken for a
+        // path) must resolve as a request error, never reject —
+        // most callers attach only .then, and an unhandled rejection
+        // here reached the render error boundary.
+        clearTimeout(timer);
+        this.pending.delete(id);
+        resolve({
+          error: {
+            code: -2,
+            message: `请求参数不可序列化：${err instanceof Error ? err.message : String(err)}`,
+          },
+        });
+      }
     });
   }
 

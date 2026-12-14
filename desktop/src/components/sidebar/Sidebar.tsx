@@ -243,7 +243,11 @@ export function Sidebar({
       <ColumnBody className="px-1.5 pb-2">
         <button
           type="button"
-          onClick={onNewSession}
+          // NEVER pass onNewSession bare: the click MouseEvent would
+          // land in its `cwd` parameter (an HTMLButtonElement-carrying
+          // object — JSON.stringify of the RPC params then throws
+          // "circular structure" and the whole window dies).
+          onClick={() => onNewSession()}
           className="mb-1 flex w-full items-center gap-2 rounded-[var(--sidebar-item-radius)] pl-[var(--sidebar-item-pad-x)] text-left text-[length:var(--font-size-body)] font-medium text-[var(--color-primary)] transition-colors duration-[var(--dur-fast)] hover:bg-[var(--color-hover)]"
           style={{ height: "var(--sidebar-item-height)" }}
         >
