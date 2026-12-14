@@ -724,11 +724,12 @@ function Shell() {
             />
             <Column
               surface="dock"
-              // Clamp to 42vw: a persisted 760px dock on a 1800px
-              // window squeezed the conversation column to ~600px
-              // and clipped the composer. The drag state keeps the
-              // user's width; only the rendered width is clamped.
-              width={`${Math.min(dockWidth, Math.max(320, Math.floor(window.innerWidth * 0.42)))}px`}
+              // Clamp to min(640px, 42vw): a persisted 760px dock on
+              // a 1800px window squeezed the conversation column to
+              // ~600px and clipped the composer/send button. The
+              // drag state keeps the user's width; only the
+              // rendered width is clamped.
+              width={`${Math.min(dockWidth, 640, Math.max(320, Math.floor(window.innerWidth * 0.42)))}px`}
             >
               <WorkPanel
                 active={panel}
