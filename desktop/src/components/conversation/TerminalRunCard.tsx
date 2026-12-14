@@ -17,11 +17,13 @@ import { Button } from "../../ui/primitives/Button";
 import { CopyAction } from "../../ui/composites/ActionCluster";
 
 /**
- * Inline terminal card for bash / run_script calls — modeled on the
- * reference client's in-conversation terminal run: titled header,
- * the command in its own inset box, a shell/project meta row, a
- * live output preview, and footer actions. Two actions close the
- * loop with the real terminal + conversation:
+ * On-demand terminal card for bash / run_script calls — shown only
+ * when the user expands the tool row (the collapsed row stays the
+ * quiet one-liner it always was). Modeled on the reference client's
+ * in-conversation terminal run: titled header, the command in its
+ * own inset box, a shell/project meta row, an output preview, and
+ * footer actions. Two actions close the loop with the real
+ * terminal + conversation:
  *  - 在终端运行：re-run the command in a real PTY (dock/bottom
  *    terminal opens) so the user can watch/interact with it live;
  *  - 将结果发回对话：send command + captured output back as the

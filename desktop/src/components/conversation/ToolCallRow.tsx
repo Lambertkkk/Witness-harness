@@ -343,13 +343,6 @@ export const ToolCallRow = memo(function ToolCallRow({ node }: { node: ToolNode 
   // ("已读取文件 SKILL.md", "已执行 …").
   const displayVerb = node.status === "ok" ? `已${verb}` : verb;
 
-  // bash / run_script render as an inline terminal card (reference-
-  // style): command box, output preview, and actions to re-run in a
-  // real PTY or send the result back into the conversation.
-  if (node.name === "bash" || node.name === "run_script") {
-    return <TerminalRunCard node={node} />;
-  }
-
   if (node.name === "write_file" || node.name === "edit_file") {
     const stats = clientEditStats(node);
     const isEdit = node.name === "edit_file";
@@ -462,11 +455,20 @@ export const ToolCallRow = memo(function ToolCallRow({ node }: { node: ToolNode 
         </span>
       </button>
 
-      {open && (
-        <div className="mb-1 ml-2 mt-1 border-l border-[var(--color-line)] pl-3">
-          <ToolDetail node={node} />
-        </div>
-      )}
+      {open &&
+        (node.name === "bash" || node.name === "run_script" ? (
+          // On-demand terminal card: the row stays a quiet one-liner
+          // in the flow; expanding it (when the user actually wants
+          // to look) surfaces the full card — command box, output
+          // preview, 在终端运行 / 将结果发回对话 actions.
+          <div className="mb-1 ml-2 mt-1">
+            <TerminalRunCard node={node} />
+          </div>
+        ) : (
+          <div className="mb-1 ml-2 mt-1 border-l border-[var(--color-line)] pl-3">
+            <ToolDetail node={node} />
+          </div>
+        ))}
     </div>
   );
 });
