@@ -81,6 +81,7 @@ interface Prefs {
   sandboxMode: AppState["sandboxMode"];
   browserAutoOpen: boolean;
   screenshotHotkey: boolean;
+  closeToTray: boolean;
 }
 
 const KNOWN_THEMES = [
@@ -203,6 +204,7 @@ function initialPrefs(): Prefs {
           : "trusted",
     browserAutoOpen: saved.browserAutoOpen === true,
     screenshotHotkey: saved.screenshotHotkey !== false,
+    closeToTray: saved.closeToTray !== false,
   };
 }
 
@@ -230,6 +232,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     sandboxMode: prefs.current.sandboxMode,
     browserAutoOpen: prefs.current.browserAutoOpen,
     screenshotHotkey: prefs.current.screenshotHotkey,
+    closeToTray: prefs.current.closeToTray,
   });
 
   const adapterRef = useRef<HarnessAdapter | null>(null);
@@ -338,6 +341,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     };
   }, [buildAdapter]);
 
+  // Mirror the close-to-tray preference into main (its close handler
+  // needs it before any window exists for this setting).
+  useEffect(() => {
+    window.witness?.setCloseToTray?.(state.closeToTray);
+  }, [state.closeToTray]);
+
   // Keep main's embedded-browser file: fence in sync with the active
   // workspace (user-typed panel navigations take the same path).
   const activeCwd = state.activeId ? state.sessions[state.activeId]?.cwd : undefined;
@@ -383,6 +392,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       sandboxMode: state.sandboxMode,
       browserAutoOpen: state.browserAutoOpen,
       screenshotHotkey: state.screenshotHotkey,
+      closeToTray: state.closeToTray,
     });
     // Mirror the custom endpoint into its owner's per-provider slot
     // so switching providers away and back restores it instead of
@@ -411,6 +421,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     state.sandboxMode,
     state.browserAutoOpen,
     state.screenshotHotkey,
+    state.closeToTray,
   ]);
 
   // Persist pin changes (write only when the set actually changes).

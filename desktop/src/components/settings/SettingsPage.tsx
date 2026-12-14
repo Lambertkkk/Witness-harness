@@ -23,6 +23,7 @@ import {
   Mic,
   PanelBottom,
   PanelRight,
+  Power,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -606,6 +607,50 @@ function GeneralPage({
                 dispatch({ type: "ui/set_screenshot_hotkey", enabled: v === "on" })
               }
             />
+          </Row>
+        </Card>
+      </Section>
+
+      <Section
+        title="窗口与后台"
+        desc="关闭窗口时，Witness 可以留在系统托盘后台运行（截图快捷键、终端与会话保持在线），托盘图标右键菜单或点击图标即可唤回窗口、直接退出。关闭这里的开关后，点关闭按钮即完全退出。"
+      >
+        <Card>
+          <Row>
+            <RowText
+              icon={PanelRight}
+              label="关闭窗口时最小化到系统托盘"
+              desc={state.closeToTray ? "已开启：点关闭只隐藏窗口，客户端在后台运行" : "已关闭：点关闭即退出客户端"}
+            />
+            <Segmented
+              ariaLabel="关闭窗口时最小化到系统托盘"
+              value={state.closeToTray ? "on" : "off"}
+              options={[
+                { value: "on", label: "开启" },
+                { value: "off", label: "关闭" },
+              ]}
+              onChange={(v) =>
+                dispatch({ type: "ui/set_close_to_tray", enabled: v === "on" })
+              }
+            />
+          </Row>
+          <Row divided>
+            <RowText
+              icon={Power}
+              label="退出 Witness"
+              desc="完全退出客户端并停止后台服务（包括已在托盘中的窗口）"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={async () => {
+                const ok = await window.witness?.quitApp?.().catch(() => false);
+                if (!ok) toast.error("退出失败：仅桌面版可从此处退出");
+              }}
+            >
+              退出
+            </Button>
           </Row>
         </Card>
       </Section>

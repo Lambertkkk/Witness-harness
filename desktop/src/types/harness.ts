@@ -478,6 +478,10 @@ export interface AppState {
   browserAutoOpen: boolean;
   /** Region-screenshot hotkey registered in main (primary Ctrl+Alt+Shift+A). */
   screenshotHotkey: boolean;
+  /** Closing the window minimizes to the system tray (app keeps
+   *  running in the background) instead of quitting. Default on;
+   *  mirrored into main via app:set-close-to-tray. */
+  closeToTray: boolean;
   /** Per-file annotations queued for the next prompt (ChangesPanel → Composer). */
   annotations: Record<string, FileAnnotation[]>;
   sidebarCollapsed: boolean;
@@ -526,6 +530,7 @@ export const EMPTY_STATE: AppState = {
   browserOpenSeq: 0,
   browserAutoOpen: false,
   screenshotHotkey: true,
+  closeToTray: true,
   theme: "light",
   density: "comfortable",
   proseSize: "md",

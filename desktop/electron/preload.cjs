@@ -35,6 +35,10 @@ contextBridge.exposeInMainWorld("witness", {
   /** Embedded browser: control ops shared by the panel toolbar and model tools. */
   browserControl: (op, args) => ipcRenderer.invoke("browser:control", op, args ?? {}),
   browserSetBounds: (bounds, visible) => ipcRenderer.send("browser:set-bounds", bounds, visible),
+  /** Close-to-tray preference mirrored from renderer state. */
+  setCloseToTray: (enabled) => ipcRenderer.send("app:set-close-to-tray", !!enabled),
+  /** Fully quit the app (tray/Settings exit). */
+  quitApp: () => ipcRenderer.invoke("app:quit"),
   /** Workspace roots the embedded browser may open via file: URLs (main-process fence). */
   browserSetFileRoots: (roots) => ipcRenderer.send("browser:set-file-roots", roots ?? []),
   browserState: () => ipcRenderer.invoke("browser:state"),

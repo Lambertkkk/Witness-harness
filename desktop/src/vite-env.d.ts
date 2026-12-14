@@ -109,6 +109,10 @@ export interface WitnessBridge {
   ) => void;
   /** Workspace roots allowed for file: navigation in the embedded browser. */
   browserSetFileRoots?: (roots: string[]) => void;
+  /** Mirror the close-to-tray preference into main. */
+  setCloseToTray?: (enabled: boolean) => void;
+  /** Fully quit the app (also stops the server subprocess). */
+  quitApp?: () => Promise<boolean>;
   browserState?: () => Promise<BrowserViewState>;
   onBrowserState?: (cb: (state: BrowserViewState) => void) => () => void;
 }

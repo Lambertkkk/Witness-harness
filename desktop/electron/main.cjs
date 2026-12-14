@@ -14,6 +14,7 @@ const {
   screen,
   shell,
   Menu,
+  Tray,
 } = require("electron");
 const { spawn, fork } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
@@ -34,6 +35,65 @@ const os = require("node:os");
 const path = require("node:path");
 
 let win = null;
+
+/** System-tray lifecycle: closing the window hides it to the tray
+ *  (the app — server, screenshot hotkey, terminals — keeps running
+ *  in the background) unless the user turned that off or is really
+ *  quitting. `quitting` distinguishes the two; tray menu and the
+ *  Settings "退出" button are the explicit exit paths. */
+let tray = null;
+let quitting = false;
+let closeToTray = true;
+
+function trayIconPath() {
+  const candidates = [
+    app.isPackaged
+      ? path.join(process.resourcesPath, "icon.png")
+      : path.join(__dirname, "..", "build", "icon.png"),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (screenshotWin && !screenshotWin.isDestroyed() && screenshotWin.isVisible()) {
+    screenshotWin.hide();
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function quitApp() {
+  quitting = true;
+  app.quit();
+}
+
+function ensureTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  const iconPath = trayIconPath();
+  if (!iconPath) return null;
+  const icon = nativeImage.createFromPath(iconPath);
+  if (icon.isEmpty()) return null;
+  tray = new Tray(icon);
+  tray.setToolTip("Witness");
+  const menu = Menu.buildFromTemplate([
+    { label: "显示主窗口", click: () => showMainWindow() },
+    { type: "separator" },
+    { label: "退出 Witness", click: () => quitApp() },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on("click", () => showMainWindow());
+  return tray;
+}
+
+function destroyTray() {
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+}
 
 /** IPC sender discipline: the full bridge is for the main window
  *  only; the screenshot overlay gets its own minimal preload and
@@ -352,6 +412,16 @@ function createWindow() {
   };
   createdWindow.on("maximize", sendMaximizeState);
   createdWindow.on("unmaximize", sendMaximizeState);
+  // Close button / Alt+F4 / caption-close: hide to the tray and keep
+  // running in the background (unless the user disabled it or a
+  // real quit is in progress via tray menu / Settings / app.quit).
+  createdWindow.on("close", (e) => {
+    if (!quitting && closeToTray) {
+      e.preventDefault();
+      ensureTray();
+      createdWindow.hide();
+    }
+  });
   createdWindow.on("closed", () => {
     destroyBrowserView();
     // Destroy the (hidden) screenshot overlay with the main window:
@@ -1825,6 +1895,19 @@ ipcMain.on("server:send", (event, line) => {
   }
 });
 
+/** Close-to-tray preference (mirrored from renderer prefs). */
+ipcMain.on("app:set-close-to-tray", (event, enabled) => {
+  if (!isMainSender(event)) return;
+  closeToTray = enabled === true;
+});
+
+/** Explicit quit (tray menu / Settings button). */
+ipcMain.handle("app:quit", (event) => {
+  if (!isMainSender(event)) return false;
+  quitApp();
+  return true;
+});
+
 app.on("window-all-closed", () => {
   stopHarnessServer();
   if (process.platform !== "darwin") app.quit();
@@ -1832,6 +1915,10 @@ app.on("window-all-closed", () => {
 
 // Never leave an orphaned server (or its PTY children) behind when the app
 // quits, reloads, or crashes.
-app.on("before-quit", stopHarnessServer);
+app.on("before-quit", () => {
+  quitting = true;
+  destroyTray();
+  stopHarnessServer();
+});
 app.on("will-quit", stopHarnessServer);
 process.on("exit", stopHarnessServer);
