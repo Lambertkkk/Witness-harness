@@ -269,6 +269,20 @@ function Shell() {
     setDockOpen(true);
   }, [state.browserOpenSeq, state.browserAutoOpen]);
 
+  // Inline terminal card ("在终端运行") asks the shell to surface the
+  // terminal wherever it lives — bottom bar or dock tab.
+  const seenTerminalOpenSeq = useRef(state.terminalOpenSeq);
+  useEffect(() => {
+    if (state.terminalOpenSeq === seenTerminalOpenSeq.current) return;
+    seenTerminalOpenSeq.current = state.terminalOpenSeq;
+    if (terminalPlacement === "bottom") {
+      setBottomTerminalOpen(true);
+    } else {
+      setPanel("terminal");
+      setDockOpen(true);
+    }
+  }, [state.terminalOpenSeq, terminalPlacement]);
+
   // Region-screenshot hotkey lives in main (primary Ctrl+Alt+Shift+A,
   // avoiding QQ's Ctrl+Alt+A and WeChat's Alt+A collisions);
   // keep its registration in sync with the persisted toggle.

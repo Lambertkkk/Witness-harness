@@ -23,6 +23,7 @@ export type UiAction =
   | { type: "ui/set_browser_auto_open"; autoOpen: boolean }
   | { type: "ui/set_screenshot_hotkey"; enabled: boolean }
   | { type: "ui/set_close_to_tray"; enabled: boolean }
+  | { type: "ui/request_terminal_open" }
   | { type: "ui/set_provider_config"; providerId: string; baseURL: string }
   | { type: "ui/set_reasoning"; reasoningId: string }
   | { type: "ui/set_mode"; modeId: string }
@@ -761,6 +762,9 @@ function uiReducer(state: AppState, action: UiAction): AppState {
 
     case "ui/set_close_to_tray":
       return { ...state, closeToTray: action.enabled };
+
+    case "ui/request_terminal_open":
+      return { ...state, terminalOpenSeq: state.terminalOpenSeq + 1 };
 
     case "ui/set_reasoning":
       return { ...state, reasoningId: action.reasoningId };

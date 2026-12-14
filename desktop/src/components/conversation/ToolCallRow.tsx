@@ -5,6 +5,7 @@ import { formatDuration } from "../../lib/format";
 import type { ToolNode } from "../../types/harness";
 import { Icon } from "../../ui/primitives/Icon";
 import { ToolDot } from "../StatusDot";
+import { TerminalRunCard } from "./TerminalRunCard";
 
 const ICONS: Record<string, LucideIcon> = {
   bash: Terminal,
@@ -341,6 +342,13 @@ export const ToolCallRow = memo(function ToolCallRow({ node }: { node: ToolNode 
   // Completed rows read in the past tense, like the reference client
   // ("已读取文件 SKILL.md", "已执行 …").
   const displayVerb = node.status === "ok" ? `已${verb}` : verb;
+
+  // bash / run_script render as an inline terminal card (reference-
+  // style): command box, output preview, and actions to re-run in a
+  // real PTY or send the result back into the conversation.
+  if (node.name === "bash" || node.name === "run_script") {
+    return <TerminalRunCard node={node} />;
+  }
 
   if (node.name === "write_file" || node.name === "edit_file") {
     const stats = clientEditStats(node);

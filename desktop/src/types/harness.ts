@@ -430,6 +430,9 @@ export interface AppState {
   /** Monotonic counter: bumped when the model asks to drive the browser,
    *  so the shell opens the browser panel (see App effect). */
   browserOpenSeq: number;
+  /** Bumped when the transcript asks to surface the terminal panel
+   *  (inline terminal card "在终端运行"); App opens dock/bottom. */
+  terminalOpenSeq: number;
   /** Sidebar filter: null means "all". */
   /** UI prefs. */
   theme:
@@ -528,6 +531,7 @@ export const EMPTY_STATE: AppState = {
   terminalIds: [],
   activeTerminalId: null,
   browserOpenSeq: 0,
+  terminalOpenSeq: 0,
   browserAutoOpen: false,
   screenshotHotkey: true,
   closeToTray: true,
