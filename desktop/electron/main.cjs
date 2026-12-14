@@ -17,6 +17,7 @@ const {
   Tray,
 } = require("electron");
 const { spawn, fork } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
 const https = require("node:https");
@@ -274,9 +275,15 @@ function startHarnessServer() {
       for (const line of text.split(/\r?\n/)) pushServerStderr(line);
     });
   pushServerStderr(`spawned server pid=${server.pid} args=${args.join(" ")}`);
-  if (server.stdout)
+  if (server.stdout) {
+    // StringDecoder across chunks: Buffer.toString per chunk corrupts
+    // any multibyte (CJK) character split at a pipe-chunk boundary
+    // into replacement glyphs — at streaming rates that peppered the
+    // transcript with garbled stretches. The decoder holds partial
+    // sequences until the continuation bytes arrive.
+    const decoder = new StringDecoder("utf8");
     server.stdout.on("data", (d) => {
-      serverLineBuf += d.toString("utf8");
+      serverLineBuf += decoder.write(d);
       let nl;
       while ((nl = serverLineBuf.indexOf("\n")) >= 0) {
         const line = serverLineBuf.slice(0, nl).trim();
@@ -285,6 +292,7 @@ function startHarnessServer() {
         sendToRenderer("server:message", line);
       }
     });
+  }
   const child = server;
   if (serverAliveTimer) clearTimeout(serverAliveTimer);
   serverAliveTimer = setTimeout(() => {

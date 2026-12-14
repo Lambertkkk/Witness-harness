@@ -28,7 +28,10 @@ const KIND_CLASS: Record<HighlightKind, string> = {
   fn: "text-[var(--code-fn)]",
 };
 export function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [wrap, setWrap] = useState(false);
+  // Prose-in-code-fence (lang text/empty) wraps by default: long
+  // lines otherwise clip at the right edge with only an overlay
+  // horizontal scrollbar as a clue. Real code keeps exact columns.
+  const [wrap, setWrap] = useState(() => lang === "" || lang === "text");
   const lines = useMemo(() => highlightCode(code, lang), [code, lang]);
   const showGutter = lines.length > 1;
 

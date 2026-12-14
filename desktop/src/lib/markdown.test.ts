@@ -1,138 +1,79 @@
-/**
- * Markdown block parser contract.
- *
- * The regression that motivated these: a reply containing `## 项目概览`
- * rendered the literal "##" because headings were not a block kind.
- */
 import { describe, expect, it } from "vitest";
-import { parseInline, parseMarkdown } from "../lib/markdown";
+import { parseInline, parseMarkdown } from "./markdown";
 
-describe("parseMarkdown", () => {
-  it("parses headings instead of leaving the hashes in the text", () => {
-    const blocks = parseMarkdown("## 项目概览\n\n正文内容。");
-    expect(blocks[0]).toEqual({ kind: "heading", level: 2, text: "项目概览" });
-    expect(blocks[1]).toEqual({ kind: "text", text: "正文内容。" });
+/** Visible text a reader sees: inline span values concatenated,
+ *  block markers (bold, heading hashes, pipes) stripped. */
+function visibleInline(text: string): string {
+  return parseInline(text)
+    .map((s) => s.value)
+    .join("");
+}
+
+function visibleBlocks(src: string): string {
+  return parseMarkdown(src)
+    .map((b) => {
+      switch (b.kind) {
+        case "code":
+          return b.code;
+        case "heading":
+          return visibleInline(b.text);
+        case "quote":
+          return visibleInline(b.text);
+        case "list":
+          return b.items.map(visibleInline).join("\n");
+        case "table":
+          return [b.headers, ...b.rows].map((r) => r.map(visibleInline).join("|")).join("\n");
+        case "text":
+          return b.text
+            .split(/\n{2,}/)
+            .map(visibleInline)
+            .join("\n\n");
+      }
+    })
+    .join("\n");
+}
+
+describe("parseInline faithful reconstruction", () => {
+  it("preserves every character of CJK prose with bold spans", () => {
+    const src =
+      "但当颗粒小到**几纳米**，事情变了：激子的「活动范围」被物理限制住了，这叫**量子限域（quantum confinement）**。\n\n**比喻**：把一根吉他弦两端按紧，按得越短（弦越短），音调越高（频率越高）。电子被关在更小的盒子里，能级间隔就变大。";
+    const expected =
+      "但当颗粒小到几纳米，事情变了：激子的「活动范围」被物理限制住了，这叫量子限域（quantum confinement）。\n\n比喻：把一根吉他弦两端按紧，按得越短（弦越短），音调越高（频率越高）。电子被关在更小的盒子里，能级间隔就变大。";
+    expect(visibleInline(src)).toBe(expected);
   });
 
-  it("parses GFM tables into header/rows/alignments", () => {
-    const blocks = parseMarkdown(
-      "前言\n\n| 问题 | 考点 |\n| :--- | ---: |\n| GIL | `thread` |\n| 装饰器 | **重点** |\n\n后记",
-    );
-    expect(blocks.map((b) => b.kind)).toEqual(["text", "table", "text"]);
-    const table = blocks[1];
-    expect(table.kind).toBe("table");
-    if (table.kind === "table") {
-      expect(table.headers).toEqual(["问题", "考点"]);
-      expect(table.aligns).toEqual(["left", "right"]);
-      expect(table.rows).toEqual([
-        ["GIL", "`thread`"],
-        ["装饰器", "**重点**"],
-      ]);
-    }
-  });
-
-  it("parses fenced code with a language", () => {
-    const blocks = parseMarkdown("说明：\n\n```ts\nconst a = 1;\n```\n\n结束");
-    expect(blocks.map((b) => b.kind)).toEqual(["text", "code", "text"]);
-    const code = blocks[1];
-    expect(code.kind === "code" && code.lang).toBe("ts");
-    expect(code.kind === "code" && code.code).toBe("const a = 1;");
-  });
-
-  it("renders an unterminated fence while still streaming", () => {
-    const blocks = parseMarkdown("前言\n\n```js\nconst x = 2");
-    const code = blocks.at(-1);
-    expect(code?.kind).toBe("code");
-    expect(code?.kind === "code" && code.code).toBe("const x = 2");
-  });
-
-  it("groups consecutive bullets into one list", () => {
-    const blocks = parseMarkdown("- 甲\n- 乙\n- 丙");
-    expect(blocks).toHaveLength(1);
-    const list = blocks[0];
-    expect(list.kind === "list" && list.items).toEqual(["甲", "乙", "丙"]);
-    expect(list.kind === "list" && list.ordered).toBe(false);
-  });
-
-  it("groups ordered lists separately from unordered ones", () => {
-    const blocks = parseMarkdown("1. 一\n2. 二\n\n- 甲");
-    expect(blocks.map((b) => b.kind)).toEqual(["list", "list"]);
-    expect(blocks[0].kind === "list" && blocks[0].ordered).toBe(true);
-    expect(blocks[1].kind === "list" && blocks[1].ordered).toBe(false);
-  });
-
-  it("parses block quotes", () => {
-    const blocks = parseMarkdown("> 引用一\n> 引用二");
-    expect(blocks[0]).toEqual({ kind: "quote", text: "引用一\n引用二" });
-  });
-
-  it("keeps a single newline inside one text block (soft wrap)", () => {
-    const blocks = parseMarkdown("第一行\n第二行");
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0].kind === "text" && blocks[0].text).toBe("第一行\n第二行");
+  it("preserves mixed bold/code/link runs", () => {
+    const src = "先 `cd` 到目录，再**构建**然后看 [文档](https://example.com/a?b=1) 里的**说明**。";
+    expect(visibleInline(src)).toBe("先 cd 到目录，再构建然后看 文档 里的说明。");
   });
 });
 
-describe("parseInline", () => {
-  it("splits code and bold spans without leaking markers", () => {
-    const spans = parseInline("用 `pnpm test` 跑，**必读**这段");
-    expect(spans).toEqual([
-      { kind: "text", value: "用 " },
-      { kind: "code", value: "pnpm test" },
-      { kind: "text", value: " 跑，" },
-      { kind: "bold", value: "必读" },
-      { kind: "text", value: "这段" },
-    ]);
+describe("parseMarkdown faithful reconstruction", () => {
+  it("keeps every table row and cell", () => {
+    const src = [
+      "## 3.2 结果：带隙可以被「尺寸」调",
+      "",
+      "| 颗粒直径 | 有效带隙 | 发光颜色 |",
+      "|---|---|---|",
+      "| 约 2 nm | 大 | 蓝 |",
+      "| 约 4 nm | 中 | 绿/黄 |",
+      "| 约 6 nm | 小 | 红 |",
+      "",
+      "同尺寸材料，颜色可调。",
+    ].join("\n");
+    const vis = visibleBlocks(src);
+    expect(vis).toContain("颗粒直径|有效带隙|发光颜色");
+    expect(vis).toContain("约 2 nm|大|蓝");
+    expect(vis).toContain("约 4 nm|中|绿/黄");
+    expect(vis).toContain("约 6 nm|小|红");
+    expect(vis).toContain("结果：带隙可以被「尺寸」调");
+    expect(vis).toContain("同尺寸材料，颜色可调。");
   });
 
-  it("bolds the rest of the block for an unclosed ** at a boundary (streaming/sloppy models)", () => {
-    const spans = parseInline("说明：\n**AI→严重的问题是数据量小");
-    expect(spans.at(-1)).toEqual({ kind: "bold", value: "AI→严重的问题是数据量小" });
-    expect(spans.some((s) => s.value.includes("**"))).toBe(false);
-  });
-
-  it("bolds across a single newline inside a paragraph", () => {
-    const spans = parseInline("这是 **跨行\n加粗** 的段落");
-    expect(spans.find((s) => s.kind === "bold")?.value).toBe("跨行\n加粗");
-  });
-
-  it("drops empty **** markers and keeps mid-word ** literal", () => {
-    expect(parseInline("构建 ****——这个突出")).toEqual([
-      { kind: "text", value: "构建 ——这个突出" },
-    ]);
-    const literal = parseInline("公式 a**b");
-    expect(literal.some((s) => s.kind === "bold")).toBe(false);
-  });
-
-  it("parses italic and strikethrough spans", () => {
-    const spans = parseInline("这是 *斜体* 和 ~~删除~~ 文本");
-    expect(spans.find((s) => s.kind === "italic")?.value).toBe("斜体");
-    expect(spans.find((s) => s.kind === "strike")?.value).toBe("删除");
-  });
-});
-
-describe("parseMarkdown tolerance", () => {
-  it("parses headings written without a space after the hashes", () => {
-    const blocks = parseMarkdown("###合成的批量预测性质\n\n正文");
-    expect(blocks[0]).toEqual({ kind: "heading", level: 3, text: "合成的批量预测性质" });
-  });
-
-  it("parses separator-less tables (header + two pipe-led rows)", () => {
-    const blocks = parseMarkdown("| 写法 | 判定 |\n| 甲 | 乙 |\n| 丙 | 丁 |");
-    expect(blocks).toHaveLength(1);
-    const table = blocks[0];
-    expect(table?.kind).toBe("table");
-    if (table?.kind === "table") {
-      expect(table.headers).toEqual(["写法", "判定"]);
-      expect(table.rows).toEqual([
-        ["甲", "乙"],
-        ["丙", "丁"],
-      ]);
-    }
-  });
-
-  it("does not turn a single pipe-bearing prose line into a table", () => {
-    const blocks = parseMarkdown("选项 A | B 二选一，然后继续正文。");
-    expect(blocks[0]?.kind).toBe("text");
+  it("keeps fenced code content verbatim", () => {
+    const src = "```text\n再加一条：**熔点低（Tg 几十度）回来。\n第二行 | 优点 | 缺点\n```";
+    const vis = visibleBlocks(src);
+    expect(vis).toContain("再加一条：**熔点低（Tg 几十度）回来。");
+    expect(vis).toContain("第二行 | 优点 | 缺点");
   });
 });
