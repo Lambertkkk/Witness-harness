@@ -559,6 +559,32 @@ function isReplayOld(at: number): boolean {
 }
 
 /**
+ * Absolute deliverable paths mentioned in assistant prose. Files
+ * written via bash/cp (or to directories outside the session
+ * workspace) never produce a files node, so without this the turn
+ * ends with the path as dead inline-code text and nothing to
+ * preview. The render loop turns these into a card under the
+ * message (deduped against real files nodes in the same turn).
+ */
+function proseDeliverablePaths(text: string): string[] {
+  const re = /(?:[A-Za-z]:\\[^\s`"'<>|]+|\\\\[^\s`"'<>|]+)/g;
+  const out = new Set<string>();
+  for (const m of text.matchAll(re)) {
+    const p = m[0].replace(/[。.,;:：、)）\]]+$/, "");
+    if (p && isDeliverablePath(p)) out.add(p);
+  }
+  return [...out];
+}
+
+function sameFilePath(a: string, b: string): boolean {
+  const norm = (p: string) =>
+    p.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  const na = norm(a);
+  const nb = norm(b);
+  return na === nb || na.endsWith("/" + nb) || nb.endsWith("/" + na);
+}
+
+/**
  * Render the timeline, collapsing long consecutive runs of tool/thinking
  * activity into one counting header row (click to expand the rows).
  */
@@ -698,6 +724,36 @@ function renderItems(
         <NodeView node={node} onRetry={retryLast} />
       </motion.div>,
     );
+    // Prose-mentioned deliverables (bash-written files, cross-workspace
+    // paths) get a previewable card under the message when no real
+    // files node in this turn segment already covers the path.
+    if (node.kind === "assistant") {
+      const prosePaths = proseDeliverablePaths(node.text);
+      if (prosePaths.length) {
+        const covered: string[] = [];
+        for (let j = i + 1; j < nodes.length; j++) {
+          const nd = nodes[j]!;
+          if (nd.kind === "user") break;
+          if (nd.kind === "files") covered.push(...nd.paths);
+        }
+        const extra = prosePaths.filter(
+          (p) => !covered.some((c) => sameFilePath(p, c)),
+        );
+        if (extra.length) {
+          items.push(
+            <motion.div
+              key={`${node.key}-prose-files`}
+              initial={noEnter(node.at) ? false : { opacity: 0 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+              className="-my-1"
+            >
+              <FilesCardList paths={extra} />
+            </motion.div>,
+          );
+        }
+      }
+    }
     i++;
   }
   return items;
