@@ -277,12 +277,15 @@ export function FilesCardList({
   const visible = expanded ? ordered : deliverables;
   const hiddenCount = ordered.length - visible.length;
   return (
-    <div className="flex w-full max-w-3xl flex-col gap-1.5">
+    // mt-3 restores breathing room after the preceding message's
+    // actions row, whose -mb-3 pull otherwise cancels the column
+    // gap and glues the card stack to the timestamp line.
+    <div className="mt-3 flex w-full max-w-3xl flex-col gap-2.5">
       {visible.map((path) => (
         <FileRow key={path} path={path} />
       ))}
       {stats && deliverables.length > 0 && (
-        <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-3 py-2">
+        <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-elevated)] px-3 py-2.5">
           <span className="grid h-6 w-6 shrink-0 place-items-center rounded-[var(--radius-chip)] border border-[var(--color-line)] bg-[var(--color-canvas)] text-[var(--color-secondary)]">
             <PlusCircle size={14} strokeWidth={1.5} aria-hidden />
           </span>

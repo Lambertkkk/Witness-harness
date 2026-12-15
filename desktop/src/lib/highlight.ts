@@ -29,8 +29,23 @@ const LITERALS = new Set(["true", "false", "null", "undefined", "NaN", "Infinity
 
 const HASH_COMMENT_LANGS = new Set(["py", "python", "sh", "bash", "zsh", "yml", "yaml", "toml", "rb", "ruby"]);
 
-const NUMBER_RE = /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)/;
-const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*/;
+// Sticky (`y`): exec at lastIndex instead of exec(slice(i)). The slice
+// copied the rest of the block per token — O(n²) on large fenced
+// blocks, which froze the renderer while a switched session's
+// history mounted.
+const NUMBER_RE = /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)/y;
+const IDENT_RE = /[A-Za-z_$][A-Za-z0-9_$]*/y;
+
+/** True when the `//` at `i` is preceded by `<scheme>:` (a URL, not a comment). */
+function precededByScheme(src: string, i: number): boolean {
+  let j = i - 1;
+  if (src[j] !== ":") return false;
+  j--;
+  const end = j;
+  while (j >= 0 && /[A-Za-z0-9+.-]/.test(src[j]!)) j--;
+  // Scheme spans j+1..end and must start with a letter.
+  return end > j && /[A-Za-z]/.test(src[j + 1] ?? "");
+}
 
 export function highlightCode(code: string, lang = ""): HighlightSegment[][] {
   const src = code.replace(/\n$/, "");
@@ -69,8 +84,7 @@ export function highlightCode(code: string, lang = ""): HighlightSegment[][] {
     // Line comments. A "//" immediately after a scheme ("https://")
     // is an unquoted URL, not a comment opener.
     const isSlashSlash = src.startsWith("//", i);
-    const afterScheme =
-      isSlashSlash && /[A-Za-z][A-Za-z0-9+.-]*:$/.test(src.slice(0, i));
+    const afterScheme = isSlashSlash && precededByScheme(src, i);
     if ((isSlashSlash && !afterScheme) || (hashComments && ch === "#")) {
       const nl = src.indexOf("\n", i);
       const stop = nl === -1 ? src.length : nl;
@@ -103,7 +117,8 @@ export function highlightCode(code: string, lang = ""): HighlightSegment[][] {
 
     // Numbers.
     if (ch >= "0" && ch <= "9") {
-      const m = NUMBER_RE.exec(src.slice(i));
+      NUMBER_RE.lastIndex = i;
+      const m = NUMBER_RE.exec(src);
       if (m) {
         push(m[0], "number");
         i += m[0].length;
@@ -113,7 +128,8 @@ export function highlightCode(code: string, lang = ""): HighlightSegment[][] {
 
     // Identifiers: keyword / literal / function-call-or-type / plain.
     if (/[A-Za-z_$]/.test(ch)) {
-      const m = IDENT_RE.exec(src.slice(i));
+      IDENT_RE.lastIndex = i;
+      const m = IDENT_RE.exec(src);
       if (m) {
         const word = m[0];
         let kind: HighlightKind = "plain";

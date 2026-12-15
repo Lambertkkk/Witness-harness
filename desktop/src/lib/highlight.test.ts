@@ -37,4 +37,17 @@ describe("highlightCode token boundaries", () => {
     const segs = flat("/* hello */ const x = 1;");
     expect(segs.find((s) => s.text.includes("hello"))?.kind).toBe("comment");
   });
+
+  it("handles a large fenced block without quadratic blow-up", () => {
+    // Regression: tokenizing via exec(slice(i)) copied/scanned the
+    // remaining block per token, freezing session switches whose
+    // history contained large code blocks. The 5s vitest timeout
+    // is the (generous) bound; linear scanning finishes in ms.
+    const line = "const value123 = computeSomething(argument456, \"text789\"); // note012\n";
+    const src = line.repeat(3000);
+    const lines = highlightCode(src, "ts");
+    expect(lines.length).toBeGreaterThan(1000);
+    expect(lines.flat().some((s) => s.kind === "keyword" && s.text === "const")).toBe(true);
+    expect(lines.flat().some((s) => s.kind === "comment")).toBe(true);
+  });
 });

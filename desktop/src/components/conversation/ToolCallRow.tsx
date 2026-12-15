@@ -28,6 +28,11 @@ const VERBS: Record<string, string> = {
   browser_eval: "执行页面脚本",
   browser_screenshot: "页面截图",
   browser_history: "浏览器历史",
+  explore: "委派探索",
+  subagent: "委派子 Agent",
+  send_message: "给子 Agent 发消息",
+  interrupt_agent: "中断子 Agent",
+  list_agents: "查看子 Agent",
   computer_screenshot: "屏幕截图",
   computer_click: "点击屏幕",
   computer_move: "移动鼠标",
@@ -77,6 +82,21 @@ export function summarizeArgs(name: string, args: string): string {
       return truncate([str(parsed["pattern"]), base(str(parsed["path"]))].filter(Boolean).join(" "));
     case "list_dir":
       return truncate(base(str(parsed["path"])));
+    case "explore":
+      return truncate(str(parsed["objective"]).split(/\r?\n/)[0] ?? "");
+    case "subagent": {
+      const mode = str(parsed["mode"]);
+      const bg = parsed["run_in_background"] === true ? "（后台）" : "";
+      const fork = mode === "fork" ? "（fork）" : "";
+      const label = str(parsed["description"]) || str(parsed["prompt"]).split(/\r?\n/)[0] || "";
+      return truncate(`${label}${fork}${bg}`);
+    }
+    case "send_message":
+      return truncate(str(parsed["message"]).split(/\r?\n/)[0] ?? "");
+    case "interrupt_agent":
+      return truncate(str(parsed["agent_id"]));
+    case "list_agents":
+      return truncate(str(parsed["scope"]) || "children");
     default: {
       const first = Object.values(parsed).find((v) => typeof v === "string") ?? "";
       return truncate(typeof first === "string" ? first : "");

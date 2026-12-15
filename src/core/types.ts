@@ -270,12 +270,15 @@ export type StreamEvent =
     }
   /** Non-fatal informational notice (e.g. a capability was downgraded). */
   | { type: "notice"; level: "info" | "warn"; message: string }
-  /** Explore sub-agent heartbeat: one line in the TUI (ADR 0015). */
+  /** Sub-agent heartbeat: one line in the TUI (ADR 0015 explore;
+   *  general subagent runs reuse it with subagentId/description). */
   | {
       type: "subagent_progress";
       objective: string;
       filesRead: number;
       steps: number;
+      subagentId?: string;
+      description?: string;
     }
   /** Explore sub-agent finished; `answer` is its structured conclusion. */
   | {
@@ -285,6 +288,23 @@ export type StreamEvent =
       filesRead: number;
       steps: number;
       ok: boolean;
+    }
+  /** General subagent (spawn/fork delegation) started. Display only. */
+  | {
+      type: "subagent_start";
+      subagentId: string;
+      description: string;
+      mode: "spawn" | "fork";
+      background: boolean;
+    }
+  /** General subagent run settled (foreground result or background end). */
+  | {
+      type: "subagent_settled";
+      subagentId: string;
+      description: string;
+      ok: boolean;
+      reason: string;
+      steps: number;
     }
   /** Verification command is in progress (ADR 0033). */
   | { type: "verification_start"; command: string; kind: "gate" | "diagnostic" }
@@ -468,6 +488,12 @@ export type Config = {
   maxRunTokens?: number;
   /** Hard ceiling on estimated USD spend for one user input (0 = unlimited). */
   maxRunCostUsd?: number;
+  /**
+   * Absolute subagent delegation depth (DSH-style): the top-level
+   * agent is depth 0; 1 (default) lets it spawn depth-1 children
+   * that cannot delegate further. 0 disables delegation entirely.
+   */
+  subagentMaxDepth?: number;
 };
 
 export type ApprovalDecision =

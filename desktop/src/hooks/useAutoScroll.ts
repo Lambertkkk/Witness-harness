@@ -52,5 +52,16 @@ export function useAutoScroll<T extends HTMLElement>(deps: unknown[]) {
     setAtBottom(true);
   }, []);
 
-  return { ref, atBottom, onScroll, scrollToBottom };
+  /**
+   * Re-arm pinning for a fresh container/session. Without this a
+   * session switch inherits the previous session's atBottom=false:
+   * the new transcript mounts at scrollTop 0, which both shows the
+   * wrong end and trips the history sentinel into auto-loading
+   * every older page during the switch.
+   */
+  const reset = useCallback(() => {
+    setAtBottom(true);
+  }, []);
+
+  return { ref, atBottom, onScroll, scrollToBottom, reset };
 }

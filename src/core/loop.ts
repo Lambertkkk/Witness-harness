@@ -21,7 +21,17 @@ import { ContextManager, LoopDetector } from "./compression.js";
 import { UsageTracker } from "./usage.js";
 import { buildTools, toolSummary } from "../tools/index.js";
 import type { BrowserControlFn } from "../tools/browser.js";
-import { buildExploreSubagentTool } from "../tools/subagent.js";
+import {
+  buildExploreSubagentTool,
+  buildSubagentTool,
+  buildSubagentControlTools,
+} from "../tools/subagent.js";
+import {
+  SubagentRegistry,
+  formatSettlementNotice,
+  resolveSubagentMaxDepth,
+  type SubagentHost,
+} from "./subagent.js";
 import { makeToolContext, finalizeResult, confinePath } from "../tools/helpers.js";
 import { redactSecrets } from "../tools/env.js";
 import { ShadowRepo, writeShadowMarker } from "./checkpoint.js";
@@ -157,6 +167,12 @@ export class AgentLoop {
   private snapshotPromise: Promise<string | undefined> | null = null;
   private maxSteps: number;
   private allowAutoContinue: boolean;
+  /** Built delegation host handed to subagent tools (ADR 0050). */
+  readonly subagentHost: SubagentHost;
+  /** Current turn id for child-approval bridging (see constructor). */
+  private approvalTurnId = "";
+  /** Background-child settlement notices awaiting the next step. */
+  private subagentNotices: string[] = [];
   /** ADR 0047: post-edit diagnostics run at most once every 10 seconds. */
   private lastDiagnosticAt = 0;
 
@@ -211,6 +227,11 @@ export class AgentLoop {
       /** Expert mode: append the expert prompt section (prompt-only
        *  difference from minimal mode; tools/permissions unchanged). */
       expert?: boolean;
+      /** Delegation depth of THIS loop (0 = top-level). */
+      subagentDepth?: number;
+      /** Delegation host override (desktop passes its persistent
+       *  registry + approval bridge; absent = loop-local defaults). */
+      subagentHost?: SubagentHost;
     } = {},
   ) {
     this.maxSteps = opts.maxSteps ?? MAX_STEPS;
@@ -231,6 +252,49 @@ export class AgentLoop {
           "内置联网工具需要思考模式，当前已关闭，本轮不会联网。用 /think on 开启后再试。",
       });
     };
+    // Delegation host (ADR 0050): child loops inherit this loop's
+    // adapter/browser/computer surface and extra tools. The default
+    // approval bridge forwards to the CURRENT run's answerer with
+    // this loop's turn id (hosts key stale-approval guards on it;
+    // a child's own turn ids would be rejected as stale). The
+    // desktop LiveSession overrides it (and the registry) so
+    // approvals surface as cards in the parent session and
+    // continuable children survive across turns.
+    const providedHost = opts.subagentHost;
+    this.subagentHost = {
+      ...providedHost,
+      adapter: opts.adapter ?? providedHost?.adapter,
+      browserControl: opts.browserControl ?? providedHost?.browserControl,
+      computer: opts.computer ?? providedHost?.computer,
+      extraTools: providedHost?.extraTools ?? extraTools,
+      depth: opts.subagentDepth ?? providedHost?.depth ?? 0,
+      maxDepth: providedHost?.maxDepth ?? resolveSubagentMaxDepth(cfg),
+      rootSessionId: providedHost?.rootSessionId ?? (session.id as string),
+      askApproval:
+        providedHost?.askApproval ??
+        ((child, callId, name, reason, o) =>
+          this.currentInput
+            ? this.currentInput.askApproval(
+                callId,
+                name,
+                `[子Agent「${child.description}」] ${reason}`,
+                { ...o, turnId: this.approvalTurnId || o?.turnId },
+              )
+            : Promise.resolve({
+                decision: "decline",
+                feedback: "当前没有活动的运行，子 Agent 审批被拒绝。",
+              } as ApprovalAnswer)),
+      registry:
+        providedHost?.registry ??
+        new SubagentRegistry({
+          onSettled: (entry) => {
+            this.subagentNotices.push(formatSettlementNotice(entry));
+          },
+          onChildMessage: (entry, message) => {
+            this.subagentNotices.push(`[子Agent ${entry.id} 发来消息]\n${message}`);
+          },
+        }),
+    };
     this.tools = opts.tools
       ? [...opts.tools, ...extraTools]
       : [
@@ -239,11 +303,17 @@ export class AgentLoop {
             browserControl: opts.browserControl,
             computer: opts.computer,
           }),
-          // ADR 0015: only the TOP-level agent may dispatch sub-agents
-          // (allowSubagent defaults to true). Child loops pass false -> no recursion.
+          // ADR 0015/0050: delegation tools (explore + general
+          // subagent + continuable controls). The depth cap is
+          // enforced per call in the tools themselves, so child
+          // loops still carry them but get an error result.
           ...(opts.allowSubagent === false
             ? []
-            : [buildExploreSubagentTool(cfg, session)]),
+            : [
+                buildExploreSubagentTool(cfg, session, this.subagentHost),
+                buildSubagentTool(cfg, session, this.subagentHost),
+                ...buildSubagentControlTools(cfg, session, this.subagentHost),
+              ]),
           ...extraTools,
         ];
     // Prefix-cache stability: the tool-definition block is part of the
@@ -323,6 +393,14 @@ export class AgentLoop {
   }
 
   async run(input: RunInput): Promise<RunResult> {
+    // Background-child settlement notices drain as steering at the
+    // next step boundary (only for loop-local registries; the
+    // desktop host delivers them via its own session wake path).
+    const hostSteering = input.steering;
+    input = {
+      ...input,
+      steering: () => hostSteering?.() ?? this.subagentNotices.shift(),
+    };
     this.currentInput = input;
     this.createdFiles.clear(); // per-run visibility, not persisted history
     this.modifiedFiles.clear();
@@ -356,6 +434,7 @@ export class AgentLoop {
 
         const turnId = this.session.newTurnId();
         activeTurnId = turnId;
+        this.approvalTurnId = turnId;
         this.snapshotPromise = null;
         this.session.append({
           type: "turn/start",
@@ -1061,7 +1140,7 @@ export class AgentLoop {
       // 否则没人应答的确认会在 5 分钟后被算成「工具超时」，把长任务拖死
       // （真实会话 seq 73-74：等确认 → 300s 超时 → 模型误判 bash 环境坏了）。
       const timeoutMs =
-        c.name === "explore"
+        c.name === "explore" || c.name === "subagent"
           ? Math.max(this.cfg.toolTimeoutMs, 10 * 60_000)
           : this.cfg.toolTimeoutMs;
       let remaining = timeoutMs;

@@ -12,6 +12,12 @@ import type {
 import { asSessionId } from "../core/types.js";
 import { Session } from "../core/session.js";
 import { AgentLoop } from "../core/loop.js";
+import {
+  SubagentRegistry,
+  formatSettlementNotice,
+  type SubagentEntry,
+  type SubagentHost,
+} from "../core/subagent.js";
 import { applyProfile, PROVIDERS, switchProvider } from "../core/config.js";
 import type { Provider } from "../core/types.js";
 import { DeepSeekAdapter } from "../llm/deepseek.js";
@@ -129,6 +135,8 @@ export class LiveSession {
     { resolve: (v: unknown) => void; timer: ReturnType<typeof setTimeout> }
   >();
   private approvalPolicy?: ApprovalPolicy;
+  /** Continuable sub-agents owned by this session (ADR 0050). */
+  private subagentRegistry?: SubagentRegistry;
   private steerQueue: string[] = [];
   private followQueue: Array<{ text: string; attachments?: ContentBlock[] }> = [];
   private seq = 0;
@@ -299,6 +307,20 @@ export class LiveSession {
           : new DeepSeekAdapter(this.cfg);
     }
 
+    const subagentHost: SubagentHost = {
+      registry: this.subagentRegistryForHost(),
+      adapter: this.adapter,
+      browserControl: (op, args) => this.controlBrowser(op, args),
+      computer: supportsComputerUse(this.cfg.provider, this.cfg.model),
+      extraTools: this.extraTools,
+      rootSessionId: this.id,
+      askApproval: (child, callId, name, reason, o) =>
+        this.askApproval(callId, name, `[子Agent「${child.description}」] ${reason}`, {
+          ...o,
+          turnId: this.currentTurnId || o?.turnId,
+        }),
+    };
+
     const loop = new AgentLoop(
       this.cfg,
       this.session,
@@ -321,6 +343,7 @@ export class LiveSession {
         // known pre-1214 builds (V4-Pro/legacy) don't get the surface.
         computer: supportsComputerUse(this.cfg.provider, this.cfg.model),
         expert: this.expertMode,
+        subagentHost,
       },
     );
 
@@ -429,7 +452,40 @@ export class LiveSession {
     });
   }
 
+  /** Persistent continuable-subagent registry for this session. */
+  private subagentRegistryForHost(): SubagentRegistry {
+    return (this.subagentRegistry ??= new SubagentRegistry({
+      onSettled: (entry) =>
+        this.deliverSubagentNotice(formatSettlementNotice(entry), entry.description),
+      onChildMessage: (entry, message) =>
+        this.deliverSubagentNotice(`[子Agent ${entry.id} 发来消息]\n${message}`, entry.description),
+      askApproval: (child, callId, name, reason, o) =>
+        this.askApproval(callId, name, `[子Agent「${child.description}」] ${reason}`, {
+          ...o,
+          turnId: this.currentTurnId || o?.turnId,
+        }),
+    }));
+  }
+
+  /**
+   * Wake this session with a background-child notice: steer at the
+   * next step boundary while running, otherwise start a turn so
+   * the model sees the settlement (DSH continuable semantics).
+   * Aborts from cancel() suppress the wake (abortRoot marks them).
+   */
+  private deliverSubagentNotice(text: string, description: string): void {
+    this.notify("session/update", {
+      update: { type: "notice", level: "info", message: `子Agent「${description}」有新进展` },
+    });
+    if (this.running) {
+      this.steerQueue.push(text);
+    } else {
+      void this.prompt(text).catch(() => {});
+    }
+  }
+
   cancel(): void {
+    this.subagentRegistry?.abortRoot(this.id);
     this.controller?.abort();
     this.rejectAllApprovals("cancelled");
     this.rejectAllBrowser("cancelled");

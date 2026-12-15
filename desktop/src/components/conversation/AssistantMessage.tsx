@@ -19,7 +19,7 @@ export const AssistantMessage = memo(
     onBranch?: () => void;
   }) {
     return (
-      <div className="group/msg flex w-full max-w-3xl flex-col gap-0.5">
+      <div className="group/msg flex w-full max-w-3xl flex-col gap-1.5">
         {/* Assistant prose is bare text on the canvas — no card, no border.
             User messages keep the block skin; that asymmetry is the hierarchy. */}
         <div className="text-[length:var(--font-size-prose)] leading-[var(--line-height-prose)] text-[var(--color-primary)]">

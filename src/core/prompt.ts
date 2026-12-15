@@ -263,6 +263,24 @@ export function buildSystemPrompt(
     { order: 100, name: "style", text: style },
     { order: 200, name: "rules", text: rules },
     { order: 250, name: "model-tuning", text: modelTuning },
+    // ADR 0050: delegation guidance, present only when the toolset
+    // actually carries the subagent tool (keeps other prefixes stable).
+    ...(tools.some((t) => t.name === "subagent")
+      ? [
+          {
+            order: 260,
+            name: "subagent",
+            text: [
+              "## 子 Agent 委派",
+              "- 相互独立的任务在同一轮并行发起多个 subagent 调用（spawn），不要串行等待；任务依赖父对话已完成的内容时用 fork。",
+              "- 给 spawn 的 prompt 必须自足（背景、约束、验收标准）；子 Agent 只回最终结果，中间步骤你看不到。",
+              "- 下一步不依赖结果时用 run_in_background 后台启动并继续你的工作，结束通知会自动到达；依赖结果时才用前台等待。",
+              "- 并行子 Agent 共享工作区：给它们划分互不重叠的文件范围，避免同时改同一文件。",
+              "- 只读调研优先用 explore（结构化摘要）；需要动手改/执行才用 subagent。",
+            ].join("\n"),
+          },
+        ]
+      : []),
     { order: 300, name: "instructions", text: instructionSection },
     // Expert mode: rendered only when the client selected it for this
     // session; minimal mode (default) is byte-identical to before.

@@ -468,6 +468,13 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
         process.env.HARNESS_MAX_VERIFY_RETRIES,
       2,
     ),
+    // DSH-style delegation depth (default 1: children cannot delegate
+    // further). Clamped to a sane 0..3 range at the tool boundary.
+    subagentMaxDepth: num(
+      overrides.subagentMaxDepth?.toString() ??
+        process.env.HARNESS_SUBAGENT_MAX_DEPTH,
+      1,
+    ),
   };
 }
 

@@ -194,6 +194,8 @@ export function parseMarkdown(src: string): MdBlock[] {
   return blocks;
 }
 
+const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/y;
+
 /** Inline spans for a text block: `code`, **bold**, *italic*, ~~strike~~, [links](https://…). */
 export interface InlineSpan {
   kind: "text" | "code" | "bold" | "italic" | "strike" | "link";
@@ -237,7 +239,11 @@ export function parseInline(text: string): InlineSpan[] {
     }
 
     if (ch === "[") {
-      const m = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/.exec(text.slice(i));
+      // Sticky exec at i instead of exec(slice(i)): the slice copied
+      // the remaining paragraph per `[` (O(n²) on long tool/markdown
+      // text rendered during a session switch).
+      LINK_RE.lastIndex = i;
+      const m = LINK_RE.exec(text);
       if (m) {
         flushText();
         out.push({ kind: "link", value: m[1] ?? "", href: m[2] ?? "" });

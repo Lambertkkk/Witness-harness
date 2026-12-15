@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { FileAttachment, UserNode } from "../../types/harness";
 import { openPreview } from "../../lib/previewBridge";
 import { useHarness } from "../../state/store";
@@ -73,13 +73,19 @@ function SentImage({
   );
 }
 
-export function UserMessage({
-  node,
-  onRetry,
-}: {
-  node: UserNode;
-  onRetry?: () => void;
-}) {
+// Memoized by node identity (like AssistantMessage): the transcript
+// root re-renders on every streamed token, and whether a user bubble
+// (image thumbs included) re-renders too used to depend on reducer
+// object identity alone. Session cwd is immutable within a session
+// and nodes are cleared on switch, so the identity compare is safe.
+export const UserMessage = memo(
+  function UserMessage({
+    node,
+    onRetry,
+  }: {
+    node: UserNode;
+    onRetry?: () => void;
+  }) {
   const { state } = useHarness();
   const cwd = state.activeId ? state.sessions[state.activeId]?.cwd : undefined;
   const images = node.attachments.filter((a) => a.kind === "image");
@@ -112,4 +118,6 @@ export function UserMessage({
       <MessageActions text={node.text} onRetry={onRetry} at={node.at} />
     </div>
   );
-}
+  },
+  (a, b) => a.node === b.node,
+);

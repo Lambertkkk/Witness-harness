@@ -1,8 +1,15 @@
 import { ArrowDown, ChevronRight, Lightbulb, LoaderCircle, ShieldCheck } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatElapsed } from "../../lib/format";
+import {
+  TRANSCRIPT_WINDOW,
+  expandedAnchorKey,
+  isBatchArrival,
+  windowStartIndex,
+} from "../../lib/transcriptWindow";
 import { useAutoScroll } from "../../hooks/useAutoScroll";
 import { SCROLL_TO_BOTTOM_EVENT, requestScrollToBottom } from "../../lib/scrollBridge";
 import { useHarness } from "../../state/store";
@@ -20,9 +27,28 @@ import { Welcome } from "../Welcome";
 export function Conversation() {
   const { state, adapter } = useHarness();
   const nodes = state.nodes;
-  const { ref, atBottom, onScroll, scrollToBottom } = useAutoScroll<HTMLDivElement>([
-    nodes,
-  ]);
+  const activeId = state.activeId;
+
+  // Bounded render window (see lib/transcriptWindow): switching to a
+  // session with a long history used to mount EVERY replayed node in
+  // one commit — markdown parsing, code highlighting, image decode
+  // and layout for hundreds of nodes froze the window. Only the
+  // tail window mounts; older nodes expand upward in chunks.
+  const [anchorKey, setAnchorKey] = useState<string | null>(null);
+  const anchorKeyRef = useRef<string | null>(null);
+  anchorKeyRef.current = anchorKey;
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const winStart = windowStartIndex(nodes, anchorKey, TRANSCRIPT_WINDOW);
+  const visibleNodes = useMemo(() => nodes.slice(winStart), [nodes, winStart]);
+  const visibleNodesRef = useRef(visibleNodes);
+  visibleNodesRef.current = visibleNodes;
+  const hasHiddenOlder = winStart > 0;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+
+  const { ref, atBottom, onScroll, scrollToBottom, reset: resetScroll } =
+    useAutoScroll<HTMLDivElement>([visibleNodes]);
   const reduce = useReducedMotion();
 
   const session = state.activeId ? state.sessions[state.activeId] : undefined;
@@ -45,6 +71,42 @@ export function Conversation() {
   }, [resumingRaw, state.activeId]);
   const resuming = resumingRaw && !resumeTimedOut;
   const empty = !loading && !resuming && nodes.length === 0;
+
+  // History-paging bookkeeping: scroll compensation for prepends /
+  // window expansions, and a latch so the top sentinel cannot
+  // cascade-load page after page during a single switch.
+  const restoreHeightRef = useRef<number | null>(null);
+  const pendingExpandRef = useRef(false);
+  const sentinelLatchRef = useRef(false);
+
+  // Session switch: fresh render window, pin-to-bottom re-armed
+  // (the previous session's scrolled-up state made the new
+  // transcript mount at the top and trip the sentinel), sentinel
+  // disarmed until it has been seen out of view, stale scroll
+  // compensation dropped.
+  useEffect(() => {
+    setAnchorKey(null);
+    sentinelLatchRef.current = false;
+    pendingExpandRef.current = false;
+    restoreHeightRef.current = null;
+    resetScroll();
+  }, [activeId, resetScroll]);
+
+  // Scrolled away from the bottom mid-stream: freeze the window top
+  // by anchoring it, so tail-following does not drop the node being
+  // read. Returning to the bottom re-enters tail mode.
+  const prevAtBottomRef = useRef(atBottom);
+  useEffect(() => {
+    const was = prevAtBottomRef.current;
+    prevAtBottomRef.current = atBottom;
+    if (was === atBottom) return;
+    if (atBottom) {
+      setAnchorKey(null);
+    } else {
+      const topKey = visibleNodesRef.current[0]?.key;
+      if (topKey) setAnchorKey(topKey);
+    }
+  }, [atBottom]);
 
   // Stable identity so memoized row components actually bail out
   // during replay/streaming re-renders.
@@ -77,9 +139,20 @@ export function Conversation() {
     [adapter, nodes],
   );
 
+  // Replay batches land in ONE commit, and their nodes carry
+  // `at` = replay time — so isReplayOld() cannot recognise them and
+  // every node mounted with a framer-motion fade-in during a switch
+  // (100+ simultaneous animations = the visible freeze). Suppress
+  // enter animation for batch arrivals; single live nodes animate.
+  const prevVisibleCountRef = useRef(0);
+  const suppressBatch = isBatchArrival(prevVisibleCountRef.current, visibleNodes.length);
+  useEffect(() => {
+    prevVisibleCountRef.current = visibleNodes.length;
+  }, [visibleNodes]);
+
   const items = useMemo(
-    () => renderItems(nodes, retryLast, reduce),
-    [nodes, retryLast, reduce],
+    () => renderItems(visibleNodes, retryLast, reduce, suppressBatch),
+    [visibleNodes, retryLast, reduce, suppressBatch],
   );
 
   // Send = jump to the latest message and stay pinned while it runs,
@@ -94,15 +167,15 @@ export function Conversation() {
   }, [scrollToBottom]);
 
   // History paging: scrolling to the very top (or clicking the
-  // sentinel row) loads the next older page; scroll position is
-  // preserved across the prepend so the reading point doesn't jump.
+  // sentinel row) reveals older content in bounded chunks — first
+  // from the already-loaded nodes (frontend window expansion), then
+  // from the server (next page). Scroll position is preserved
+  // across each reveal so the reading point doesn't jump.
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadingOlderRef = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const restoreHeightRef = useRef<number | null>(null);
-  const nodesLenRef = useRef(nodes.length);
-  nodesLenRef.current = nodes.length;
-  const loadOlder = useCallback(async () => {
+
+  const loadOlderFromServer = useCallback(async () => {
     if (!state.historyHasMore || state.runStartedAt !== null) return;
     // Synchronous in-flight guard: the IntersectionObserver and the
     // sentinel button can both fire before React state updates, and
@@ -113,40 +186,96 @@ export function Conversation() {
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     restoreHeightRef.current = el.scrollHeight;
-    const nodesBefore = nodesLenRef.current;
+    // The prepend lands hidden behind the render window; the
+    // visible change is the follow-up expansion, which is when
+    // scroll compensation must apply (see effect below).
+    pendingExpandRef.current = true;
+    const beforeLen = nodesRef.current.length;
+    const sessionAtStart = activeIdRef.current;
+    const anchorAtStart = anchorKeyRef.current;
     try {
       await adapter.loadOlderHistory?.();
     } finally {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
-      // A failed/no-op load must not leave the compensation marker
-      // armed: the next unrelated nodes change would then jump.
-      if (nodesLenRef.current === nodesBefore) restoreHeightRef.current = null;
+      // Flush the prepend commit so nodesRef reflects it before
+      // deciding whether a page actually landed. pendingExpand
+      // stays true THROUGH the flush: the compensation effect must
+      // skip (and keep its marker) for the hidden prepend commit,
+      // then apply once for the expansion commit below.
+      try {
+        flushSync(() => {});
+      } catch {
+        /* no pending work to flush */
+      }
+      pendingExpandRef.current = false;
+      if (activeIdRef.current === sessionAtStart) {
+        if (nodesRef.current.length > beforeLen) {
+          // Reveal one window chunk of the freshly prepended page.
+          setAnchorKey(expandedAnchorKey(nodesRef.current, anchorAtStart, TRANSCRIPT_WINDOW));
+        } else {
+          // A failed/no-op load must not leave the compensation
+          // marker armed: the next unrelated change would jump.
+          restoreHeightRef.current = null;
+        }
+      }
     }
   }, [adapter, ref, state.historyHasMore, state.runStartedAt]);
 
+  const expandOrLoadOlder = useCallback(async () => {
+    const cur = nodesRef.current;
+    const start = windowStartIndex(cur, anchorKeyRef.current, TRANSCRIPT_WINDOW);
+    if (start > 0) {
+      const el = ref.current;
+      if (el) restoreHeightRef.current = el.scrollHeight;
+      setAnchorKey(expandedAnchorKey(cur, anchorKeyRef.current, TRANSCRIPT_WINDOW));
+      return;
+    }
+    await loadOlderFromServer();
+  }, [ref, loadOlderFromServer]);
+
+  // Scroll compensation for window expansions / page reveals.
+  // Keyed on the RENDERED nodes: frontend-only reveals and server
+  // prepends both change what is mounted above the viewport.
   useEffect(() => {
+    if (pendingExpandRef.current) return;
     const el = ref.current;
     const prev = restoreHeightRef.current;
     if (el && prev !== null) {
       el.scrollTop += el.scrollHeight - prev;
       restoreHeightRef.current = null;
     }
-  }, [nodes, ref]);
+  }, [visibleNodes, ref]);
 
+  // Sentinel auto-load, latch-guarded: it fires only after the
+  // sentinel has been seen OUT of view since the last trigger (or
+  // mount). Without the latch, compensation puts the sentinel
+  // right back at the viewport top after every page and the
+  // observer cascade-loaded the entire history during a switch —
+  // mounting thousands of nodes and freezing the window. The
+  // sentinel button bypasses the latch (explicit user action).
+  const showSentinel = hasHiddenOlder || state.historyHasMore || loadingOlder;
   useEffect(() => {
     const sentinel = sentinelRef.current;
     const root = ref.current;
-    if (!sentinel || !root || !state.historyHasMore) return;
+    if (!sentinel || !root || !showSentinel) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) void loadOlder();
+        const entry = entries[0];
+        if (!entry) return;
+        if (!entry.isIntersecting) {
+          sentinelLatchRef.current = true;
+          return;
+        }
+        if (!sentinelLatchRef.current) return;
+        sentinelLatchRef.current = false;
+        void expandOrLoadOlder();
       },
       { root, threshold: 0 },
     );
     obs.observe(sentinel);
     return () => obs.disconnect();
-  }, [ref, loadOlder, state.historyHasMore]);
+  }, [ref, expandOrLoadOlder, showSentinel]);
 
   return (
     <div className="canvas-dots relative min-h-0 flex-1 bg-[var(--color-canvas)]">
@@ -167,17 +296,17 @@ export function Conversation() {
             className="mx-auto flex w-full max-w-[var(--transcript-max)] flex-col px-6 py-4"
             style={{ gap: "var(--gap-block)" }}
           >
-            {(state.historyHasMore || loadingOlder) && (
+            {showSentinel && (
               <div ref={sentinelRef} className="flex justify-center pb-1">
                 <button
                   type="button"
-                  onClick={() => void loadOlder()}
+                  onClick={() => void expandOrLoadOlder()}
                   disabled={loadingOlder}
                   className="rounded-full border border-[var(--color-line)] px-3 py-1 text-[length:var(--font-size-caption)] text-[var(--color-muted)] transition-colors duration-[var(--dur-fast)] hover:border-[var(--color-line-strong)] hover:text-[var(--color-secondary)] disabled:opacity-60"
                 >
                   {loadingOlder
                     ? "加载中…"
-                    : `上滑加载更早的消息（共 ${state.historyTotal} 条）`}
+                    : `上滑加载更早的消息（共 ${Math.max(state.historyTotal, nodes.length)} 条）`}
                 </button>
               </div>
             )}
@@ -218,6 +347,11 @@ const TOOL_CATS: Record<string, ActivityCat> = {
   browser_eval: { verb: "执行", noun: "脚本", measure: "次" },
   browser_screenshot: { verb: "截图", noun: "", measure: "次" },
   browser_history: { verb: "查阅", noun: "历史", measure: "次" },
+  explore: { verb: "委派探索", noun: "", measure: "次" },
+  subagent: { verb: "委派子 Agent", noun: "", measure: "次" },
+  send_message: { verb: "发送消息", noun: "", measure: "次" },
+  interrupt_agent: { verb: "中断子 Agent", noun: "", measure: "次" },
+  list_agents: { verb: "查看子 Agent", noun: "", measure: "次" },
   computer_screenshot: { verb: "截取", noun: "屏幕", measure: "次" },
   computer_click: { verb: "点击", noun: "屏幕", measure: "次" },
   computer_move: { verb: "移动", noun: "鼠标", measure: "次" },
@@ -432,7 +566,9 @@ function renderItems(
   nodes: ConversationNode[],
   retryLast: (node: ConversationNode) => void,
   reduce: boolean | null,
+  suppressAnimation = false,
 ) {
+  const noEnter = (at: number) => reduce || suppressAnimation || isReplayOld(at);
   const items: ReactNode[] = [];
   let i = 0;
   while (i < nodes.length) {
@@ -472,7 +608,7 @@ function renderItems(
         items.push(
           <motion.div
             key={rn.key}
-            initial={reduce || isReplayOld(rn.at) ? false : { opacity: 0 }}
+            initial={noEnter(rn.at) ? false : { opacity: 0 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
             className="-my-1"
@@ -538,7 +674,7 @@ function renderItems(
       items.push(
         <motion.div
           key={firstKey}
-          initial={reduce || isReplayOld(node.at) ? false : { opacity: 0 }}
+          initial={noEnter(node.at) ? false : { opacity: 0 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
           className="-my-1"
@@ -551,7 +687,7 @@ function renderItems(
     items.push(
       <motion.div
         key={node.key}
-        initial={reduce || isReplayOld(node.at) ? false : { opacity: 0 }}
+        initial={noEnter(node.at) ? false : { opacity: 0 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
         className={cn(

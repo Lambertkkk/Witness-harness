@@ -377,7 +377,8 @@ describe("E2E against mock DeepSeek SSE", () => {
     // (11 from buildTools + the `explore` sub-agent tool, ADR 0015).
     expect(requests[0]?.thinking?.type).toBe("enabled");
     expect(requests[0]?.reasoning_effort).toBe("high");
-    expect(requests[0]?.tools).toHaveLength(12);
+    // 9 base + explore + subagent + 3 continuable controls (ADR 0050)
+    expect(requests[0]?.tools).toHaveLength(16);
     expect(requests[0]?.model).toBe("deepseek-flash");
     // JSONL has meta + turn/start + item/user + item/assistant + turn/end + header.
     const lines = readFileSync(s.file, "utf8")

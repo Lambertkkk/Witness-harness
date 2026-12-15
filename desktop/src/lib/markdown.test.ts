@@ -46,6 +46,16 @@ describe("parseInline faithful reconstruction", () => {
     const src = "先 `cd` 到目录，再**构建**然后看 [文档](https://example.com/a?b=1) 里的**说明**。";
     expect(visibleInline(src)).toBe("先 cd 到目录，再构建然后看 文档 里的说明。");
   });
+
+  it("handles a long bracket-heavy paragraph without quadratic blow-up", () => {
+    // Regression: the link check regexed slice(i) at every `[`,
+    // copying the rest of the paragraph each time.
+    const src = "数组[0]与[1]以及[note]不是链接，[文档](https://example.com/x)是。".repeat(2000);
+    const spans = parseInline(src);
+    const links = spans.filter((s) => s.kind === "link");
+    expect(links).toHaveLength(2000);
+    expect(links[0]?.value).toBe("文档");
+  });
 });
 
 describe("parseMarkdown faithful reconstruction", () => {

@@ -438,8 +438,8 @@ export class Session {
    * verbatim into every message, because requests carrying `tools` MUST pass back
    * the full reasoning chain or the API returns 400.
    */
-  deriveMessages(): Message[] {
-    if (this.deriveCache) return this.deriveCache;
+  deriveMessages(uptoSeq = Number.POSITIVE_INFINITY): Message[] {
+    if (uptoSeq === Number.POSITIVE_INFINITY && this.deriveCache) return this.deriveCache;
     const masks = this.events
       .filter(
         (e): e is Extract<Event, { type: "surface/replace" }> =>
@@ -455,9 +455,10 @@ export class Session {
         e.type === "thread/rollback",
     );
     const activeRollback = rollbacks.at(-1);
-    const cutoff = activeRollback
-      ? (activeRollback.atSeq as number)
-      : Number.POSITIVE_INFINITY;
+    const cutoff = Math.min(
+      activeRollback ? (activeRollback.atSeq as number) : Number.POSITIVE_INFINITY,
+      uptoSeq,
+    );
 
     const isMasked = (seq: Seq): boolean =>
       (seq as number) > cutoff ||
@@ -485,6 +486,7 @@ export class Session {
     };
 
     for (const e of this.events) {
+      if ((e.seq as number) > uptoSeq) break; // events are seq-ordered
       if ((e.seq as number) > cutoff) continue; // rolled back
       if ((e.seq as number) <= 1) continue; // thread/meta
       if (
@@ -543,8 +545,27 @@ export class Session {
           break;
       }
     }
-    this.deriveCache = out;
+    if (uptoSeq === Number.POSITIVE_INFINITY) this.deriveCache = out;
     return out;
+  }
+
+  /** Seq of the last completed turn end (0 = no completed turn yet). */
+  lastCompletedSeq(): number {
+    let seq = 0;
+    for (const e of this.events) {
+      if (e.type === "turn/end") seq = e.seq as number;
+    }
+    return seq;
+  }
+
+  /**
+   * Messages of COMPLETED turns only — the fork-subagent seed.
+   * The in-flight turn (whose tool call is delegating right now)
+   * is excluded, including its user prompt and partial steps.
+   */
+  completedMessages(): Message[] {
+    const upto = this.lastCompletedSeq();
+    return upto > 0 ? this.deriveMessages(upto) : [];
   }
 
   /**
