@@ -130,18 +130,31 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         a.code.length <= HEAD + TAIL
           ? a.code
           : `${a.code.slice(0, HEAD)}\n… 中间省略 ${a.code.length - HEAD - TAIL} 字符 …\n${a.code.slice(-TAIL)}`;
-      // ADR 0041: scope by CONTENT HASH, not by language. Approving one script
-      // must never auto-approve every other script in the session.
+      const lang = isPy ? "python" : "node";
       const { createHash } = await import("node:crypto");
       const digest = createHash("sha256").update(a.code).digest("hex").slice(0, 12);
       const guiHit = guiLauncherHit(a.code);
-      const ans = await ctx.askApproval(
-        `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}${guiHit ? "，会调起外部浏览器/查看器（只是看图请改用内置浏览器后台查看）" : ""}）：\n${shown}`,
-        { scope: `script:${isPy ? "python" : "node"}:${digest}` },
-      );
-      const accepted =
-        ans.decision === "accept" || ans.decision === "accept_session";
-      if (!accepted) return refusalResult(ans, "此脚本的运行");
+      // Full Access means the user already opted out of prompts
+      // (bash classify and the browser gate both honor it) — honor
+      // it here too, EXCEPT the GUI-launcher soft gate: like bash,
+      // a viewer-launching script still confirms once so windows
+      // don't pop unasked.
+      if (ctx.permissionMode !== "danger-full-access" || guiHit) {
+        // Scope: safe scripts remember per LANGUAGE ("始终允许" then
+        // covers this workspace's node/python scripts, which is what
+        // the button promises); dangerous or GUI-launching scripts
+        // keep the ADR 0041 content-hash scope — every distinct
+        // dangerous payload still confirms.
+        const scope =
+          dangerHit || guiHit ? `script:${lang}:${digest}` : `script:${lang}`;
+        const ans = await ctx.askApproval(
+          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}${guiHit ? "，会调起外部浏览器/查看器（只是看图请改用内置浏览器后台查看）" : ""}）：\n${shown}`,
+          { scope },
+        );
+        const accepted =
+          ans.decision === "accept" || ans.decision === "accept_session";
+        if (!accepted) return refusalResult(ans, "此脚本的运行");
+      }
 
       // Write the script into the workspace temp area so fs is confined.
       const dir = join(cfg.workspaceRoot, ".harness", "scripts");

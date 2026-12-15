@@ -1183,6 +1183,26 @@ describe("Tool execution smoke (no API key needed)", () => {
     expect(r.content).toContain("ok");
   });
 
+  it("run_script in danger-full-access does not prompt (safe script)", async () => {
+    const fullCfg = { ...cfg, permissionMode: "danger-full-access" as const };
+    const byName = Object.fromEntries(buildTools(fullCfg).map((t) => [t.name, t]));
+    let asked = false;
+    const ctx = makeToolContext(fullCfg, new AbortController().signal, async () => {
+      asked = true;
+      return { decision: "decline" as const };
+    });
+    const r = await byName["run_script"]!.execute(
+      {
+        language: "js",
+        code: `const fs=require('node:fs');fs.writeFileSync('full.js','x');console.log('FULL_OK')`,
+      },
+      ctx,
+    );
+    expect(asked).toBe(false);
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain("FULL_OK");
+  });
+
   it("REGRESSION: run_script forwards `args` to the script (not dropped)", async () => {
     const byName = Object.fromEntries(buildTools(cfg).map((t) => [t.name, t]));
     const ctx = makeToolContext(

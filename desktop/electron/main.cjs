@@ -612,10 +612,27 @@ function emitBrowserState() {
   sendToRenderer("browser:state", browserState());
 }
 
+function browserViewAlive() {
+  // WebContentsView/View has no isDestroyed() of its own in Electron
+  // 45 (that's BrowserWindow/WebContents) — calling it threw
+  // "browserView.isDestroyed is not a function" on EVERY browser op
+  // after the first, killing all model browser tools. Liveness is
+  // the webContents' state.
+  try {
+    return (
+      !!browserView &&
+      !!browserView.webContents &&
+      !browserView.webContents.isDestroyed()
+    );
+  } catch {
+    return false;
+  }
+}
+
 function ensureBrowserView() {
   // A crashed/destroyed view must not be handed out again: every
   // caller would keep talking to a dead webContents.
-  if (browserView && !browserView.isDestroyed()) return browserView;
+  if (browserViewAlive()) return browserView;
   if (browserView) {
     // Detach the dead view from the window so it doesn't linger as
     // an invisible child intercepting layout/hit-testing.
