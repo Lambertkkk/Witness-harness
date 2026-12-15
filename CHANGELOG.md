@@ -2,6 +2,25 @@
 
 All notable architectural decisions and engineering iterations are documented in [`docs/design/`](docs/design/).
 
+## [Unreleased]
+
+### DeepSeek V4.1 Flash 1214 adaptation
+- Per-model capability flags (`vision` / `computerUse`) in the server catalog and desktop mirror; `deepseek-flash` (the 1214 backend) is vision- and computer-use-capable, pre-1214 builds (V4-Pro, legacy chat/reasoner) are gated off.
+- Direct-DeepSeek vision enabled end-to-end (desktop intake + server wire gating) instead of the previous blanket text-only degradation.
+- Computer-use tools register only for capable models (unknown/plugin models stay permissive); approvals for mutating computer actions are scoped per foreground app (DSH-style), resolved lazily so read-only/full-access paths never spawn the probe.
+- Model-keyed prompt section for 1214-class models: parallel independent calls, PTC (`run_script`) batching, long-horizon todo decomposition, screenshot-first computer-use grounding.
+- `run_script` honors Full Access (no prompt for safe scripts; GUI-launcher scripts still confirm once like bash), and its always-allow scope is per-language for safe scripts, per-content-hash for dangerous ones.
+
+### General sub-agent delegation (ADR 0050)
+- DSH-style `subagent` tool: `spawn`/`fork` modes, foreground one-shot or background continuable runs, `send_message` / `interrupt_agent` / `list_agents`, depth capped by `HARNESS_SUBAGENT_MAX_DEPTH` (default 1). The read-only `explore` agent is unchanged.
+
+### Desktop client
+- Transcript windowing: only the most recent 80 nodes mount, anchored by node key, expanding upward in chunks (see `desktop/src/lib/transcriptWindow.ts`).
+- Streaming SenseVoice dictation (AudioContext 16kHz chunks → in-process VAD segments, committed + provisional live text), QQ-style region screenshots with annotation/pin, and close-to-tray background mode with a Settings quit path.
+- Inline terminal run cards for bash/run_script (on expand): command box, output preview, re-run in a real PTY, send result back into the conversation.
+- Step-final text reconciliation (`text_final`/`reasoning_final`): the server sends authoritative per-step text so any delta lost in transit heals at step end instead of leaving permanent holes; seq-gap diagnostics on the client.
+- Fixed `browserView.isDestroyed` crash that disabled every embedded-browser tool after the first call, and chunk-boundary UTF-8 corruption in server-output forwarding (now `StringDecoder`).
+
 ## [Unreleased] — Security Boundary Hardening (ADR 0040–0047)
 
 ### Trust boundaries (BREAKING)
