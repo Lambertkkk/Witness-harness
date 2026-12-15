@@ -3,8 +3,8 @@ import { dirname } from "node:path";
 
 export interface ApprovalRule {
   /** Stable key: `<tool>:<scope>` when the tool declares a scope
-   *  (bash program+subcommand, run_script content hash, …), else
-   *  `<tool>:*`. */
+   *  (bash program+subcommand, run_script language/content-hash,
+   *  computer per-app, …), else `<tool>:*`. */
   key: string;
   name: string;
   family: string;
@@ -16,7 +16,8 @@ export interface ApprovalRule {
  *
  * The tool-declared `scope` wins when present: bash scopes by
  * program+subcommand (`git status` ≠ `git push`), run_script by
- * content hash (only that exact script is remembered). The previous
+ * language for safe scripts and by content hash for dangerous ones,
+ * computer actions by foreground app. The previous
  * reason-first-word key collapsed every bash command under
  * `bash:执行命令：git`, so one approved `git status` silently
  * auto-allowed `git push`/`reset --hard` forever. Scoped keys are

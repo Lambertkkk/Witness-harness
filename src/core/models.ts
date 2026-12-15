@@ -17,17 +17,27 @@ export type ModelInfo = {
   provider: Provider;
   /** Only true for ids we ship; dynamically discovered ids are marked too. */
   builtin: boolean;
+  /** Image input supported (official vision guide). */
+  vision?: boolean;
+  /** Trained for computer-use grounding (1214+; older builds are not
+   *  recommended for CU per the official guide). */
+  computerUse?: boolean;
 };
 
 /** Built-in catalog. IDs are the OFFICIAL API ids (ADR 0002 / D6). */
-const CATALOG: Record<Provider, { id: string; label: string }[]> = {
+const CATALOG: Record<
+  Provider,
+  { id: string; label: string; vision?: boolean; computerUse?: boolean }[]
+> = {
   deepseek: [
     // Wire id stays deepseek-flash (the API accepts only that name);
-    // deepseek-v4.1-flash is the display name users recognize.
-    { id: "deepseek-flash", label: "deepseek-v4.1-flash · 默认 / 多模态" },
-    { id: "deepseek-v4-pro", label: "V4-Pro · 仅文本 / 更强推理" },
-    { id: "deepseek-chat", label: "V3.2 非思考模式（兼容名）" },
-    { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）" },
+    // deepseek-v4.1-flash is the display name users recognize. The
+    // backend behind this id is V4.1-Flash-1214 ("API calls remain
+    // unchanged"): officially vision-capable and computer-use trained.
+    { id: "deepseek-flash", label: "deepseek-v4.1-flash · 默认 / 多模态", vision: true, computerUse: true },
+    { id: "deepseek-v4-pro", label: "V4-Pro · 仅文本 / 更强推理", vision: false, computerUse: false },
+    { id: "deepseek-chat", label: "V3.2 非思考模式（兼容名）", vision: false, computerUse: false },
+    { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）", vision: false, computerUse: false },
   ],
   longcat: [{ id: "LongCat-2.5", label: "LongCat 2.5 · 默认" }],
   openai: [
@@ -108,6 +118,34 @@ export function modelsFor(provider: Provider): ModelInfo[] {
 
 export function defaultModelFor(provider: Provider): string {
   return CATALOG[provider][0]!.id;
+}
+
+/**
+ * Capability lookup for a (provider, model) pair. Catalog flags win;
+ * any id carrying the 1214 build tag qualifies for vision + computer
+ * use on whichever gateway serves it (official guide: "1214 and
+ * later"). Unknown/plugin ids return {} — callers treat missing
+ * flags permissively (pass-through / register) rather than blocking.
+ */
+export function modelCaps(
+  provider: string,
+  modelId: string,
+): { vision?: boolean; computerUse?: boolean } {
+  const id = normalizeModelId(modelId);
+  const rows = (CATALOG as Record<string, { id: string; vision?: boolean; computerUse?: boolean }[]>)[
+    provider
+  ];
+  const hit = rows?.find((m) => m.id === id);
+  if (hit) return { vision: hit.vision, computerUse: hit.computerUse };
+  if (id.toLowerCase().includes("1214")) return { vision: true, computerUse: true };
+  return {};
+}
+
+/** Computer-use tools are offered unless the model is a known
+ *  non-CU build (officially: pre-1214 DeepSeek builds). Unknown and
+ *  plugin/custom models stay permissive — the user chose them. */
+export function supportsComputerUse(provider: string, modelId: string): boolean {
+  return modelCaps(provider, modelId).computerUse !== false;
 }
 
 /** Normalize a user-typed token to a canonical model id (or leave it verbatim). */

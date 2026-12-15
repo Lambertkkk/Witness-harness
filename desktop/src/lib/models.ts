@@ -57,7 +57,14 @@ export function modelSupportsImages(
   const preset = PROVIDERS_FRONTEND.find((p) => p.id === providerId);
   const builtin = preset?.models.find((m) => m.id === modelId);
   if (builtin?.supportsImages !== undefined) return builtin.supportsImages;
-  if (providerId === "deepseek" || providerId === "longcat") return false;
+  // Direct DeepSeek backend is V4.1-Flash-1214 (vision officially
+  // supported on deepseek-flash; legacy ids stay text-only).
+  if (providerId === "deepseek") {
+    return modelId === "deepseek-flash" || modelId.toLowerCase().includes("1214")
+      ? true
+      : undefined;
+  }
+  if (providerId === "longcat") return false;
   if (providerId === "openai") {
     return /^gpt-(4o|4\.1|5|chatgpt)/i.test(modelId) || undefined;
   }
@@ -75,7 +82,7 @@ export const PROVIDERS_FRONTEND: ProviderPreset[] = [
     // Wire id is deepseek-flash (the API rejects the display name);
     // deepseek-v4.1-flash is the user-facing label only.
     models: [
-      { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速", provider: "deepseek", supportsImages: false },
+      { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速", provider: "deepseek", supportsImages: true },
       ...models("deepseek", [
         ["deepseek-v4-pro", "更强推理", false],
         ["deepseek-reasoner", "思考模式", false],

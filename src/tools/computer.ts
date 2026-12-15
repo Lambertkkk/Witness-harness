@@ -164,6 +164,22 @@ if action == "screenshot":
     print(json.dumps({"width": img.size[0], "height": img.size[1], "screenWidth": sw, "screenHeight": sh}))
     sys.exit(0)
 
+if action == "frontapp":
+    hwnd = user32.GetForegroundWindow()
+    name = ""
+    if hwnd:
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        h = kernel32.OpenProcess(0x1000, False, pid.value)
+        if h:
+            buf = ctypes.create_unicode_buffer(512)
+            size = ctypes.c_ulong(512)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                name = buf.value.rsplit("\\\\", 1)[-1]
+            kernel32.CloseHandle(h)
+    print(json.dumps({"app": name}))
+    sys.exit(0)
+
 if action in ("move", "click", "scroll"):
     user32.SetCursorPos(int(os.environ.get("CU_X", "0")), int(os.environ.get("CU_Y", "0")))
 
@@ -265,16 +281,47 @@ export function buildComputerTools(
     };
   };
 
+  // Foreground-app identity for per-app approval scopes (DSH-style:
+  // "始终允许" for clicking in one app must not blanket-allow clicks
+  // in every app). Cached briefly — action sequences hit the same
+  // window repeatedly; a stale name only widens to the fallback
+  // scope for one extra prompt at most.
+  let frontCache: { app: string; at: number } | null = null;
+  const frontApp = async (): Promise<string> => {
+    if (frontCache && Date.now() - frontCache.at < 3000) return frontCache.app;
+    try {
+      const { stdout } = await run("frontapp", {});
+      const line = stdout.trim().split(/\r?\n/).at(-1) ?? "";
+      const parsed = JSON.parse(line) as { app?: unknown };
+      const app = typeof parsed.app === "string" ? parsed.app : "";
+      frontCache = { app, at: Date.now() };
+      return app;
+    } catch {
+      return "";
+    }
+  };
+  const appScope = async (action: string, fallback: string): Promise<string> => {
+    const app = await frontApp();
+    return app ? `${action}:${app}` : fallback;
+  };
+
   const gate = async (
     ctx: Parameters<ToolDef["execute"]>[1],
     reason: string,
-    scope?: string,
+    // Lazy: per-app scopes need a frontapp spawn — never pay it when
+    // the call is refused outright (read-only) or auto-allowed
+    // (full access) without asking.
+    scope?: string | (() => Promise<string>),
   ): Promise<ToolResult | null> => {
     if (ctx.permissionMode === "read-only") {
       return { content: `只读权限模式下禁止操作电脑（${reason}）`, isError: true };
     }
     if (ctx.permissionMode !== "danger-full-access") {
-      const ans = await ctx.askApproval(reason, scope ? { scope } : undefined);
+      const resolvedScope = typeof scope === "function" ? await scope() : scope;
+      const ans = await ctx.askApproval(
+        reason,
+        resolvedScope ? { scope: resolvedScope } : undefined,
+      );
       if (ans.decision !== "accept" && ans.decision !== "accept_session") {
         return refusalResult(ans, "操作电脑");
       }
@@ -364,7 +411,7 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `在屏幕 (${p.x}, ${p.y}) ${button === "right" ? "右键" : button === "middle" ? "中键" : "左键"}${clicks > 1 ? `（${clicks} 连击）` : ""}`,
-          "click",
+          () => appScope("click", "click"),
         );
         if (refused) return refused;
         try {
@@ -390,7 +437,11 @@ export function buildComputerTools(
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = moveSchema.parse(args);
         const p = mapPoint(a.x, a.y);
-        const refusedMove = await gate(ctx, `移动鼠标到 (${p.x}, ${p.y})`, "move");
+        const refusedMove = await gate(
+          ctx,
+          `移动鼠标到 (${p.x}, ${p.y})`,
+          () => appScope("move", "move"),
+        );
         if (refusedMove) return refusedMove;
         try {
           await run("move", { CU_X: envNum(p.x), CU_Y: envNum(p.y) });
@@ -413,9 +464,16 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`,
-          // Scope by exact text: remembering one typed string must
-          // not blanket-allow typing arbitrary other text later.
-          `type:${createHash("sha256").update(a.text).digest("hex").slice(0, 12)}`,
+          // Per-app scope when the foreground app is known (DSH-style
+          // consent): "始终允许" covers typing into THAT app. Unknown
+          // app falls back to exact-text scope — remembering one
+          // typed string must not blanket-allow arbitrary text.
+          async () => {
+            const app = await frontApp();
+            return app
+              ? `type:${app}`
+              : `type:${createHash("sha256").update(a.text).digest("hex").slice(0, 12)}`;
+          },
         );
         if (refused) return refused;
         try {
@@ -435,7 +493,7 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = keySchema.parse(args);
-        const refused = await gate(ctx, `按键 ${a.key}`, "key");
+        const refused = await gate(ctx, `按键 ${a.key}`, () => appScope("key", "key"));
         if (refused) return refused;
         try {
           await run("key", { CU_KEYS: a.key });
@@ -454,7 +512,11 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = hotkeySchema.parse(args);
-        const refused = await gate(ctx, `快捷键 ${a.keys.join("+")}`, "hotkey");
+        const refused = await gate(
+          ctx,
+          `快捷键 ${a.keys.join("+")}`,
+          () => appScope("hotkey", "hotkey"),
+        );
         if (refused) return refused;
         try {
           await run("key", { CU_KEYS: a.keys.join(",") });
@@ -479,7 +541,11 @@ export function buildComputerTools(
             : lastShot
               ? { x: Math.round(lastShot.screenW / 2), y: Math.round(lastShot.screenH / 2) }
               : { x: 0, y: 0 };
-        const refusedScroll = await gate(ctx, `滚动屏幕（${a.delta} 格）`, "scroll");
+        const refusedScroll = await gate(
+          ctx,
+          `滚动屏幕（${a.delta} 格）`,
+          () => appScope("scroll", "scroll"),
+        );
         if (refusedScroll) return refusedScroll;
         try {
           await run("scroll", {

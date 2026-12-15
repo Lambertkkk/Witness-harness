@@ -112,7 +112,8 @@ describe("buildComputerTools (fake runner)", () => {
 
     const ok = await type.execute({ text: "你好" }, makeCtx(root));
     expect(ok.isError).toBeUndefined();
-    expect(calls[0]?.env["CU_TEXT"]).toBe("你好");
+    // calls[0] may be the frontapp scope probe; find the type action.
+    expect(calls.find((c) => c.action === "type")?.env["CU_TEXT"]).toBe("你好");
   });
 });
 

@@ -18,7 +18,7 @@ import { DeepSeekAdapter } from "../llm/deepseek.js";
 import { TraeAdapter } from "../llm/trae.js";
 import { WorkbuddyAdapter } from "../llm/workbuddy.js";
 import { buildSymbolMap } from "../core/symbols.js";
-import { normalizeModelId } from "../core/models.js";
+import { modelCaps, normalizeModelId, supportsComputerUse } from "../core/models.js";
 import { lineDiffStats } from "../tools/filesystem.js";
 import type { ApprovalPolicy } from "./approval-policy.js";
 import {
@@ -250,7 +250,13 @@ export class LiveSession {
         );
       }
       if (wantWorkbuddy) return pluginModelSupportsImages("workbuddy", this.cfg.model);
-      if (this.cfg.provider === "deepseek" || this.cfg.provider === "longcat") return false;
+      // Direct DeepSeek: the deepseek-flash backend is 1214, which
+      // officially supports vision; V4-Pro/legacy ids are text-only.
+      // Unknown ids stay undefined (pass through, gateway decides).
+      if (this.cfg.provider === "deepseek") {
+        return modelCaps(this.cfg.provider, this.cfg.model).vision;
+      }
+      if (this.cfg.provider === "longcat") return false;
       if (this.cfg.provider === "openai") {
         return /^gpt-(4o|4\.1|5|chatgpt)/i.test(this.cfg.model) || undefined;
       }
@@ -311,7 +317,9 @@ export class LiveSession {
       {
         adapter: this.adapter,
         browserControl: (op, args) => this.controlBrowser(op, args),
-        computer: true,
+        // Computer-use tools only for models trained for it (1214+);
+        // known pre-1214 builds (V4-Pro/legacy) don't get the surface.
+        computer: supportsComputerUse(this.cfg.provider, this.cfg.model),
         expert: this.expertMode,
       },
     );

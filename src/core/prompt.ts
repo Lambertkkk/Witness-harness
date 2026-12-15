@@ -2,6 +2,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Config } from "./types.js";
+import { supportsComputerUse } from "./models.js";
 
 /** Ordered sections. Runtime-variable content always goes at the END so the
  * stable prefix stays KV-cache friendly (ADR 0001 / P3). */
@@ -231,11 +232,37 @@ export function buildSystemPrompt(
       ].join("\n")
     : "";
 
+  // 1214-class models (deepseek-flash backend / any *1214* id) were
+  // trained for parallel tool calls, long-horizon runs and computer
+  // use. The section is model-keyed: switching models already
+  // switches endpoint/cache, so prefix stability within a model is
+  // unaffected. Mirrors the official computer-use guidance (PTC
+  // batching, screenshot-first grounding, background over foreground).
+  const is1214Class =
+    cfg.model === "deepseek-flash" ||
+    cfg.model.toLowerCase().includes("1214") ||
+    cfg.model === "deepseek-v4.1-flash";
+  const modelTuning = is1214Class
+    ? [
+        "## 模型特性（长程 / 并行 / 电脑操作）",
+        "- 相互独立的操作在同一轮并行发起多个工具调用，不要逐个串行等待；有先后依赖的才分轮。",
+        "- 批量同构操作（批量改名/替换/生成）优先用 run_script 一次完成（PTC），不要逐个文件往返。",
+        "- 长程任务先用 todo_write 拆解并持续推进到完成，不要在中途收尾。",
+        ...(supportsComputerUse(cfg.provider, cfg.model)
+          ? [
+              "- 电脑操作：先 computer_screenshot 定位，再按截图坐标行动；坐标以最近截图像素为准（返回值含缩放比）。",
+              "- 完成一个子目标后重新截图确认；能后台完成的动作不要抢占前台焦点。",
+            ]
+          : []),
+      ].join("\n")
+    : "";
+
   const sections: PromptSection[] = [
     { order: -1000, name: "identity", text: identity },
     { order: 0, name: "tools", text: toolRule },
     { order: 100, name: "style", text: style },
     { order: 200, name: "rules", text: rules },
+    { order: 250, name: "model-tuning", text: modelTuning },
     { order: 300, name: "instructions", text: instructionSection },
     // Expert mode: rendered only when the client selected it for this
     // session; minimal mode (default) is byte-identical to before.
