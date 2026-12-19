@@ -5,6 +5,7 @@
  */
 export type FailureKind =
   | "auth"
+  | "billing"
   | "rate-limit"
   | "network"
   | "hang"
@@ -26,9 +27,28 @@ export function classifyFailure(err: unknown): FailureInfo {
     message?: string;
     status?: number;
     code?: string;
+    cause?: { code?: string };
   };
   const msg = e?.message ?? String(err);
   const status = e?.status;
+  // Undici tucks the root-cause code into err.cause (ECONNRESET under a
+  // bare "fetch failed"); adapter errors re-worded into a plain Error
+  // also carry the code in the message text. Check all three homes.
+  const codes = [e?.code, e?.cause?.code].filter(
+    (c): c is string => typeof c === "string" && c.length > 0,
+  );
+  const NETWORK_CODES = new Set([
+    "ECONNRESET",
+    "ECONNREFUSED",
+    "ETIMEDOUT",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EPIPE",
+    "ENETUNREACH",
+    "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_HEADERS_TIMEOUT",
+    "UND_ERR_SOCKET",
+  ]);
 
   if (e?.name === "StreamIdleTimeoutError" || /空闲超时/.test(msg)) {
     return {
@@ -50,6 +70,17 @@ export function classifyFailure(err: unknown): FailureInfo {
         "API key 无效或权限不足。检查安装根 .env 里当前 provider 对应的 key，或用 /model 切到另一个已配置 key 的 provider。",
     };
   }
+  if (
+    status === 402 ||
+    /insufficient (balance|credit|quota)|payment required/i.test(msg)
+  ) {
+    return {
+      kind: "billing",
+      message: msg,
+      advice:
+        "账户余额不足（402，自动重试无法解决）。请充值或切换模型/provider 后用「重试本轮」继续，会话已保留。",
+    };
+  }
   if (status === 429 || /rate limit/i.test(msg)) {
     return {
       kind: "rate-limit",
@@ -59,9 +90,11 @@ export function classifyFailure(err: unknown): FailureInfo {
     };
   }
   if (
+    status === 408 ||
     status === 500 ||
     status === 502 ||
     status === 503 ||
+    status === 504 ||
     status === 529 ||
     /overloaded/i.test(msg)
   ) {
@@ -73,16 +106,16 @@ export function classifyFailure(err: unknown): FailureInfo {
     };
   }
   if (
-    e?.code === "ECONNRESET" ||
-    e?.code === "ETIMEDOUT" ||
-    e?.code === "ENOTFOUND" ||
-    /fetch failed|network|socket hang up|^connection error\.?$/i.test(msg)
+    codes.some((c) => NETWORK_CODES.has(c)) ||
+    /fetch failed|network|socket hang up|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_|^connection error\.?$/i.test(
+      msg,
+    )
   ) {
     return {
       kind: "network",
       message: msg,
       advice:
-        "网络连接失败。检查网络/代理与 HARNESS_BASE_URL 是否可达，再重试。会话已保留。",
+        "网络连接失败（已自动重试多次仍未恢复）。检查网络/代理与 HARNESS_BASE_URL 是否可达，再重试。会话已保留。",
     };
   }
   if (status === 400 || /invalid request|bad request/i.test(msg)) {

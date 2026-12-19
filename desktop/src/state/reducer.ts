@@ -64,10 +64,18 @@ export type Action = HarnessEvent | UiAction;
 let keyCounter = 0;
 const nextKey = (prefix: string) => `${prefix}-${++keyCounter}`;
 
-/** Collapse repeated identical errors produced by retry attempts. */
+/**
+ * Collapse repeated identical errors/notices produced by retry
+ * attempts (the adapter backoff re-emits the same notice per SOLO
+ * function; duplicates in a row would just be wall noise).
+ */
 function pushNode(nodes: ConversationNode[], node: ConversationNode): ConversationNode[] {
   const last = nodes[nodes.length - 1];
-  if (node.kind === "error" && last?.kind === "error" && last.message === node.message) {
+  if (
+    (node.kind === "error" || node.kind === "notice") &&
+    last?.kind === node.kind &&
+    last.message === node.message
+  ) {
     return nodes;
   }
   return [...nodes, node];

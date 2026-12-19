@@ -34,6 +34,29 @@ describe("Failure classification (ADR 0014)", () => {
     expect(info.advice).toContain("/undo");
   });
 
+  it("classifies cause-chain network codes and 402 billing failures", () => {
+    const causeErr = new TypeError("fetch failed");
+    (causeErr as { cause?: unknown }).cause = Object.assign(
+      new Error("Client network socket disconnected before secure TLS connection was established"),
+      { code: "ECONNRESET" },
+    );
+    expect(classifyFailure(causeErr).kind).toBe("network");
+    // Adapter-reworded plain Errors carry the code only in the text.
+    expect(
+      classifyFailure(
+        new Error(
+          "Trae llm_utils_chat transport error: fetch failed (ECONNRESET: socket disconnected)（模型 m @ https://x）",
+        ),
+      ).kind,
+    ).toBe("network");
+    const billing = classifyFailure({
+      status: 402,
+      message: "402 Insufficient Balance (request_id: abc)",
+    });
+    expect(billing.kind).toBe("billing");
+    expect(billing.advice).toContain("余额不足");
+  });
+
   it("classifies network / bad-request / unknown", () => {
     expect(classifyFailure({ code: "ECONNRESET", message: "reset" }).kind).toBe(
       "network",
@@ -170,5 +193,66 @@ describe("DeepSeekAdapter stream retry behavior", () => {
     }
     expect(attempts).toBe(2);
     expect(chunks).toHaveLength(1);
+  });
+
+  it("retries a wrapped fetch failure (ECONNRESET in err.cause) before any chunk", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    const retries: Array<[number, number, number, number | undefined]> = [];
+    adapter.onRetry = (attempt, maxRetries, delayMs, status) => {
+      retries.push([attempt, maxRetries, delayMs, status]);
+    };
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      if (attempts === 1) {
+        const cause = Object.assign(new Error("socket disconnected before TLS"), {
+          code: "ECONNRESET",
+        });
+        const err = new TypeError("fetch failed") as Error & { cause?: unknown };
+        err.cause = cause;
+        throw err;
+      }
+      yield { type: "text", text: "ok" };
+      return { finishReason: "stop" };
+    };
+
+    const chunks: any[] = [];
+    for await (const c of adapter.stream([], [], new AbortController().signal)) {
+      chunks.push(c);
+    }
+    expect(attempts).toBe(2);
+    expect(retries).toEqual([[1, 4, 1, undefined]]);
+  });
+
+  it("does not retry 402 Insufficient Balance", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      const err = new Error("402 Insufficient Balance") as Error & { status?: number };
+      err.status = 402;
+      throw err;
+    };
+
+    await expect(async () => {
+      for await (const _c of adapter.stream([], [], new AbortController().signal)) {
+        /* no chunks expected */
+      }
+    }).rejects.toThrow("402 Insufficient Balance");
+    expect(attempts).toBe(1);
   });
 });

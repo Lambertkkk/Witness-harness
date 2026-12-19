@@ -318,6 +318,31 @@ export function mapUpdate(
       break;
     }
 
+    case "retry": {
+      // Adapter backoff (network drop / 429 / 5xx): without this the
+      // desktop showed a bare spinner for up to ~30s and the turn then
+      // "failed" — indistinguishable from a hang. Surface each retry
+      // as a warn notice; the reducer collapses consecutive repeats
+      // (Trae runs the schedule once per SOLO function).
+      const attempt = Number(update.attempt ?? 0);
+      const maxRetries = Number(update.maxRetries ?? 0);
+      if (attempt > 0 && maxRetries > 0) {
+        const delaySec = Number((Number(update.delayMs ?? 0) / 1000).toFixed(1));
+        const status =
+          typeof update.status === "number" && update.status > 0
+            ? `，HTTP ${update.status}`
+            : "";
+        out.push({
+          type: "notice",
+          sessionId,
+          level: "warn",
+          message: `请求失败，正在自动重试 ${attempt}/${maxRetries}（${delaySec}s 后重试${status}）`,
+          at,
+        });
+      }
+      break;
+    }
+
     case "truncated":
       out.push({
         type: "error",

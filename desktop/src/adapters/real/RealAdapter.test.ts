@@ -85,6 +85,30 @@ describe("mapUpdate", () => {
     expect(mapUpdate(S, { type: "notice", message: "" }, 8, ids)).toEqual([]);
   });
 
+  it("maps adapter retry updates to a warn notice (visible backoff, not a silent spinner)", () => {
+    const ids = new MessageAssembler();
+    const out = mapUpdate(S, { type: "retry", attempt: 2, maxRetries: 4, delayMs: 2000 }, 7, ids);
+    expect(out[0]).toMatchObject({
+      type: "notice",
+      level: "warn",
+      sessionId: S,
+      message: "请求失败，正在自动重试 2/4（2s 后重试）",
+    });
+    const http = mapUpdate(
+      S,
+      { type: "retry", attempt: 1, maxRetries: 4, delayMs: 1000, status: 503 },
+      8,
+      ids,
+    );
+    expect(http[0]).toMatchObject({
+      type: "notice",
+      message: "请求失败，正在自动重试 1/4（1s 后重试，HTTP 503）",
+    });
+    // Degenerate payloads stay silent instead of rendering "0/0".
+    expect(mapUpdate(S, { type: "retry" }, 9, ids)).toEqual([]);
+    expect(mapUpdate(S, { type: "retry", attempt: 0, maxRetries: 0 }, 10, ids)).toEqual([]);
+  });
+
   it("maps session_title updates to a title change event", () => {
     const ids = new MessageAssembler();
     const out = mapUpdate(S, { type: "session_title", title: "修复登录过期" }, 9, ids);

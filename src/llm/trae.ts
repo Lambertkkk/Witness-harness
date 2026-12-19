@@ -17,6 +17,13 @@ import {
   type LLMChunk,
   type LLMDone,
 } from "./deepseek.js";
+import {
+  isRetryableHttpStatus,
+  isRetryableTransportError,
+  parseRetryAfterMs,
+  retryDelayMs,
+  sleepRetryDelay,
+} from "./retry.js";
 
 function readJsonRecord(path: string): Record<string, unknown> | undefined {
   try {
@@ -711,6 +718,7 @@ export class TraeAdapter extends DeepSeekAdapter {
       return err.message;
     };
     let transportRetries = 0;
+    let httpRetries = 0;
     let fnIdx = 0;
     let doneValue: LLMDone | undefined;
     while (fnIdx < functions.length && !doneValue) {
@@ -729,21 +737,30 @@ export class TraeAdapter extends DeepSeekAdapter {
         console.error(
           `[trae] llm_utils_chat function=${fnName} transport error: ${describeTransport(err).slice(0, 200)}`,
         );
-        // Transient network failures (reset/TLS blip) deserve a retry
-        // on the SAME function before falling through the roster.
-        if (transportRetries < 2) {
+        // Transient network failures (reset/TLS blip, DNS, socket) get
+        // the shared backoff schedule (retry.ts: 1s/2s/4s/8s) on the
+        // SAME function before falling through the roster — a real
+        // disconnect usually outlasts a fixed 800ms+2s. Non-transient
+        // fetch failures (bad URL config etc.) skip straight to the
+        // next function / final error instead of burning the budget.
+        if (
+          isRetryableTransportError(err) &&
+          transportRetries < this.retryDelaysMs.length
+        ) {
           transportRetries++;
-          const waitMs = transportRetries === 1 ? 800 : 2000;
-          await new Promise((r) => setTimeout(r, waitMs));
-          if (signal.aborted) throw err;
+          const waitMs = retryDelayMs(transportRetries, this.retryDelaysMs);
+          this.onRetry?.(transportRetries, this.retryDelaysMs.length, waitMs);
+          if (await sleepRetryDelay(waitMs, signal)) throw err;
           continue;
         }
         transportRetries = 0;
+        httpRetries = 0;
         fnIdx++;
         continue;
       }
       if (!attempt.ok || !attempt.body) {
         lastStatus = attempt.status;
+        const retryAfterMs = parseRetryAfterMs(attempt.headers.get("retry-after"));
         lastText = attempt.body ? (await attempt.text()).slice(0, 400) : "";
         if (
           lastStatus === 401 &&
@@ -776,6 +793,32 @@ export class TraeAdapter extends DeepSeekAdapter {
           );
           continue;
         }
+        // Transient HTTP failures (408/429/5xx — gateway restart,
+        // overload, brief outage) retry the SAME function on the shared
+        // backoff; a server Retry-After can lengthen one wait but is
+        // capped at the last backoff step so the turn stays bounded.
+        // 402/401/403/404 deliberately fall through: balance/auth
+        // rejections will not heal by resending, and the roster
+        // fall-through preserves the existing fail-fast error.
+        if (
+          isRetryableHttpStatus(lastStatus) &&
+          httpRetries < this.retryDelaysMs.length
+        ) {
+          httpRetries++;
+          const backoff = retryDelayMs(httpRetries, this.retryDelaysMs);
+          const cap = this.retryDelaysMs[this.retryDelaysMs.length - 1] ?? backoff;
+          const waitMs = Math.min(Math.max(backoff, retryAfterMs ?? 0), cap);
+          console.error(
+            `[trae] llm_utils_chat function=${fnName} HTTP ${lastStatus} — retry ${httpRetries}/${this.retryDelaysMs.length} in ${waitMs}ms`,
+          );
+          this.onRetry?.(httpRetries, this.retryDelaysMs.length, waitMs, lastStatus);
+          if (await sleepRetryDelay(waitMs, signal)) {
+            throw new Error(`Trae llm_utils_chat HTTP ${lastStatus}: ${lastText}`);
+          }
+          continue;
+        }
+        httpRetries = 0;
+        transportRetries = 0;
         fnIdx++;
         continue;
       }

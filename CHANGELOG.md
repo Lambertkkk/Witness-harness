@@ -4,6 +4,11 @@ All notable architectural decisions and engineering iterations are documented in
 
 ## [Unreleased]
 
+### Transport auto-retry on disconnect
+- Shared retry policy (`src/llm/retry.ts`): transient transport failures (ECONNRESET/DNS/TLS/socket — including the root cause hidden in `err.cause` under undici and the OpenAI SDK's connection errors) and HTTP 408/429/5xx retry the same request with a 1s→2s→4s→8s abortable backoff (≈30s across Trae's two SOLO functions); a server `Retry-After` can lengthen a wait, capped at the last step. 402/401/400-class rejections fail fast — retrying a balance/auth rejection cannot heal it.
+- TraeAdapter now emits `onRetry` progress (previously only a server log line) and retries transient HTTP statuses on the same SOLO function; DeepSeekAdapter's wrapper recognizes cause-chain transport codes instead of only top-level `err.code`, and its backoff sleep is abortable. Retries still never replay a stream that already yielded chunks.
+- Failure classification gained a `billing` kind for 402 (actionable "top up or switch model" advice) and recognizes network codes in `err.cause`/message text; the desktop maps `retry` events to a visible warn notice instead of a silent spinner.
+
 ### DeepSeek V4.1 Flash 1214 adaptation
 - Per-model capability flags (`vision` / `computerUse`) in the server catalog and desktop mirror; `deepseek-flash` (the 1214 backend) is vision- and computer-use-capable, pre-1214 builds (V4-Pro, legacy chat/reasoner) are gated off.
 - Direct-DeepSeek vision enabled end-to-end (desktop intake + server wire gating) instead of the previous blanket text-only degradation.

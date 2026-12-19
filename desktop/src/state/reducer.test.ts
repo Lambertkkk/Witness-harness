@@ -317,6 +317,18 @@ describe("reducer: errors", () => {
     expect(state.runStartedAt).toBeNull();
   });
 
+  it("collapses identical consecutive retry notices (per-function schedules repeat)", () => {
+    const notice: Action = {
+      type: "notice",
+      sessionId: SESSION,
+      level: "warn",
+      message: "请求失败，正在自动重试 1/4（1s 后重试）",
+      at: 0,
+    };
+    const state = applyAll(boot(), [notice, notice, notice]);
+    expect(state.nodes.filter((n) => n.kind === "notice")).toHaveLength(1);
+  });
+
   it("late fatal on an idle session does not rewrite it to failed", () => {
     const err: Action = {
       type: "error",

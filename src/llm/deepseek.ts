@@ -3,6 +3,13 @@ import OpenAI from "openai";
 import type { Config, Message, ToolDef } from "../core/types.js";
 import { requireApiKey } from "../core/config.js";
 import { withIdleTimeout, StreamIdleTimeoutError } from "./stream-watchdog.js";
+import {
+  TRANSPORT_RETRY_DELAYS_MS,
+  isRetryableHttpStatus,
+  isRetryableTransportError,
+  retryDelayMs,
+  sleepRetryDelay,
+} from "./retry.js";
 
 /**
  * Text placeholder substituted for an image block when the model is
@@ -77,6 +84,9 @@ export class DeepSeekAdapter {
     delayMs: number,
     status?: number,
   ) => void;
+  /** Backoff schedule shared with TraeAdapter (src/llm/retry.ts).
+   *  Mutable so tests can shrink it to milliseconds. */
+  retryDelaysMs: readonly number[] = TRANSPORT_RETRY_DELAYS_MS;
   /** Called when webMode=builtin but thinking is off, so server tools can't be
    *  declared (live-verified API constraint). Lets the UI warn once. */
   onBuiltinUnavailable?: () => void;
@@ -219,7 +229,7 @@ export class DeepSeekAdapter {
       reasoningEffort?: "low" | "medium" | "high" | "max" | "none";
     },
   ): AsyncGenerator<LLMChunk, LLMDone, void> {
-    const maxRetries = 3;
+    const maxRetries = this.retryDelaysMs.length;
     let lastErr: Error | undefined;
     let yieldedAny = false;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -235,29 +245,29 @@ export class DeepSeekAdapter {
         // If tokens were already emitted downstream, retrying from token 0 would
         // duplicate reasoning/content in logs and TUI. Fail closed immediately.
         if (yieldedAny) throw err;
+        if (signal.aborted) throw err;
         lastErr = err;
         // ADR 0027: an idle timeout is often a transient stall (proxy, cold
         // start, very long TTFT), not a dead endpoint. Retry it ONCE, then give
         // up — retrying it on every attempt would multiply a 180s wait by four.
         const idleTimeout = err instanceof StreamIdleTimeoutError;
         if (idleTimeout && attempt >= 1) throw err;
+        // Shared policy (retry.ts): transient transport failures (the
+        // code may hide in err.cause under undici / the SDK's
+        // APIConnectionError) and 408/429/5xx retry; 402/401/400 etc.
+        // fail fast — retrying them only burns the turn's budget.
         const isRetryable =
           idleTimeout ||
-          err?.status === 429 ||
-          err?.status === 500 ||
-          err?.status === 502 ||
-          err?.status === 503 ||
-          err?.status === 529 ||
-          err?.code === "ECONNRESET" ||
-          err?.code === "ETIMEDOUT" ||
+          isRetryableHttpStatus(err?.status) ||
+          isRetryableTransportError(err) ||
           err?.message?.includes("overloaded") ||
           err?.message?.includes("rate limit");
         if (!isRetryable || attempt === maxRetries) throw err;
-        const delay = Math.min(1000 * Math.pow(2, attempt), 8000);
+        const delay = retryDelayMs(attempt + 1, this.retryDelaysMs);
         // Tell the UI we're backing off, otherwise the TUI looks frozen for up
         // to 8 seconds with no feedback.
         this.onRetry?.(attempt + 1, maxRetries, delay, err?.status);
-        await new Promise((r) => setTimeout(r, delay));
+        if (await sleepRetryDelay(delay, signal)) throw err;
       }
     }
     throw lastErr ?? new Error("stream failed after retries");

@@ -456,6 +456,181 @@ describe("TraeAdapter", () => {
       expect(s).not.toContain("mimeType");
     }
   });
+
+  it("retries transient transport failures on the same function, then succeeds", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        if (calls.length <= 2) {
+          const cause = Object.assign(
+            new Error("Client network socket disconnected before secure TLS connection was established"),
+            { code: "ECONNRESET" },
+          );
+          throw Object.assign(new TypeError("fetch failed"), { cause });
+        }
+        return sse("trae ok");
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "deepseek-v4.1-flash",
+      }),
+    );
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    const retries: Array<[number, number, number, number | undefined]> = [];
+    adapter.onRetry = (attempt, maxRetries, delayMs, status) => {
+      retries.push([attempt, maxRetries, delayMs, status]);
+    };
+    const done = await drain(
+      adapter.stream(
+        [{ role: "user", content: "hi" }],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("trae ok");
+    // Same SOLO function retried — the roster only advances once the
+    // per-function budget is exhausted.
+    expect(calls.map((c) => c.body["function"])).toEqual([
+      "solo_work_lite",
+      "solo_work_lite",
+      "solo_work_lite",
+    ]);
+    expect(retries).toEqual([
+      [1, 4, 1, undefined],
+      [2, 4, 1, undefined],
+    ]);
+  });
+
+  it("gives up after the full transport budget across both SOLO functions", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        const cause = Object.assign(new Error("getaddrinfo ENOTFOUND trae-api-cn.mchost.guru"), {
+          code: "ENOTFOUND",
+        });
+        throw Object.assign(new TypeError("fetch failed"), { cause });
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "deepseek-v4.1-flash",
+      }),
+    );
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    let retryEvents = 0;
+    adapter.onRetry = () => {
+      retryEvents++;
+    };
+    await expect(
+      drain(
+        adapter.stream(
+          [{ role: "user", content: "hi" }],
+          [],
+          new AbortController().signal,
+        ),
+      ),
+    ).rejects.toThrow(/transport error/);
+    // (1 initial + 4 retries) × 2 functions, then the real error surfaces.
+    expect(calls).toBe(10);
+    expect(retryEvents).toBe(8);
+  });
+
+  it("retries transient HTTP statuses (503) on the same function", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        if (calls.length === 1) {
+          return new Response("gateway busy", { status: 503 });
+        }
+        return sse("trae ok");
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "deepseek-v4.1-flash",
+      }),
+    );
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    const retries: Array<[number, number, number, number | undefined]> = [];
+    adapter.onRetry = (attempt, maxRetries, delayMs, status) => {
+      retries.push([attempt, maxRetries, delayMs, status]);
+    };
+    const done = await drain(
+      adapter.stream(
+        [{ role: "user", content: "hi" }],
+        [],
+        new AbortController().signal,
+      ),
+    );
+    expect(done.content).toBe("trae ok");
+    expect(calls.map((c) => c.body["function"])).toEqual([
+      "solo_work_lite",
+      "solo_work_lite",
+    ]);
+    expect(retries).toEqual([[1, 4, 1, 503]]);
+  });
+
+  it("never retries 402 Insufficient Balance (one shot per function, then fails)", async () => {
+    const calls: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({
+          url: String(url),
+          headers: init.headers,
+          body: JSON.parse(init.body) as Record<string, unknown>,
+        });
+        return new Response("402 Insufficient Balance", { status: 402 });
+      }),
+    );
+    const adapter = new TraeAdapter(
+      makeCfg({
+        apiKey: fakeJwt({ id: "u-77" }),
+        baseURL: "https://trae-api-cn.mchost.guru",
+        model: "deepseek-v4.1-flash",
+      }),
+    );
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    let retryEvents = 0;
+    adapter.onRetry = () => {
+      retryEvents++;
+    };
+    await expect(
+      drain(
+        adapter.stream(
+          [{ role: "user", content: "hi" }],
+          [],
+          new AbortController().signal,
+        ),
+      ),
+    ).rejects.toThrow(/HTTP 402/);
+    expect(calls.map((c) => c.body["function"])).toEqual([
+      "solo_work_lite",
+      "solo_work_remote",
+    ]);
+    expect(retryEvents).toBe(0);
+  });
 });
 
 describe("multi-turn tool history wire shape", () => {
