@@ -67,6 +67,23 @@ const BUILTIN_PROVIDERS = [
   },
   { id: "longcat", label: "LongCat (龙猫)", models: [{ id: "LongCat-2.5", label: "LongCat-2.5", hint: "长上下文" }] },
   {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    models: [
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", hint: "默认 · 多模态" },
+      { id: "deepseek-v4-pro", label: "deepseek-v4-pro", hint: "更强推理" },
+      { id: "kimi-k3.1-pro", label: "kimi-k3.1-pro", hint: "多模态" },
+      { id: "kimi-k3", label: "kimi-k3", hint: "多模态" },
+      { id: "glm-5.4", label: "glm-5.4", hint: "多模态" },
+      { id: "glm-5.3-flash", label: "glm-5.3-flash", hint: "快速 · 多模态" },
+      { id: "qwen3.8-max", label: "qwen3.8-max", hint: "多模态" },
+      { id: "minimax-m4", label: "minimax-m4", hint: "多模态" },
+      { id: "longcat-2.5", label: "longcat-2.5", hint: "多模态" },
+      { id: "step-5", label: "step-5", hint: "多模态" },
+      { id: "mimo-v2.6-pro", label: "mimo-v2.6-pro", hint: "多模态" },
+    ],
+  },
+  {
     id: "openai",
     label: "OpenAI",
     models: [

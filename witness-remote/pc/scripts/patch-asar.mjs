@@ -130,7 +130,7 @@ function readModelContextInRenderer() {
     const customModels = parse("witness:custom-models:v1");
     const pluginProviders = parse("witness:plugin-providers:v1");
     const hasKeys = {};
-    for (const provider of ["deepseek", "longcat", "openai", "openrouter", "siliconflow", "ollama"]) {
+    for (const provider of ["deepseek", "longcat", "opencode-go", "openai", "openrouter", "siliconflow", "ollama"]) {
       let usable = false;
       const stored = localStorage.getItem("witness:api-key:" + provider) || "";
       if (stored) {

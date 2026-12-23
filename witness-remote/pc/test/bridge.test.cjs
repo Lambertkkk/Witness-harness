@@ -407,6 +407,48 @@ test("available models follow configured desktop providers and switching is vali
     e.method === "remote/model_changed" && e.params?.modelId === "deepseek-reasoner"));
 });
 
+test("OpenCode Go models are listed and switchable when a Go key is configured", async (t) => {
+  let appliedSelection = null;
+  const ctx = await setup(t, (msg) => {
+    if (msg.method === "session/list") return [{ id: msg.id, result: { sessions: [] } }];
+    return [];
+  }, {
+    getModelContext: async () => ({
+      prefs: { providerId: "opencode-go", modelId: "deepseek-v4.1-flash" },
+      appliedProviders: [],
+      customModels: {},
+      pluginProviders: [],
+      hasKeys: { "opencode-go": true },
+    }),
+    applyModelSelection: async (selection) => {
+      appliedSelection = selection;
+      return { ok: true };
+    },
+  });
+  const device = await pair(ctx);
+
+  const listed = await ctx.api("/v1/models", {}, device.token);
+  assert.equal(listed.status, 200);
+  const modelData = await listed.json();
+  assert.equal(modelData.current.provider, "opencode-go");
+  assert.equal(modelData.current.modelId, "deepseek-v4.1-flash");
+  assert.ok(modelData.models.some((m) => m.id === "deepseek-v4.1-flash" && m.provider === "opencode-go"));
+  assert.ok(modelData.models.some((m) => m.id === "glm-5.4" && m.provider === "opencode-go"));
+  assert.ok(!modelData.models.some((m) => m.provider === "deepseek"), "unconfigured providers must not be selectable");
+
+  const switched = await ctx.api("/v1/model", {
+    method: "POST",
+    body: JSON.stringify({ provider: "opencode-go", model: "glm-5.4" }),
+  }, device.token);
+  assert.equal(switched.status, 200);
+  assert.deepEqual(appliedSelection, {
+    provider: "opencode-go",
+    model: "glm-5.4",
+    label: "glm-5.4",
+    providerLabel: "OpenCode Go",
+  });
+});
+
 test("live desktop prompts reach phones and desktop list changes are announced after responses", async (t) => {
   const ctx = await setup(t);
   const device = await pair(ctx);
