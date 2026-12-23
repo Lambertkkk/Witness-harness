@@ -79,12 +79,14 @@ node dist\witness-remote.cjs status         # 查看连接、公网地址和已�
 node dist\witness-remote.cjs devices        # 列出设备 ID、名称和最近使用时间
 node dist\witness-remote.cjs revoke <设备ID> # 立即断开并撤销某台手机
 node dist\witness-remote.cjs log 30         # 最近 30 条操作审计
-node dist\witness-remote.cjs off            # 停掉公网监听并断开全部手机连接
-node dist\witness-remote.cjs on             # 恢复监听
+node dist\witness-remote.cjs off            # 断开关联、保留端口隔离并撤销 Funnel 映射
+node dist\witness-remote.cjs on             # 恢复监听（已配置公网地址时重新挂上 Funnel）
 node dist\witness-remote.cjs pair-cancel    # 作废当前没有用过的配对码
 ```
 
 发布包中同一组命令的入口为 `witness-remote.cmd`。
+
+全新配置默认**不开启**公网监听，需要先执行 `on`（或点击设置页的「恢复」），再执行 `setup` 配置 Funnel。
 
 若 `status` 提示 Witness 本地服务未就绪，重启 Witness 即可。若 `setup` 说 Tailscale 未登录，在该电脑的终端运行：
 
@@ -101,9 +103,10 @@ node dist\witness-remote.cjs pair-cancel    # 作废当前没有用过的配对�
 - 远程入口等同于操作你的 Witness；任何拿到已配对手机令牌的人都能查看会话、提交任务和审批。
 - 公网只通过 Funnel 提供 HTTPS。设备令牌是 256 位随机值；未授权请求不会进入 Witness。
 - 不要把 `remote-access.json`、配对二维码、配对链接或 `android/keystore.properties` 发给别人。电脑端配置目录为 `%APPDATA%\witness-desktop`。
+- `remote-access.json` 内的 `adminToken` 当前明文保存（Windows 上文件权限位基本不生效）：同一用户下能读到该文件的本机进程即可调用管理接口生成配对码，因此它不应被拷出本机、放进云同步目录或随日志外发；设备令牌则始终只存 SHA-256 哈希。
 - APK 内的会话令牌由 Android Keystore AES-GCM 加密；App 禁止系统备份和明文 HTTP（正式包）。
 - 手机端只能调用白名单接口：会话列表/恢复/新建、归档、提交消息、停止、审批、模型列表/切换、附件上传、事件订阅；不能修改/读取电脑端 API Key 配置。
-- 关闭远程访问后，公网端口立即停止监听，已连接的手机被断开；`off` 不是删除设备授权，令牌仍保留，需要彻底撤销请用 `revoke`。
+- 关闭远程访问后，已连接的手机立即断开，端口以拒绝模式保留（避免 Funnel 仍指向的端口被其他本机程序抢占），同时撤销 Funnel 映射；`off` 不是删除设备授权，令牌仍保留，需要彻底撤销请用 `revoke`。
 - 会话记录、审批规则和历史文件都留在电脑上。测试过程中创建了几个演示会话，可在 Witness 中自行删除或归档。
 
 ## 文件
@@ -121,7 +124,7 @@ android/scripts/               构建辅助脚本
 
 发布包（APK、签名的 `app.asar` 补丁、安装脚本等）由重新构建步骤生成，不提交到源码仓库。Witness 升级会覆盖 `app.asar`；升级后如果 `status` 提示没有桥接，用新版本重新生成并安装补丁即可。
 
-安装脚本会关闭再启动 Witness；先保存好正在编辑的文件。它保留 `%APPDATA%\witness-desktop` 里的会话和设置。恢复脚本只换回原版 `app.asar`，不会删除会话。
+安装脚本会校验已安装 ASAR 是否与本包基线匹配，不匹配时直接中止（不会降级覆盖新版 Witness）；Witness 正在运行时要求先退出，显式传 `-Force` 才会强制结束。它只保存一次 original 备份，保留 `%APPDATA%\witness-desktop` 里的会话和设置。恢复脚本只换回原版 `app.asar`、清理 Funnel 映射，不会删除会话。
 
 ## 重新构建
 

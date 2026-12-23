@@ -48,9 +48,23 @@ export function isSensitiveFilePath(absPath: string): boolean {
     return !base.toLowerCase().endsWith(".pub");
   }
   if (/\.(pem|key|p12|pfx)$/i.test(base)) return true;
-  if (/^(\.npmrc|\.netrc|_netrc|\.pypirc)$/i.test(base)) return true;
+  if (
+    /^(\.npmrc|\.netrc|_netrc|\.pypirc|\.git-credentials|\.claude\.json)$/i.test(
+      base,
+    )
+  )
+    return true;
+  if (/^credentials(\.(json|ya?ml|ini|txt))?$/i.test(base)) return true;
   if (/(^|\/)\.git\/config$/i.test(norm)) return true;
   if (/(^|\/)\.harness\/shadow\.git(\/|$)/i.test(norm)) return true;
+  // Credential stores inside well-known config directories.
+  if (/(^|\/)\.claude\/(settings(\.local)?\.json|\.credentials\.json)$/i.test(norm))
+    return true;
+  if (/(^|\/)\.aws\/credentials$/i.test(norm)) return true;
+  if (/(^|\/)\.kube\/config$/i.test(norm)) return true;
+  if (/(^|\/)\.docker\/config\.json$/i.test(norm)) return true;
+  if (/(^|\/)\.ssh\/(config|authorized_keys)$/i.test(norm)) return true;
+  if (/(^|\/)\.gnupg\//i.test(norm)) return true;
   return false;
 }
 

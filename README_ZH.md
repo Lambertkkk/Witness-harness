@@ -77,14 +77,18 @@ API Key：服务端从环境变量读取（`DEEPSEEK_API_KEY`、`LONGCAT_API_KEY
 
 | 面 | 作用域 |
 |---|---|
-| bash | 程序+子命令（`git status` ≠ `git push`）|
-| run_script | 安全脚本按语言、危险/GUI 脚本按内容哈希 |
-| computer_* | 前台应用（如 `click:wechat.exe`）|
-| browser eval / navigate | 脚本哈希 / 文件 URL / 私网主机 |
+| bash | 简单单条命令对包管理器/VCS 用“程序+子命令”；复合、带引号、带危险 flag 或通用程序绑定整条规范化命令的摘要（`cmd:<hash>`）|
+| run_script | 所有脚本均绑定“语言 + 代码 + 参数”哈希 |
+| computer_* | 前台应用（如 `click:wechat.exe`）；helper 脚本放在 userData，每次执行前校验哈希 |
+| browser eval / navigate | 脚本哈希 / 完整目标 URL 摘要（`navigate:file:<hash>`、`navigate:private:<hash>`）|
 | MCP | `server/tool` |
 | verification | 完整命令字符串 |
 
-此外还有：工作区写入模式下的 deny-by-default 命令分类、只读模式严格白名单、`realpath` 围栏拦截符号链接逃逸、子进程凭据剥离、每个工具结果的秘密脱敏、工作区 `.harness/mcp.json` 默认不信任（需显式信任该工作区）、Electron IPC 全通道 sender 校验、沙箱渲染进程与生产 CSP、关闭窗口默认缩到系统托盘后台运行（可随时从托盘或设置彻底退出）。Full Access 对多数面免提示，但凭据文件永不放行。最新全量审核与残余风险见 [`AUDIT-2026-12-14.md`](AUDIT-2026-12-14.md)。
+“始终允许”规则按规范化工作区分别存于 `~/.witness/approvals/<工作区哈希>.json`——既不写进仓库，也不在不同项目间共享——每条规则还记录原始审批文案，设置页可查看真正批准了什么。旧的全局 `approval-rules.json` 不再生效。
+
+此外还有：工作区写入模式下的 deny-by-default 命令分类、只读模式严格白名单、`realpath` 围栏拦截符号链接逃逸、子进程凭据剥离、每个工具结果的秘密脱敏、内置浏览器的主进程网络层围栏（私网/环回/链路本地段、IPv6 映射/6to4/Teredo 形式、DNS 重绑定与重定向）、工作区 `.harness/mcp.json` 默认不信任（需显式信任该工作区）、Electron IPC 全通道 sender 校验、沙箱渲染进程与生产 CSP、关闭窗口默认缩到系统托盘后台运行（可随时从托盘或设置彻底退出）。Full Access 对多数面免提示，但凭据文件永不放行。
+
+**注意：`workspace-write` 不是操作系统沙箱。** 文件工具做了路径围栏，但 `bash`、`run_script`、`computer_*` 仍以当前用户权限执行。需要真正的隔离边界时请显式启用 `HARNESS_SANDBOX=wsl2`（WSL2 不可用时回退到本机）。原始全量审核与残余风险见 [`AUDIT-2026-12-14.md`](AUDIT-2026-12-14.md)。
 
 ## 架构
 

@@ -6,11 +6,11 @@
     <meta name="color-scheme" content="light dark" />
     <!-- Renderer CSP: no remote code. Script needs 'unsafe-eval' for
          the Vite/React dev refresh hook; packaged builds load only
-         'self' scripts. img/connect allow data:/blob: for attached
-         and captured images plus the dev HMR socket. -->
+         'self' scripts. img allows data:/blob: for attached and
+         captured images; connect stays local for the dev HMR socket. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' data: blob: ws: wss: http://127.0.0.1:* https:; object-src 'none'; base-uri 'self'"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'self'"
     />
     <title>Witness Desktop</title>
   </head>

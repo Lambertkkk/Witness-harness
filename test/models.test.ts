@@ -30,7 +30,7 @@ describe("Model catalog (ADR 0022)", () => {
     expect(ids).toContain("qwen2.5-coder:14b");
     expect(
       builtinModels().every((m) =>
-        ["deepseek", "longcat", "openai", "openrouter", "siliconflow", "ollama"].includes(
+        ["deepseek", "longcat", "opencode-go", "openai", "openrouter", "siliconflow", "ollama"].includes(
           m.provider,
         ),
       ),

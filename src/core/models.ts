@@ -40,6 +40,19 @@ const CATALOG: Record<
     { id: "deepseek-reasoner", label: "V3.2 思考模式（兼容名）", vision: false, computerUse: false },
   ],
   longcat: [{ id: "LongCat-2.5", label: "LongCat 2.5 · 默认" }],
+  "opencode-go": [
+    { id: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash 1214 · 默认 / 多模态", vision: true, computerUse: true },
+    { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro · 更强推理" },
+    { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", vision: true },
+    { id: "kimi-k3", label: "Kimi K3", vision: true },
+    { id: "glm-5.4", label: "GLM-5.4", vision: true },
+    { id: "glm-5.3-flash", label: "GLM-5.3-Flash", vision: true },
+    { id: "qwen3.8-max", label: "Qwen3.8 Max", vision: true },
+    { id: "minimax-m4", label: "MiniMax M4", vision: true },
+    { id: "longcat-2.5", label: "LongCat 2.5", vision: true },
+    { id: "step-5", label: "Step 5", vision: true },
+    { id: "mimo-v2.6-pro", label: "MiMo-V2.6-Pro", vision: true },
+  ],
   openai: [
     { id: "gpt-5-mini", label: "GPT-5 Mini · 默认" },
     { id: "gpt-5", label: "GPT-5" },
@@ -72,7 +85,17 @@ const PROVIDER_ALIASES: Record<string, Provider> = {
   long: "longcat",
   lc: "longcat",
   龙猫: "longcat",
+  "opencode-go": "opencode-go",
+  opencode: "opencode-go",
+  oc: "opencode-go",
+  ocg: "opencode-go",
+  go: "opencode-go",
 };
+
+/** Resolve a provider alias token (`go`, `ds`, `龙猫`, …) to its canonical id. */
+export function providerAlias(token: string): Provider | undefined {
+  return PROVIDER_ALIASES[token.trim().toLowerCase()];
+}
 
 /** Case-insensitive aliases that let the user type a friendly name. */
 const MODEL_ALIASES: Record<string, string> = {
@@ -97,6 +120,7 @@ export function builtinModels(): ModelInfo[] {
   for (const provider of [
     "deepseek",
     "longcat",
+    "opencode-go",
     "openai",
     "openrouter",
     "siliconflow",
@@ -163,6 +187,13 @@ export function normalizeModelId(raw: string): string {
 export function inferProvider(modelId: string, current: Provider): Provider {
   const k = modelId.trim().toLowerCase();
   if (PROVIDER_ALIASES[k]) return PROVIDER_ALIASES[k];
+  // OpenCode Go catalog ids overlap DeepSeek / LongCat names — while on Go,
+  // a known Go model stays on Go instead of switching to the native preset.
+  if (
+    current === "opencode-go" &&
+    CATALOG["opencode-go"].some((m) => m.id.toLowerCase() === k)
+  )
+    return "opencode-go";
   if (k.startsWith("longcat")) return "longcat";
   // Ollama tags carry a ":size" suffix (qwen2.5-coder:14b); nothing else does.
   if (k.includes(":")) return "ollama";
@@ -191,6 +222,16 @@ export function resolveModel(
   const token = raw.trim();
   const alias = PROVIDER_ALIASES[token.toLowerCase()];
   if (alias) return { provider: alias, model: defaultModelFor(alias) };
+  // Friendly aliases resolve within the current OpenCode Go catalog first
+  // (Go's wire ids are deepseek-v4.1-flash / deepseek-v4-pro, unlike the
+  // native DeepSeek preset's deepseek-flash alias).
+  if (current === "opencode-go") {
+    const k = token.toLowerCase();
+    if (["flash", "v4.1", "v4.1flash", "v4.1-flash", "deepseek-v4.1-flash"].includes(k))
+      return { provider: "opencode-go", model: "deepseek-v4.1-flash" };
+    if (["pro", "v4pro", "v4-pro", "deepseek-v4-pro"].includes(k))
+      return { provider: "opencode-go", model: "deepseek-v4-pro" };
+  }
   const model = normalizeModelId(token);
   return { provider: inferProvider(model, current), model };
 }

@@ -6,6 +6,6 @@ import { defineConfig } from "vitest/config";
 // desktop tests too and fails resolving browser-side packages.
 export default defineConfig({
   test: {
-    exclude: ["**/node_modules/**", "**/desktop/**", "**/build/**", "**/dist/**", "**/release/**"],
+    exclude: ["**/node_modules/**", "**/desktop/**", "**/witness-remote/**", "**/build/**", "**/dist/**", "**/release/**"],
   },
 });

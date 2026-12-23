@@ -791,6 +791,9 @@ describe("browser tools", () => {
     expect(ops.map((o) => o.op)).toEqual([
       "navigate",
       "snapshot",
+      // browser_eval first reads page state so its approval scope can
+      // bind to the page origin (audit M3).
+      "state",
       "eval",
       "screenshot",
       "back",

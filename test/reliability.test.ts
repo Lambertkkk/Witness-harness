@@ -57,6 +57,24 @@ describe("Failure classification (ADR 0014)", () => {
     expect(billing.advice).toContain("余额不足");
   });
 
+  it("classifies quota-shaped 429s as billing and aborts before network", () => {
+    // M7: a 429 whose payload is a quota/billing rejection must not be
+    // treated as transient rate-limiting.
+    expect(
+      classifyFailure({
+        status: 429,
+        message:
+          "You exceeded your current quota, please check your plan and billing details. (insufficient_quota)",
+      }).kind,
+    ).toBe("billing");
+    const abort = new Error("The operation was aborted");
+    abort.name = "AbortError";
+    expect(classifyFailure(abort).kind).toBe("aborted");
+    const abortedFetch = new TypeError("fetch failed");
+    abortedFetch.name = "AbortError";
+    expect(classifyFailure(abortedFetch).kind).toBe("aborted");
+  });
+
   it("classifies network / bad-request / unknown", () => {
     expect(classifyFailure({ code: "ECONNRESET", message: "reset" }).kind).toBe(
       "network",
@@ -254,5 +272,69 @@ describe("DeepSeekAdapter stream retry behavior", () => {
       }
     }).rejects.toThrow("402 Insufficient Balance");
     expect(attempts).toBe(1);
+  });
+
+  it("does not retry a quota-shaped 429 (billing fails fast)", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    adapter.retryDelaysMs = [1, 1, 1, 1];
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      const err = new Error(
+        "You exceeded your current quota, please check your plan and billing details.",
+      ) as Error & { status?: number };
+      err.status = 429;
+      throw err;
+    };
+
+    await expect(async () => {
+      for await (const _c of adapter.stream([], [], new AbortController().signal)) {
+        /* no chunks expected */
+      }
+    }).rejects.toThrow("exceeded your current quota");
+    expect(attempts).toBe(1);
+  });
+
+  it("honors Retry-After on retryable HTTP errors, capped at last backoff", async () => {
+    const cfg = {
+      apiKey: "test",
+      baseURL: "http://localhost",
+      model: "test",
+      provider: "deepseek",
+    } as any;
+    const adapter = new DeepSeekAdapter(cfg);
+    adapter.retryDelaysMs = [5, 5000, 5000, 5000];
+    const retries: Array<[number, number, number, number | undefined]> = [];
+    adapter.onRetry = (attempt, maxRetries, delayMs, status) => {
+      retries.push([attempt, maxRetries, delayMs, status]);
+    };
+    let attempts = 0;
+    (adapter as any).streamOnce = async function* () {
+      attempts++;
+      if (attempts === 1) {
+        const err = new Error("429 rate limit") as Error & {
+          status?: number;
+          headers?: Headers;
+        };
+        err.status = 429;
+        err.headers = new Headers({ "retry-after": "1" });
+        throw err;
+      }
+      yield { type: "text", text: "ok" };
+      return { finishReason: "stop" };
+    };
+
+    const chunks: any[] = [];
+    for await (const c of adapter.stream([], [], new AbortController().signal)) {
+      chunks.push(c);
+    }
+    expect(attempts).toBe(2);
+    expect(retries).toEqual([[1, 4, 1000, 429]]);
   });
 });

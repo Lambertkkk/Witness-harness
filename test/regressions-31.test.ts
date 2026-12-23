@@ -66,8 +66,9 @@ describe("approvalScope flag handling (ADR 0031)", () => {
     expect(approvalScope("git --no-pager log")).toBe("git log");
   });
 
-  it("falls back to the program when only flags are present", () => {
-    expect(approvalScope("git --version")).toBe("git");
+  it("binds flags-only commands (no subcommand) to the exact command digest", () => {
+    expect(approvalScope("git --version")).toMatch(/^cmd:[0-9a-f]{16}$/);
+    expect(approvalScope("git --version")).not.toBe(approvalScope("git log"));
   });
 });
 

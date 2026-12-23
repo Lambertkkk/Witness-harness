@@ -17,6 +17,8 @@
  * Trae's two SOLO functions run the series twice, ~30s total). Every
  * wait is abortable so the stop button stays responsive mid-backoff.
  */
+import { classifyFailure } from "../core/failure.js";
+
 export const TRANSPORT_RETRY_DELAYS_MS: readonly number[] = [
   1_000, 2_000, 4_000, 8_000,
 ];
@@ -129,5 +131,53 @@ export function parseRetryAfterMs(
   if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
   const at = Date.parse(header);
   if (!Number.isNaN(at)) return Math.max(0, at - now);
+  return undefined;
+}
+
+/**
+ * True for billing/quota rejections — 402s and quota-shaped 429s
+ * ("insufficient_quota", "exceeded your current quota"). Resending the
+ * identical request cannot heal these, so adapters must fail fast
+ * instead of burning the retry budget (audit M7).
+ */
+export function isBillingError(err: unknown): boolean {
+  return classifyFailure(err).kind === "billing";
+}
+
+/**
+ * Extract a server `Retry-After` from an SDK/HTTP error's headers —
+ * `Headers` instances (`.get`) and plain objects both occur across
+ * adapters. Returns undefined when absent/unparseable.
+ */
+export function retryAfterMsFromError(
+  err: unknown,
+  now: number = Date.now(),
+): number | undefined {
+  const candidates: unknown[] = [
+    (err as { headers?: unknown } | null)?.headers,
+    (err as { response?: { headers?: unknown } } | null)?.response
+      ?.headers,
+  ];
+  for (const h of candidates) {
+    if (!h) continue;
+    const getter = (h as { get?: unknown }).get;
+    if (typeof getter === "function") {
+      const v = (getter as (k: string) => string | null).call(
+        h,
+        "retry-after",
+      );
+      if (v) return parseRetryAfterMs(v, now);
+    } else if (typeof h === "object") {
+      for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
+        if (
+          k.toLowerCase() === "retry-after" &&
+          typeof v === "string" &&
+          v.length > 0
+        ) {
+          return parseRetryAfterMs(v, now);
+        }
+      }
+    }
+  }
   return undefined;
 }

@@ -27,15 +27,23 @@ describe("ApprovalPolicy", () => {
       key: "run_script:script:node:abc123",
       family: "script:node:abc123",
     });
-    // Unscoped fallback keeps the legacy shapes for tools that pass none.
-    expect(approvalKey("bash", "git status --short")).toEqual({
-      key: "bash:git",
-      family: "git",
-    });
+    // Unscoped bash calls get a unique non-family key and are refused by
+    // remember/allows, so a caller that forgets the scope can never fall back
+    // to a family-wide auto-allow.
+    const unscoped = approvalKey("bash", "git status --short");
+    expect(unscoped.family).toBe("*");
+    expect(unscoped.key).toBe(`bash:unscoped:${unscoped.key.split(":")[2]}`);
     expect(approvalKey("write_file", "src/x.ts")).toEqual({
       key: "write_file:*",
       family: "*",
     });
+  });
+
+  it("unscoped bash can never be remembered or auto-allowed", () => {
+    const policy = new ApprovalPolicy(file);
+    policy.remember("bash", "执行命令：git status");
+    expect(policy.allows("bash", "执行命令：git status")).toBe(false);
+    expect(policy.list()).toEqual([]);
   });
 
   it("scoped remember does not authorize other scopes", () => {
@@ -52,15 +60,17 @@ describe("ApprovalPolicy", () => {
 
   it("remembers, persists across instances, and revokes", () => {
     const policy = new ApprovalPolicy(file);
-    expect(policy.allows("bash", "git diff")).toBe(false);
-    policy.remember("bash", "git status");
-    expect(policy.allows("bash", "git diff HEAD")).toBe(true);
-    expect(policy.allows("bash", "npm test")).toBe(false);
+    expect(policy.allows("bash", "执行命令：git status", "git status")).toBe(false);
+    policy.remember("bash", "执行命令：git status", "git status");
+    expect(policy.allows("bash", "执行命令：git status", "git status")).toBe(true);
+    expect(policy.allows("bash", "执行命令：git diff", "git diff")).toBe(false);
+    expect(policy.allows("bash", "执行命令：git push", "git push")).toBe(false);
 
     const reloaded = new ApprovalPolicy(file);
-    expect(reloaded.list().map((r) => r.key)).toEqual(["bash:git"]);
-    expect(reloaded.revoke("bash:git")).toBe(true);
-    expect(reloaded.allows("bash", "git status")).toBe(false);
+    expect(reloaded.list().map((r) => r.key)).toEqual(["bash:git status"]);
+    expect(reloaded.list()[0]!.reason).toContain("git status");
+    expect(reloaded.revoke("bash:git status")).toBe(true);
+    expect(reloaded.allows("bash", "执行命令：git status", "git status")).toBe(false);
     expect(new ApprovalPolicy(file).list()).toEqual([]);
   });
 });

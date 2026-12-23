@@ -52,9 +52,25 @@ describe("approvalScope (ADR 0030)", () => {
     expect(approvalScope("npm i -D vitest")).toBe("npm i");
   });
 
-  it("scopes a plain program to its name", () => {
-    expect(approvalScope("rm -rf build")).toBe("rm");
-    expect(approvalScope("python script.py --x")).toBe("python");
+  it("binds an ordinary program to a digest of the whole command line", () => {
+    // Audit H1: non-package programs are never family-wide. Approving
+    // `rm -rf build` must not authorize `rm -rf ~` or any other command.
+    for (const c of ["rm -rf build", "python script.py --x", "node evil.js"]) {
+      expect(approvalScope(c)).toMatch(/^cmd:[0-9a-f]{16}$/);
+    }
+    expect(approvalScope("rm -rf build")).not.toBe(approvalScope("rm -rf ~"));
+    expect(approvalScope("rm -rf build")).toBe(
+      approvalScope("rm   -rf   build"),
+    );
+    // Compound / expanded commands are digest-bound too, never a family key.
+    expect(approvalScope("git push && calc.exe")).toMatch(/^cmd:[0-9a-f]{16}$/);
+    expect(approvalScope("git push && calc.exe")).not.toBe(
+      approvalScope("git push && notepad.exe"),
+    );
+    expect(approvalScope('echo "a\\" & calc.exe')).toMatch(/^cmd:[0-9a-f]{16}$/);
+    expect(approvalScope("git push %PATH%")).toMatch(/^cmd:[0-9a-f]{16}$/);
+    expect(approvalScope("git diff --output=out.patch")).toMatch(/^cmd:[0-9a-f]{16}$/);
+    expect(approvalScope("")).toBe("");
   });
 
   it("skips flags (with their values) to find the subcommand", () => {

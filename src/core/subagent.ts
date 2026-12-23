@@ -56,7 +56,7 @@ function buildChildPrompt(objective: string): string {
     "",
     "## 硬约束",
     "- 你**没有写权限**：write_file / edit_file / 写命令一律不可用，不要尝试。",
-    "- 你只能读：read_file / glob / grep / list_dir，以及只读 bash（ls/cat/grep/git log/diff/show 等）。",
+    "- 你只能读：read_file / glob / grep / list_dir。你没有 bash，也没有任何写权限或脚本执行权限。",
     "- 不要复述过程。主 Agent 看不到你的中间步骤，只看得到你的最终结论。",
     `- 大范围查找要先用 glob/grep 缩小范围，不要逐个文件硬读。`,
     "",

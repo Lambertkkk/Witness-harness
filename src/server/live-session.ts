@@ -26,6 +26,7 @@ import { WorkbuddyAdapter } from "../llm/workbuddy.js";
 import { buildSymbolMap } from "../core/symbols.js";
 import { modelCaps, normalizeModelId, supportsComputerUse } from "../core/models.js";
 import { lineDiffStats } from "../tools/filesystem.js";
+import { approvalScope } from "../tools/bash.js";
 import type { ApprovalPolicy } from "./approval-policy.js";
 import {
   listPlugins,
@@ -264,6 +265,9 @@ export class LiveSession {
       if (this.cfg.provider === "deepseek") {
         return modelCaps(this.cfg.provider, this.cfg.model).vision;
       }
+      if (this.cfg.provider === "opencode-go") {
+        return modelCaps(this.cfg.provider, this.cfg.model).vision;
+      }
       if (this.cfg.provider === "longcat") return false;
       if (this.cfg.provider === "openai") {
         return /^gpt-(4o|4\.1|5|chatgpt)/i.test(this.cfg.model) || undefined;
@@ -282,6 +286,7 @@ export class LiveSession {
           : "standard";
     if (
       !this.adapter ||
+      this.adapter.cfg.provider !== this.cfg.provider ||
       this.adapter.cfg.apiKey !== this.cfg.apiKey ||
       this.adapter.cfg.baseURL !== this.cfg.baseURL ||
       this.adapter.cfg.model !== this.cfg.model ||
@@ -304,7 +309,7 @@ export class LiveSession {
               accessField: this.pluginCredential?.auth?.field,
               refreshField: this.pluginCredential?.auth?.refreshField,
             })
-          : new DeepSeekAdapter(this.cfg);
+          : new DeepSeekAdapter(this.cfg, { sessionId: this.id });
     }
 
     const subagentHost: SubagentHost = {
@@ -503,7 +508,17 @@ export class LiveSession {
   ): Promise<ApprovalAnswer> {
     const turnId = opts?.turnId;
     const scope = opts?.scope;
-    if (this.approvalPolicy?.allows(name, reason, scope)) {
+    // Audit H1 defense in depth: a bash request may only take the persisted
+    // shortcut when the supplied scope equals the scope freshly derived from
+    // the exact command in the prompt. A missing/mismatched/stale scope (e.g.
+    // a compound line that inherited a family key) always prompts.
+    let policyScope = scope;
+    if (name === "bash") {
+      const prefix = "执行命令：";
+      const cmd = reason.startsWith(prefix) ? reason.slice(prefix.length) : "";
+      if (!cmd || !scope || scope !== approvalScope(cmd)) policyScope = undefined;
+    }
+    if (this.approvalPolicy?.allows(name, reason, policyScope)) {
       this.notify("session/update", {
         update: { type: "notice", level: "info", message: `已按记忆规则自动允许：${name}` },
       });

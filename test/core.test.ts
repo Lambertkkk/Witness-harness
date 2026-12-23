@@ -336,7 +336,11 @@ describe("Command classification (D8)", () => {
     expect(hasUnquotedRedirect("echo 'a > b'")).toBe(
       process.platform === "win32",
     );
-    expect(hasUnquotedRedirect("echo foo \\> bar")).toBe(false);
+    // Audit H2: cmd.exe has no backslash escaping, so `\>` still redirects;
+    // POSIX treats `>` as an escaped literal.
+    expect(hasUnquotedRedirect("echo foo \\> bar")).toBe(
+      process.platform === "win32",
+    );
   });
 });
 
@@ -364,10 +368,13 @@ describe("Bash Windows separator rewriting (REG)", () => {
     expect(rewriteWindowsSeparators('echo "He said \\"hi\\"; next"')).toBe(
       'echo "He said \\"hi\\"; next"',
     );
-    expect(splitShellSegments('echo "He said \\"a|b\\"" | head')).toEqual([
-      'echo "He said \\"a|b\\""',
-      "head",
-    ]);
+    // Audit H2: POSIX backslash escaping keeps `|` inside the quoted string;
+    // in cmd.exe `\"` closes the quote, so the `|` is a real pipe separator.
+    expect(splitShellSegments('echo "He said \\"a|b\\"" | head')).toEqual(
+      process.platform === "win32"
+        ? ['echo "He said \\"a', 'b\\""', "head"]
+        : ['echo "He said \\"a|b\\""', "head"],
+    );
   });
 });
 

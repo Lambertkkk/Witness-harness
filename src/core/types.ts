@@ -381,7 +381,14 @@ export type ToolDef = {
 
 // ---------- Config ----------
 
-export type Provider = "deepseek" | "longcat" | "openai" | "openrouter" | "siliconflow" | "ollama";
+export type Provider =
+  | "deepseek"
+  | "longcat"
+  | "opencode-go"
+  | "openai"
+  | "openrouter"
+  | "siliconflow"
+  | "ollama";
 
 export type Config = {
   /** Which provider to use. See ADR 0004. */

@@ -12,6 +12,7 @@ const {
   nativeImage,
   safeStorage,
   screen,
+  session,
   shell,
   Menu,
   Tray,
@@ -629,6 +630,219 @@ function browserViewAlive() {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Browser private-network guard (audit M2)
+ *
+ * The server-side gate only sees the initial navigate. Page scripts,
+ * <meta refresh>, links and 302 redirects can still point the embedded
+ * browser at loopback/private/cloud-metadata endpoints, and a public
+ * hostname may rebind to a private IP after the preflight. Enforce the
+ * boundary at the network layer for the browser view's webContents only.
+ * ------------------------------------------------------------------ */
+const dnsPromises = require("node:dns").promises;
+const browserWebContentsIds = new Set();
+/** host -> expiry ms. Set only by an approved navigate (or manual browsing). */
+const browserPrivateGrants = new Map();
+/** host -> { private, expires } — avoids a DNS lookup on every request. */
+const browserDnsCache = new Map();
+const PRIVATE_GRANT_TTL_MS = 120_000;
+const DNS_CACHE_TTL_MS = 60_000;
+let browserUiMode = false; // true after a manual (UI) navigation
+
+function parseIpv4Strict(host) {
+  const parts = String(host).split(".");
+  if (parts.length !== 4) return null;
+  let addr = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    addr = ((addr << 8) | n) >>> 0;
+  }
+  return addr;
+}
+
+function isPrivateIpv4(addr) {
+  const a = (addr >>> 24) & 0xff;
+  const b = (addr >>> 16) & 0xff;
+  const c = (addr >>> 8) & 0xff;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 240
+  );
+}
+
+function parseIpv6Groups(raw) {
+  let s = String(raw)
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/%.*$/, "");
+  if (!s.includes(":")) return null;
+  const v4 = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (v4) {
+    const ip = parseIpv4Strict(v4[2]);
+    if (ip === null) return null;
+    s = `${v4[1]}${((ip >>> 16) & 0xffff).toString(16)}:${(ip & 0xffff).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const groups = (part) => {
+    if (!part) return [];
+    const out = [];
+    for (const g of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const head = groups(halves[0] ?? "");
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = groups(halves[1] ?? "");
+  if (!tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+function isPrivateIpv6(groups) {
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] =
+    groups;
+  const embeddedV4 = ((g6 << 16) | g7) >>> 0;
+  const zeroPrefix = (n) => {
+    for (let i = 0; i < n; i++) if (groups[i] !== 0) return false;
+    return true;
+  };
+  if (groups.every((g) => g === 0)) return true;
+  if (zeroPrefix(7) && g7 === 1) return true;
+  if (zeroPrefix(5) && (g5 === 0xffff || g5 === 0))
+    return isPrivateIpv4(embeddedV4);
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0)
+    return isPrivateIpv4(embeddedV4);
+  if (g0 === 0x2002) return true; // 6to4
+  if (g0 === 0x2001 && g1 === 0x0000) return true; // Teredo
+  if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentation
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // discard
+  if ((g0 & 0xfe00) === 0xfc00) return true; // unique-local
+  if ((g0 & 0xffc0) === 0xfe80) return true; // link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // site-local
+  if ((g0 & 0xff00) === 0xff00) return true; // multicast
+  return false;
+}
+
+function isPrivateHostLiteral(host) {
+  const h = String(host ?? "")
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (!h) return true;
+  const ip = parseIpv4Strict(h);
+  if (ip !== null) return isPrivateIpv4(ip);
+  if (h.includes(":")) {
+    const groups = parseIpv6Groups(h);
+    return groups === null ? true : isPrivateIpv6(groups);
+  }
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h.endsWith(".home.arpa")
+  );
+}
+
+function browserHostFromUrl(raw) {
+  try {
+    const u = new URL(String(raw));
+    return (u.hostname || "")
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function grantPrivateHost(host) {
+  if (host) browserPrivateGrants.set(host, Date.now() + PRIVATE_GRANT_TTL_MS);
+}
+
+function isPrivateHostGranted(host) {
+  const until = browserPrivateGrants.get(host);
+  if (until === undefined) return false;
+  if (until <= Date.now()) {
+    browserPrivateGrants.delete(host);
+    return false;
+  }
+  return true;
+}
+
+async function classifyBrowserHost(host) {
+  const now = Date.now();
+  const cached = browserDnsCache.get(host);
+  if (cached && cached.expires > now) return cached.private;
+  let privateHost = true; // fail closed
+  let timer;
+  try {
+    const rows = await Promise.race([
+      dnsPromises.lookup(host, { all: true, verbatim: true }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("dns timeout")), 1500);
+      }),
+    ]);
+    privateHost =
+      rows.length === 0 ||
+      rows.some((r) => {
+        const ip = parseIpv4Strict(r.address);
+        if (ip !== null) return isPrivateIpv4(ip);
+        const groups = parseIpv6Groups(r.address);
+        return groups === null ? true : isPrivateIpv6(groups);
+      });
+  } catch {
+    privateHost = true;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  browserDnsCache.set(host, { private: privateHost, expires: now + DNS_CACHE_TTL_MS });
+  return privateHost;
+}
+
+function installBrowserNetworkGuard() {
+  try {
+    session.defaultSession.webRequest.onBeforeRequest(
+      { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+      (details, callback) => {
+        if (!browserWebContentsIds.has(details.webContentsId)) return callback({});
+        const host = browserHostFromUrl(details.url);
+        if (!host) return callback({ cancel: true });
+        if (isPrivateHostLiteral(host)) {
+          if (isPrivateHostGranted(host) || browserUiMode) return callback({});
+          return callback({ cancel: true });
+        }
+        // Public-looking hostname: resolve before allowing. Electron keeps the
+        // request pending until the callback fires; fail closed on timeout.
+        classifyBrowserHost(host).then((privateHost) => {
+          if (!privateHost) return callback({});
+          if (isPrivateHostGranted(host) || browserUiMode) return callback({});
+          callback({ cancel: true });
+        });
+      },
+    );
+  } catch (err) {
+    safeWrite(process.stderr, `[browser network guard] install failed: ${err?.message || err}\n`);
+  }
+}
+
 function ensureBrowserView() {
   // A crashed/destroyed view must not be handed out again: every
   // caller would keep talking to a dead webContents.
@@ -649,6 +863,7 @@ function ensureBrowserView() {
   });
   browserView = view;
   const wc = view.webContents;
+  browserWebContentsIds.add(wc.id);
   wc.setWindowOpenHandler(({ url }) => {
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(String(url ?? ""))?.[1]?.toLowerCase();
     if (scheme === "http" || scheme === "https") {
@@ -686,6 +901,7 @@ function ensureBrowserView() {
   wc.once("destroyed", () => {
     // A crashed view must reset the loaded flag and detach, or the
     // next ensure would skip the recovery load / reuse stale state.
+    browserWebContentsIds.delete(wc.id);
     if (browserView === view) {
       browserView = null;
       browserHasLoaded = false;
@@ -860,6 +1076,20 @@ async function browserControl(op, args = {}) {
       if (url && /^file:/i.test(url) && !isAllowedBrowserFileUrl(url)) {
         return {
           error: `拒绝用内置浏览器打开工作区外的本地文件：${url}（只允许工作区/信任目录与应用数据目录内的文件）`,
+        };
+      }
+      // Audit M2: the server passes allowPrivate=true only for an explicitly
+      // approved target (including a public-looking hostname that resolves
+      // into a private range), false for a model navigation to a public
+      // target, and undefined for a manual navigation from the UI.
+      browserPrivateGrants.clear();
+      browserUiMode = args.allowPrivate === undefined;
+      const navHost = browserHostFromUrl(url);
+      if (args.allowPrivate === true) {
+        grantPrivateHost(navHost);
+      } else if (!browserUiMode && navHost && isPrivateHostLiteral(navHost)) {
+        return {
+          error: `拒绝用内置浏览器打开本机/内网地址：${url}（请先在会话中批准该地址）`,
         };
       }
       if (url) {
@@ -1772,6 +2002,8 @@ if (!gotSingleInstanceLock) {
     }
   });
   app.whenReady().then(() => {
+    // Audit M2: network-layer private-range fence for the embedded browser.
+    installBrowserNetworkGuard();
     // Reap pasted-attachment files older than 30 days (they were
     // previously kept forever in userData/attachments).
     try {

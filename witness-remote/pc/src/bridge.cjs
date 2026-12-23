@@ -3,6 +3,7 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const { createInterface } = require("node:readline");
 const QRCode = require("qrcode");
 const os = require("node:os");
 const path = require("node:path");
@@ -15,11 +16,32 @@ const MAX_PROMPT_CHARS = 100_000;
 const PAIR_TTL_MS = 5 * 60 * 1000;
 const APPROVAL_TTL_MS = 5 * 60 * 1000;
 const DECISIONS = new Set(["accept", "decline", "accept_session", "cancel"]);
+const MOBILE_DECISIONS = new Set(["accept", "decline"]);
 const RPC_PREFIX = "remote-rpc-";
 const MAX_ATTACHMENTS = 4;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_UPLOAD_LIMITS = {
+  maxFiles: 200,
+  maxTotalBytes: 200 * 1024 * 1024,
+  maxPerMinute: 12,
+};
 const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SSE_PER_DEVICE = 3;
+const MAX_SSE_TOTAL = 24;
+const ADMIN_ROUTES = new Map([
+  ["GET", new Set(["/admin/status"])],
+  [
+    "POST",
+    new Set([
+      "/admin/pair/new",
+      "/admin/pair/cancel",
+      "/admin/devices/revoke",
+      "/admin/config",
+      "/admin/power",
+    ]),
+  ],
+]);
 const IMAGE_EXTENSIONS = {
   "image/png": ".png",
   "image/jpeg": ".jpg",
@@ -109,7 +131,9 @@ function randomToken(bytes = 32) {
 function defaultConfig() {
   return {
     version: 1,
-    enabled: true,
+    // Opt-in: a fresh install keeps the public listener closed until the user
+    // explicitly enables remote access.
+    enabled: false,
     publicPort: 43821,
     adminPort: 43822,
     publicUrl: "",
@@ -232,8 +256,16 @@ function requireString(value, name, maxLength) {
   return text;
 }
 
+function isValidSessionId(value) {
+  return (
+    typeof value === "string" &&
+    /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,159}$/.test(value) &&
+    !value.includes("..")
+  );
+}
+
 function requireSessionId(value) {
-  if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(value)) {
+  if (!isValidSessionId(value)) {
     throw new HttpError(400, "sessionId 无效");
   }
   return value;
@@ -278,12 +310,29 @@ function createRemoteBridge(options = {}) {
   let adminServer = null;
   let boundPublicPort = 0;
   let boundAdminPort = 0;
+  let publicAccessClosed = false;
   let stopped = false;
   let started = false;
   let rpcSeq = 0;
   let serverReady = false;
   let pairFailures = [];
   let lastSeenPersistAt = 0;
+  let uploadChain = Promise.resolve();
+  const uploadRates = new Map();
+  const uploadLimits = {
+    maxFiles:
+      Number.isInteger(options.uploadLimits?.maxFiles) && options.uploadLimits.maxFiles > 0
+        ? options.uploadLimits.maxFiles
+        : DEFAULT_UPLOAD_LIMITS.maxFiles,
+    maxTotalBytes:
+      Number(options.uploadLimits?.maxTotalBytes) > 0
+        ? Number(options.uploadLimits.maxTotalBytes)
+        : DEFAULT_UPLOAD_LIMITS.maxTotalBytes,
+    maxPerMinute:
+      Number.isInteger(options.uploadLimits?.maxPerMinute) && options.uploadLimits.maxPerMinute > 0
+        ? options.uploadLimits.maxPerMinute
+        : DEFAULT_UPLOAD_LIMITS.maxPerMinute,
+  };
   const pending = new Map();
   const pendingApprovals = new Map();
   const sessionHints = new Map();
@@ -453,8 +502,21 @@ function createRemoteBridge(options = {}) {
     }
   }
 
+  function uploadRootDir() {
+    return path.resolve(userDataDir, "remote-uploads");
+  }
+
+  function uploadSessionDir(sessionId) {
+    const root = uploadRootDir();
+    const dir = path.resolve(root, sessionId);
+    if (dir === root || !dir.startsWith(root + path.sep)) {
+      throw new HttpError(400, "sessionId 无效");
+    }
+    return dir;
+  }
+
   function pruneUploadDirectory() {
-    const root = path.join(userDataDir, "remote-uploads");
+    const root = uploadRootDir();
     const cutoff = Date.now() - UPLOAD_TTL_MS;
     try {
       for (const sessionDir of fs.readdirSync(root, { withFileTypes: true })) {
@@ -480,6 +542,58 @@ function createRemoteBridge(options = {}) {
     }
   }
 
+  function uploadDiskUsage() {
+    const root = uploadRootDir();
+    const stack = [root];
+    let files = 0;
+    let bytes = 0;
+    while (stack.length) {
+      const dir = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile()) {
+          try {
+            const stat = fs.statSync(full);
+            files += 1;
+            bytes += stat.size;
+          } catch {
+            /* raced cleanup */
+          }
+        }
+      }
+    }
+    return { files, bytes };
+  }
+
+  function withUploadLock(task) {
+    const next = uploadChain.then(task, task);
+    uploadChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  function consumeUploadRate(deviceId) {
+    const now = Date.now();
+    const recent = (uploadRates.get(deviceId) || []).filter((at) => now - at < 60_000);
+    if (recent.length >= uploadLimits.maxPerMinute) {
+      uploadRates.set(deviceId, recent);
+      throw new HttpError(429, "附件上传过于频繁，请稍后再试");
+    }
+    recent.push(now);
+    uploadRates.set(deviceId, recent);
+  }
+
   async function handleUpload(req, res, url, device) {
     const sessionId = requireSessionId(url.searchParams.get("sessionId"));
     const requestedKind = url.searchParams.get("kind") === "image" ? "image" : "file";
@@ -493,21 +607,33 @@ function createRemoteBridge(options = {}) {
     const data = await readBinary(req, kind === "image" ? MAX_IMAGE_BYTES : MAX_FILE_BYTES);
     if (!data.length) throw new HttpError(400, "附件内容为空");
 
-    const dir = path.join(userDataDir, "remote-uploads", sessionId);
-    fs.mkdirSync(dir, { recursive: true });
-    const id = `up-${crypto.randomBytes(12).toString("hex")}`;
-    const originalExt = path.extname(name).toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 12);
-    const diskName = `${id}${originalExt || (kind === "image" ? IMAGE_EXTENSIONS[mime] : "")}`;
-    const filePath = path.join(dir, diskName);
-    fs.writeFileSync(filePath, data, { mode: 0o600 });
-    const record = {
-      id, path: filePath, name, kind, mime, size: data.length, sessionId, createdAt: Date.now(),
-    };
-    uploads.set(id, record);
-    audit("upload", { deviceId: device.id, sessionId, uploadId: id, kind, name, bytes: data.length });
-    return writeJson(res, 200, {
-      ok: true,
-      upload: { id, name, kind, mime, size: data.length },
+    return withUploadLock(async () => {
+      pruneExpiredUploads();
+      pruneUploadDirectory();
+      consumeUploadRate(device.id);
+      const usage = uploadDiskUsage();
+      if (
+        usage.files + 1 > uploadLimits.maxFiles ||
+        usage.bytes + data.length > uploadLimits.maxTotalBytes
+      ) {
+        throw new HttpError(413, "附件存储配额已满，请清理旧附件后再试");
+      }
+      const dir = uploadSessionDir(sessionId);
+      fs.mkdirSync(dir, { recursive: true });
+      const id = `up-${crypto.randomBytes(12).toString("hex")}`;
+      const originalExt = path.extname(name).toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 12);
+      const diskName = `${id}${originalExt || (kind === "image" ? IMAGE_EXTENSIONS[mime] : "")}`;
+      const filePath = path.join(dir, diskName);
+      fs.writeFileSync(filePath, data, { mode: 0o600 });
+      const record = {
+        id, path: filePath, name, kind, mime, size: data.length, sessionId, createdAt: Date.now(),
+      };
+      uploads.set(id, record);
+      audit("upload", { deviceId: device.id, sessionId, uploadId: id, kind, name, bytes: data.length });
+      return writeJson(res, 200, {
+        ok: true,
+        upload: { id, name, kind, mime, size: data.length },
+      });
     });
   }
 
@@ -520,17 +646,19 @@ function createRemoteBridge(options = {}) {
   /** Re-read metadata of a live session after a Witness restart. The server's
    * session/list response omits persisted fields for live sessions, so the
    * phone would otherwise see an untitled "新会话" sorted out of order. */
-  function diskMeta(sessionId) {
-    if (!/^[A-Za-z0-9._:-]{1,160}$/.test(String(sessionId || ""))) return null;
+  async function diskMeta(sessionId) {
+    if (!isValidSessionId(sessionId)) return null;
     const file = path.join(userDataDir, "sessions", `${sessionId}.jsonl`);
     try {
-      const stat = fs.statSync(file);
+      const stat = await fs.promises.stat(file);
       const cached = diskMetaCache.get(sessionId);
       if (cached && cached.mtimeMs === stat.mtimeMs) return cached;
       let title = "";
       let firstPrompt = "";
       let turnCount = 0;
-      for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+      const input = fs.createReadStream(file, { encoding: "utf8" });
+      const lines = createInterface({ input, crlfDelay: Infinity });
+      for await (const line of lines) {
         if (!line) continue;
         let event;
         try {
@@ -564,11 +692,11 @@ function createRemoteBridge(options = {}) {
     }
   }
 
-  function enrichSessions(sessions) {
-    return sessions.map((session) => {
+  async function enrichSessions(sessions) {
+    return Promise.all(sessions.map(async (session) => {
       if (!session || typeof session !== "object") return session;
       const hint = sessionHints.get(session.id);
-      const disk = diskMeta(session.id);
+      const disk = await diskMeta(session.id);
       if (!hint && !disk) return session;
       return {
         ...session,
@@ -579,7 +707,7 @@ function createRemoteBridge(options = {}) {
           ? session.turnCount
           : (disk ? disk.turnCount : (hint?.turnCount || 0)),
       };
-    });
+    }));
   }
 
   function sendPendingApprovals(client, sessionId) {
@@ -740,6 +868,7 @@ function createRemoteBridge(options = {}) {
   function resolveApproval(id, decision, source) {
     const item = pendingApprovals.get(id);
     if (!item) return false;
+    if (source === "mobile" && !MOBILE_DECISIONS.has(decision)) return false;
     pendingApprovals.delete(id);
     broadcast({
       method: "remote/approval_resolved",
@@ -1041,6 +1170,9 @@ function createRemoteBridge(options = {}) {
     } catch {
       return writeJson(res, 400, { ok: false, error: "无效请求" });
     }
+    if (config.enabled !== true || publicAccessClosed) {
+      return writeJson(res, 503, { ok: false, error: "远程访问已关闭" });
+    }
     if (req.method === "GET" && url.pathname === "/healthz") {
       return writeJson(res, 200, { ok: true, service: "witness-remote", version: VERSION });
     }
@@ -1072,13 +1204,22 @@ function createRemoteBridge(options = {}) {
       }
 
       if (req.method === "GET" && url.pathname === "/v1/events") {
+        const existing = [...sseClients]
+          .filter((client) => client.deviceId === device.id)
+          .sort((a, b) => a.createdAt - b.createdAt);
+        while (existing.length >= MAX_SSE_PER_DEVICE) {
+          closeSse(existing.shift());
+        }
+        if (sseClients.size >= MAX_SSE_TOTAL) {
+          return writeJson(res, 429, { ok: false, error: "实时连接数已达上限，请稍后重试" });
+        }
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         });
-        const client = { res, deviceId: device.id, closed: false };
+        const client = { res, deviceId: device.id, closed: false, createdAt: Date.now() };
         sseClients.add(client);
         res.write(": witness-remote\n\n");
         writeSse(client, {
@@ -1099,7 +1240,7 @@ function createRemoteBridge(options = {}) {
 
       if (req.method === "GET" && url.pathname === "/v1/sessions") {
         const result = await rpc("session/list", {});
-        return writeJson(res, 200, { ok: true, sessions: enrichSessions(result.sessions || []) });
+        return writeJson(res, 200, { ok: true, sessions: await enrichSessions(result.sessions || []) });
       }
 
       if (req.method === "GET" && url.pathname === "/v1/models") {
@@ -1302,7 +1443,7 @@ function createRemoteBridge(options = {}) {
         if (url.pathname === "/v1/approvals/decide") {
           const approvalId = requireString(body.approvalId, "approvalId", 256);
           const decision = String(body.decision || "");
-          if (!DECISIONS.has(decision)) throw new HttpError(400, "审批决定无效");
+          if (!MOBILE_DECISIONS.has(decision)) throw new HttpError(400, "手机端只能选择允许一次或拒绝");
           pruneExpiredApprovals();
           const item = pendingApprovals.get(approvalId);
           if (!item) throw new HttpError(409, "审批已失效或已被其他设备处理");
@@ -1449,8 +1590,13 @@ function createRemoteBridge(options = {}) {
           const enabled = body.enabled === true;
           config.enabled = enabled;
           persist();
-          if (enabled) await ensurePublicServer();
-          else await closePublicServer("disabled");
+          if (enabled) {
+            await ensurePublicServer();
+            await applyFunnelMapping();
+          } else {
+            disablePublicAccess("disabled");
+            clearFunnelMapping();
+          }
           announceStatus();
           audit(enabled ? "enabled" : "disabled", {});
           return writeJson(res, 200, { ok: true, enabled });
@@ -1467,7 +1613,10 @@ function createRemoteBridge(options = {}) {
 
   function ensurePublicServer() {
     return new Promise((resolve, reject) => {
-      if (publicServer) return resolve();
+      if (publicServer) {
+        publicAccessClosed = false;
+        return resolve();
+      }
       const candidate = http.createServer((req, res) => {
         void handlePublic(req, res).catch((err) => {
           if (!res.headersSent) writeJson(res, 500, { ok: false, error: errorText(err) });
@@ -1488,6 +1637,7 @@ function createRemoteBridge(options = {}) {
       });
       candidate.listen(config.publicPort, "127.0.0.1", () => {
         publicServer = candidate;
+        publicAccessClosed = false;
         boundPublicPort = candidate.address().port;
         log(`remote HTTPS backend listening on 127.0.0.1:${boundPublicPort}`);
         resolve();
@@ -1495,33 +1645,40 @@ function createRemoteBridge(options = {}) {
     });
   }
 
-  function closePublicServer(reason = "disabled") {
-    return new Promise((resolve) => {
-      for (const client of [...sseClients]) {
-        if (reason === "disabled") {
-          writeSse(client, {
-            method: "remote/status",
-            params: { ready: false, enabled: false, reason: "disabled", at: Date.now() },
-          });
-        }
-        closeSse(client);
-      }
-      if (!publicServer) {
-        boundPublicPort = 0;
-        return resolve();
-      }
-      const closing = publicServer;
-      publicServer = null;
-      closing.close(() => {
-        boundPublicPort = 0;
-        resolve();
+  /**
+   * Pausing remote access must NOT release the port that Tailscale Funnel
+   * points at: another local process could bind it and receive public HTTPS
+   * traffic. Keep the listener bound in reject-all mode instead.
+   */
+  function disablePublicAccess(reason = "disabled") {
+    publicAccessClosed = true;
+    for (const client of [...sseClients]) {
+      writeSse(client, {
+        method: "remote/status",
+        params: { ready: false, enabled: false, reason, at: Date.now() },
       });
-      closing.closeAllConnections?.();
-      setTimeout(() => {
-        boundPublicPort = 0;
-        resolve();
-      }, 1500).unref?.();
-    });
+      closeSse(client);
+    }
+  }
+
+  async function applyFunnelMapping() {
+    if (config.enabled !== true || !publicServer || !config.publicUrl) return;
+    if (typeof options.ensureFunnel !== "function") return;
+    try {
+      const result = await options.ensureFunnel(boundPublicPort);
+      if (result === false) log("Tailscale Funnel mapping was not refreshed");
+    } catch (error) {
+      log(`Tailscale Funnel refresh failed: ${errorText(error)}`);
+    }
+  }
+
+  function clearFunnelMapping() {
+    if (!config.publicUrl || typeof options.clearFunnel !== "function") return;
+    try {
+      options.clearFunnel();
+    } catch (error) {
+      log(`Tailscale Funnel cleanup failed: ${errorText(error)}`);
+    }
   }
 
   function ensureAdminServer() {
@@ -1564,10 +1721,11 @@ function createRemoteBridge(options = {}) {
     pruneExpiredUploads();
     pruneUploadDirectory();
     await ensureAdminServer();
-    if (config.enabled === true) {
-      try {
-        await ensurePublicServer();
-      } catch (err) {
+      if (config.enabled === true) {
+        try {
+          await ensurePublicServer();
+          await applyFunnelMapping();
+        } catch (err) {
         audit("start_error", { message: errorText(err) });
         log(`public listener failed: ${errorText(err)}`);
         throw err;
@@ -1579,6 +1737,7 @@ function createRemoteBridge(options = {}) {
   function stop() {
     stopped = true;
     started = false;
+    clearFunnelMapping();
     clearInterval(heartbeat);
     for (const [id, entry] of pending) {
       clearTimeout(entry.timer);
@@ -1603,6 +1762,8 @@ function createRemoteBridge(options = {}) {
     adminServer = null;
     boundPublicPort = 0;
     boundAdminPort = 0;
+    uploadRates.clear();
+    uploadChain = Promise.resolve();
   }
 
   return {
@@ -1616,10 +1777,16 @@ function createRemoteBridge(options = {}) {
     getPublicPort: () => boundPublicPort,
     adminFetch: async (method, pathname, body) => {
       if (!boundAdminPort) return { ok: false, error: "远程桥接尚未启动" };
+      const verb = String(method || "").toUpperCase();
+      const route = String(pathname || "");
+      const allowedRoutes = ADMIN_ROUTES.get(verb);
+      if (!allowedRoutes || !allowedRoutes.has(route)) {
+        return { ok: false, error: "管理接口不存在" };
+      }
       let response;
       try {
-        response = await fetch(`http://127.0.0.1:${boundAdminPort}${pathname}`, {
-          method,
+        response = await fetch(`http://127.0.0.1:${boundAdminPort}${route}`, {
+          method: verb,
           headers: {
             "x-witness-admin": config.adminToken,
             ...(body ? { "content-type": "application/json" } : {}),

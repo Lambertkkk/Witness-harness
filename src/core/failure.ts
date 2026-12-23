@@ -58,6 +58,20 @@ export function classifyFailure(err: unknown): FailureInfo {
         "连接长时间无响应，已自动中断。可直接重新输入指令重试；若反复出现，检查网络代理或换一个模型（/model）。会话已保留，可用 /undo 回滚本轮改动。",
     };
   }
+  // Interruption is terminal, not a transient failure to retry or
+  // reword: an AbortError (user stop / watchdog abort) must classify as
+  // aborted even when the wrapped message also mentions fetch/network.
+  if (
+    e?.name === "AbortError" ||
+    codes.some((c) => c === "ABORT_ERR")
+  ) {
+    return {
+      kind: "aborted",
+      message: msg,
+      advice:
+        "任务已被中断。会话已保留，可直接输入新指令继续，或 /undo 回滚本轮改动。",
+    };
+  }
   if (
     status === 401 ||
     status === 403 ||
@@ -72,7 +86,9 @@ export function classifyFailure(err: unknown): FailureInfo {
   }
   if (
     status === 402 ||
-    /insufficient (balance|credit|quota)|payment required/i.test(msg)
+    /insufficient[_\s-]?(?:balance|credit|quota)|exceeded[^.]{0,60}quota|quota[^.]{0,40}exceeded|payment required|billing (?:details|failed|error)/i.test(
+      msg,
+    )
   ) {
     return {
       kind: "billing",

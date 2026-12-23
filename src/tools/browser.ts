@@ -92,42 +92,156 @@ function parseLooseIpv4(host: string): number | null {
 }
 
 function isPrivateIpv4(addr: number): boolean {
+  // Audit M2: full IANA special-purpose ranges, not just 10/8 + 192.168/16.
   const a = (addr >>> 24) & 0xff;
   const b = (addr >>> 16) & 0xff;
+  const c = (addr >>> 8) & 0xff;
   return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 169 && b === 254)
+    a === 0 || // 0.0.0.0/8 "this network"
+    a === 10 || // 10.0.0.0/8
+    a === 127 || // 127.0.0.0/8 loopback
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 carrier-grade NAT
+    (a === 169 && b === 254) || // 169.254.0.0/16 link-local
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+    (a === 192 && b === 168) || // 192.168.0.0/16
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || // 192.0.0.0/24 IETF + 192.0.2.0/24 doc
+    (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 benchmarking
+    (a === 198 && b === 51 && c === 100) || // 198.51.100.0/24 documentation
+    (a === 203 && b === 0 && c === 113) || // 203.0.113.0/24 documentation
+    a >= 240 // 240.0.0.0/4 reserved + 255.255.255.255 broadcast
   );
 }
 
-/** file: URLs and loopback/private/link-local hosts need approval. */
-function sensitiveNavigateTarget(rawUrl: string): { kind: "file" | "private"; host: string } | null {
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl.trim())
-    ? rawUrl.trim()
-    : `https://${rawUrl.trim()}`;
+/** Expand an IPv6 literal into 8 16-bit groups; null when unparseable. */
+function parseIpv6Groups(raw: string): number[] | null {
+  let s = raw.toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  if (!s.includes(":")) return null;
+  // Embedded IPv4 tail (`::ffff:127.0.0.1`) → two hex groups.
+  const v4 = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (v4) {
+    const ip = parseIpv4Strict(v4[2]!);
+    if (ip === null) return null;
+    s = `${v4[1]}${((ip >>> 16) & 0xffff).toString(16)}:${(ip & 0xffff).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const out: number[] = [];
+    for (const g of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const head = parseGroups(halves[0] ?? "");
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parseGroups(halves[1] ?? "");
+  if (!tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...tail];
+}
+
+function parseIpv4Strict(host: string): number | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  let addr = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    addr = ((addr << 8) | n) >>> 0;
+  }
+  return addr;
+}
+
+/** Is an IPv6 literal loopback/private/link-local/special (audit M2)? */
+function isPrivateIpv6(groups: number[]): boolean {
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = groups;
+  const embeddedV4 = ((g6 << 16) | g7) >>> 0;
+  const allZeroPrefix = (n: number): boolean => {
+    for (let i = 0; i < n; i++) if (groups[i] !== 0) return false;
+    return true;
+  };
+  if (groups.every((g) => g === 0)) return true; // ::/128 unspecified
+  if (allZeroPrefix(7) && g7 === 1) return true; // ::1 loopback
+  // ::ffff:0:0/96 IPv4-mapped and ::/96 IPv4-compatible.
+  if (allZeroPrefix(5) && (g5 === 0xffff || g5 === 0)) {
+    return isPrivateIpv4(embeddedV4);
+  }
+  // 64:ff9b::/96 NAT64 well-known prefix.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPrivateIpv4(embeddedV4);
+  }
+  // 2002::/16 6to4 tunnels to an arbitrary IPv4 destination.
+  if (g0 === 0x2002) return true;
+  if (g0 === 0x2001 && g1 === 0x0000) return true; // 2001::/32 Teredo
+  if (g0 === 0x2001 && g1 === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64 discard
+  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+function normalizeNavUrl(rawUrl: string): string {
+  const t = rawUrl.trim();
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`;
+  try {
+    return new URL(withScheme).href;
+  } catch {
+    return t;
+  }
+}
+
+/**
+ * file:/private:sensitive targets and non-web schemes need approval
+ * (audit M2). Returns:
+ *  - file:   local file URL (workspace fence still applies)
+ *  - private: loopback/private/link-local literal or unparseable URL (fail closed)
+ *  - scheme: data:/blob:/javascript:/about:/... — refused outright
+ */
+function sensitiveNavigateTarget(
+  rawUrl: string,
+): { kind: "file" | "private" | "scheme"; host: string; canonical: string } | null {
+  const t = rawUrl.trim();
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`;
   let u: URL;
   try {
     u = new URL(withScheme);
   } catch {
-    return { kind: "private", host: "" }; // unparseable: err on the approval side
+    // Unparseable: err on the approval side (fail closed).
+    return { kind: "private", host: "", canonical: t };
   }
-  if (u.protocol === "file:") return { kind: "file", host: "" };
+  const canonical = u.href;
+  if (u.protocol === "file:") return { kind: "file", host: "", canonical };
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    return { kind: "scheme", host: u.protocol.replace(/:$/, ""), canonical };
+  }
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  // No hostname (e.g. `http:///x`) → treat as private/fail closed.
+  if (!host) return { kind: "private", host: "", canonical };
   const ip = parseLooseIpv4(host);
   if (ip !== null) {
-    return isPrivateIpv4(ip) ? { kind: "private", host } : null;
+    return isPrivateIpv4(ip) ? { kind: "private", host, canonical } : null;
+  }
+  if (host.includes(":")) {
+    const groups = parseIpv6Groups(host);
+    // Unparseable IPv6-looking host: fail closed.
+    if (!groups) return { kind: "private", host, canonical };
+    return isPrivateIpv6(groups) ? { kind: "private", host, canonical } : null;
   }
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host === "::1"
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa")
   ) {
-    return { kind: "private", host };
+    return { kind: "private", host, canonical };
   }
   return null;
 }
@@ -135,16 +249,8 @@ function sensitiveNavigateTarget(rawUrl: string): { kind: "file" | "private"; ho
 function isPrivateIp(addr: string): boolean {
   const v4 = parseLooseIpv4(addr);
   if (v4 !== null) return isPrivateIpv4(v4);
-  const a = addr.toLowerCase();
-  if (a === "::1" || a === "::") return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(a)) return true; // fc00::/7 unique-local
-  if (/^fe[89ab][0-9a-f]:/.test(a)) return true; // fe80::/10 link-local
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
-  if (mapped) {
-    const ip = parseLooseIpv4(mapped[1]!);
-    return ip !== null && isPrivateIpv4(ip);
-  }
-  return false;
+  const groups = parseIpv6Groups(addr);
+  return groups !== null && isPrivateIpv6(groups);
 }
 
 /**
@@ -172,17 +278,25 @@ async function resolvesToPrivateHost(rawUrl: string): Promise<string | null> {
   if (!host || parseLooseIpv4(host) !== null) return null;
   if (host.includes(":")) return isPrivateIp(host) ? host : null; // IPv6 literal
   try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const rows = await Promise.race([
       lookup(host, { all: true, verbatim: true }),
-      new Promise<never>((_res, rej) => setTimeout(() => rej(new Error("dns timeout")), 1500)),
-    ]);
+      new Promise<never>((_res, rej) => {
+        timer = setTimeout(() => rej(new Error("dns timeout")), 1500);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
     for (const r of rows) {
       if (isPrivateIp(r.address)) return host;
     }
-  } catch {
     return null;
+  } catch {
+    // Audit M2: fail closed — an unresolvable/timed-out hostname cannot be
+    // proven public (DNS rebinding / internal-only names), so it goes through
+    // the same approval gate as a literal private address.
+    return host;
   }
-  return null;
 }
 
 function stateText(result: unknown): string {
@@ -227,6 +341,21 @@ export function buildBrowserTools(
       async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
         const a = navigateSchema.parse(args);
         const sensitive = sensitiveNavigateTarget(a.url);
+        // Audit M2: scope remembered approvals by a digest of the full target
+        // URL, so approving one private/file page never widens into any other
+        // host, port or path.
+        const digest = (s: string): string =>
+          createHash("sha256").update(s).digest("hex").slice(0, 16);
+        // Only true when THIS navigation was explicitly approved (or the user
+        // opted out of all prompts via danger-full-access). The main process
+        // uses it as a one-shot allowance for private-network requests.
+        let allowPrivate = false;
+        if (sensitive?.kind === "scheme") {
+          return {
+            content: `拒绝用浏览器打开非 http/https 链接（${sensitive.host || "未知协议"}）：${a.url}`,
+            isError: true,
+          };
+        }
         if (sensitive?.kind === "file") {
           // Workspace fence (not just approval): even an approved
           // navigation must not let the model read arbitrary local
@@ -240,30 +369,42 @@ export function buildBrowserTools(
           if (ctx?.permissionMode === "read-only") {
             return { content: "只读权限模式下禁止用浏览器打开本地文件", isError: true };
           }
-          const refused = await gate(ctx, `用内置浏览器打开本地文件：${a.url}`, `navigate:file:${a.url}`);
+          const refused = await gate(
+            ctx,
+            `用内置浏览器打开本地文件：${a.url}`,
+            `navigate:file:${digest(sensitive.canonical)}`,
+          );
           if (refused) return refused;
         } else if (sensitive?.kind === "private") {
           const refused = await gate(
             ctx,
             `用内置浏览器打开本机/内网地址：${a.url}`,
-            `navigate:private:${sensitive.host || a.url}`,
+            `navigate:private:${digest(sensitive.canonical)}`,
           );
           if (refused) return refused;
-        } else if (ctx?.permissionMode !== "danger-full-access") {
+          allowPrivate = true;
+        } else if (ctx?.permissionMode === "danger-full-access") {
+          // Full Access opted out of gates; the main-process guard still needs
+          // an explicit per-navigation flag so redirects into private ranges
+          // from *public* pages stay blocked.
+          allowPrivate = true;
+        } else if (ctx && typeof ctx.askApproval === "function") {
           // Public-looking hostname may still resolve into the
-          // loopback/private range (DNS rebinding first resolution).
+          // loopback/private range (DNS rebinding first resolution). Failures
+          // and timeouts fail closed to the gate.
           const resolvedPrivate = await resolvesToPrivateHost(a.url);
           if (resolvedPrivate) {
             const refused = await gate(
               ctx,
               `用内置浏览器打开本机/内网地址：${a.url}`,
-              `navigate:private:${resolvedPrivate}`,
+              `navigate:private:${digest(normalizeNavUrl(a.url))}`,
             );
             if (refused) return refused;
+            allowPrivate = true;
           }
         }
         try {
-          const result = await control("navigate", { url: a.url });
+          const result = await control("navigate", { url: a.url, allowPrivate });
           const err = errorOf(result);
           if (err) return { content: `浏览器导航失败：${err}`, isError: true };
           return { content: stateText(result) };
@@ -323,12 +464,22 @@ export function buildBrowserTools(
         if (ctx?.permissionMode === "read-only") {
           return { content: "只读权限模式下禁止在页面中执行脚本", isError: true };
         }
+        let pageUrl = "";
+        try {
+          const page = asRecord(await control("state"));
+          if (page && typeof page["url"] === "string") pageUrl = page["url"];
+        } catch {
+          /* no browser target yet → empty origin, still requires exact code */
+        }
+        const codeDigest = createHash("sha256").update(a.code).digest("hex").slice(0, 16);
+        const originDigest = createHash("sha256").update(pageUrl).digest("hex").slice(0, 16);
         const refused = await gate(
           ctx,
-          `在当前页面中执行脚本：${a.code.slice(0, 80)}${a.code.length > 80 ? "…" : ""}`,
-          // Scope by script content, like run_script: remembering one
-          // eval must not blanket-allow arbitrary scripts on any page.
-          `eval:${createHash("sha256").update(a.code).digest("hex").slice(0, 12)}`,
+          `在当前页面（${pageUrl || "未打开页面"}）中执行脚本：\n${a.code}`,
+          // Bind remembered eval approval to BOTH the exact page URL and the
+          // full script digest. Showing the full code avoids hiding payload in
+          // the 81st character. Audit M3.
+          `eval:${originDigest}:${codeDigest}`,
         );
         if (refused) return refused;
         try {

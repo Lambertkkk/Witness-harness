@@ -572,14 +572,42 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = writeFileSchema.parse(args);
       if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
       const file = ctx.resolvePath(a.path);
+      const relPath = toRel(file, cfg);
+      // Audit M1: harness-internal runtime state (.harness/: sessions,
+      // scripts, shadow git, spill, helper scripts) is never model-writable.
+      if (relPath.split(/[\\/]/)[0] === ".harness") {
+        return {
+          content: `写入失败：拒绝修改 .harness/ 运行目录（harness 内部状态不可由模型写入）：${relPath}`,
+          isError: true,
+        };
+      }
       return withFileLock(file, false, "write", () => {
         // Report only genuinely NEW files (not overwrites), and ignore the
         // harness's own .harness/ runtime data (sessions, scripts, spill).
         const isNew = !existsSync(file);
-        const rel = toRel(file, cfg);
+        const rel = relPath;
         const isHarnessOwn = rel.split(/[\\/]/)[0] === ".harness";
         let oldText = "";
         if (!isNew) {
+          // Audit L2: overwriting an existing file needs a fresh read_file,
+          // exactly like edit_file, so a write can't silently clobber content
+          // changed since the model last looked.
+          if (ctx.readTimestamps) {
+            const lastReadMtime = ctx.readTimestamps.get(file);
+            if (lastReadMtime === undefined) {
+              return {
+                content: `写入失败：覆盖 ${rel} 前必须先调用 read_file 读取它。`,
+                isError: true,
+              };
+            }
+            const currentMtime = statSync(file).mtimeMs;
+            if (Math.abs(currentMtime - lastReadMtime) > 1) {
+              return {
+                content: `写入失败：${rel} 在最近一次 read_file 后已被外部修改，请重新 read_file 确认最新内容后再写入。`,
+                isError: true,
+              };
+            }
+          }
           try {
             oldText = readFileSync(file, "utf8");
           } catch {
@@ -616,6 +644,13 @@ export function buildFilesystemTools(cfg: Config): ToolDef[] {
       const a = editFileSchema.parse(args);
       if (ctx.signal.aborted) return { content: "[运行已取消]", isError: true };
       const file = ctx.resolvePath(a.path, { mustExist: true });
+      const relPath = toRel(file, cfg);
+      if (relPath.split(/[\\/]/)[0] === ".harness") {
+        return {
+          content: `编辑失败：拒绝修改 .harness/ 运行目录（harness 内部状态不可由模型写入）：${relPath}`,
+          isError: true,
+        };
+      }
       return withFileLock(file, false, "write", () => {
         if (ctx.readTimestamps) {
           const lastReadMtime = ctx.readTimestamps.get(file);

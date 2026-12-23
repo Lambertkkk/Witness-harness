@@ -16,8 +16,9 @@ const prodCsp = {
     const strict =
       `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; ` +
       `script-src 'self'; style-src 'self' 'unsafe-inline'; ` +
-      `img-src 'self' data: blob: https:; font-src 'self' data:; ` +
-      `connect-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'" />`;
+      `img-src 'self' data: blob:; font-src 'self' data:; ` +
+      `connect-src 'self'; object-src 'none'; base-uri 'self'; ` +
+      `frame-src 'none'; form-action 'self'" />`;
     return html.replace(
       /<meta\s+http-equiv="Content-Security-Policy"[^>]*\/?>/,
       strict,

@@ -1,12 +1,19 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import OpenAI from "openai";
 import type { Config, Message, ToolDef } from "../core/types.js";
+
+/** OpenCode Go requires clients to identify themselves with their own UA
+ *  (generic SDK names are treated as non-client traffic). */
+const OPENCODE_GO_USER_AGENT = "witness-harness/0.2.0";
+const OPENCODE_GO_CLIENT = "witness-harness";
 import { requireApiKey } from "../core/config.js";
 import { withIdleTimeout, StreamIdleTimeoutError } from "./stream-watchdog.js";
 import {
   TRANSPORT_RETRY_DELAYS_MS,
+  isBillingError,
   isRetryableHttpStatus,
   isRetryableTransportError,
+  retryAfterMsFromError,
   retryDelayMs,
   sleepRetryDelay,
 } from "./retry.js";
@@ -91,8 +98,25 @@ export class DeepSeekAdapter {
    *  declared (live-verified API constraint). Lets the UI warn once. */
   onBuiltinUnavailable?: () => void;
 
-  constructor(public readonly cfg: Config) {
+  constructor(
+    public readonly cfg: Config,
+    opts: { sessionId?: string } = {},
+  ) {
     requireApiKey(cfg);
+    // OpenCode Go hard-requires a stable per-conversation session header on
+    // every chat request (HTTP 400 without it). Keep one id per conversation
+    // so routing + prompt cache stay consistent across adapter rebuilds.
+    const opencodeGoHeaders =
+      cfg.provider === "opencode-go"
+        ? {
+            "User-Agent": OPENCODE_GO_USER_AGENT,
+            "x-opencode-client": OPENCODE_GO_CLIENT,
+            "x-opencode-session":
+              opts.sessionId && opts.sessionId.trim()
+                ? opts.sessionId
+                : `ses_${randomUUID()}`,
+          }
+        : undefined;
     // ADR 0045: the SDK retries 429/5xx internally by default. Combined with
     // our own 3-attempt loop that meant up to 12 requests and two competing
     // backoffs. Keep retry policy in ONE place.
@@ -101,6 +125,7 @@ export class DeepSeekAdapter {
       baseURL: cfg.baseURL,
       maxRetries: 0,
       timeout: cfg.streamIdleTimeoutMs,
+      ...(opencodeGoHeaders ? { defaultHeaders: opencodeGoHeaders } : {}),
     });
   }
 
@@ -246,6 +271,9 @@ export class DeepSeekAdapter {
         // duplicate reasoning/content in logs and TUI. Fail closed immediately.
         if (yieldedAny) throw err;
         if (signal.aborted) throw err;
+        // M7: billing/quota rejections (incl. quota-shaped 429s) never
+        // heal by resending — fail fast with the classified advice.
+        if (isBillingError(err)) throw err;
         lastErr = err;
         // ADR 0027: an idle timeout is often a transient stall (proxy, cold
         // start, very long TTFT), not a dead endpoint. Retry it ONCE, then give
@@ -263,7 +291,16 @@ export class DeepSeekAdapter {
           err?.message?.includes("overloaded") ||
           err?.message?.includes("rate limit");
         if (!isRetryable || attempt === maxRetries) throw err;
-        const delay = retryDelayMs(attempt + 1, this.retryDelaysMs);
+        const backoff = retryDelayMs(attempt + 1, this.retryDelaysMs);
+        // M7: honor server Retry-After here too (previously Trae-only),
+        // capped at the last backoff step so a hostile/absurd header
+        // can't park the turn.
+        const cap =
+          this.retryDelaysMs[this.retryDelaysMs.length - 1] ?? backoff;
+        const delay = Math.min(
+          Math.max(backoff, retryAfterMsFromError(err) ?? 0),
+          cap,
+        );
         // Tell the UI we're backing off, otherwise the TUI looks frozen for up
         // to 8 seconds with no feedback.
         this.onRetry?.(attempt + 1, maxRetries, delay, err?.status);

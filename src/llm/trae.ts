@@ -21,6 +21,7 @@ import {
   isRetryableHttpStatus,
   isRetryableTransportError,
   parseRetryAfterMs,
+  isBillingError,
   retryDelayMs,
   sleepRetryDelay,
 } from "./retry.js";
@@ -802,6 +803,7 @@ export class TraeAdapter extends DeepSeekAdapter {
         // fall-through preserves the existing fail-fast error.
         if (
           isRetryableHttpStatus(lastStatus) &&
+          !isBillingError({ status: lastStatus, message: lastText }) &&
           httpRetries < this.retryDelaysMs.length
         ) {
           httpRetries++;

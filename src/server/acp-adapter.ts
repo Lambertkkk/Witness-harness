@@ -21,7 +21,7 @@ import {
   searchWorkspaceFiles,
   writeWorkspaceFile,
 } from "./file-search.js";
-import { ApprovalPolicy } from "./approval-policy.js";
+import { ApprovalPolicy, approvalPolicyFile } from "./approval-policy.js";
 import { trustWorkspaceMcp } from "../core/mcp.js";
 import {
   addMcpServer,
@@ -112,7 +112,8 @@ function resolvePromptAttachments(
 /** The server side of a small ACP-shaped protocol. */
 export class AcpAdapter {
   private sessions = new Map<string, LiveSession>();
-  private approvalPolicy?: ApprovalPolicy;
+  /** One persisted approval store per canonical workspace (audit H1). */
+  private approvalPolicies = new Map<string, ApprovalPolicy>();
   private initialized = false;
 
   /**
@@ -149,14 +150,19 @@ export class AcpAdapter {
     return [...byId.values()].filter((s) => s.turnCount > 0);
   }
 
-  /** Shared persisted approval rules, stored next to the session logs. */
+  /**
+   * Approval rules are scoped per canonical workspace under
+   * `~/.witness/approvals/<wsHash>.json` — never in the repo and never shared
+   * across unrelated projects (audit H1).
+   */
   private policyFor(cfg: Config): ApprovalPolicy {
-    if (!this.approvalPolicy) {
-      this.approvalPolicy = new ApprovalPolicy(
-        join(cfg.sessionsDir, "..", "approval-rules.json"),
-      );
+    const file = approvalPolicyFile(cfg.workspaceRoot);
+    let policy = this.approvalPolicies.get(file);
+    if (!policy) {
+      policy = new ApprovalPolicy(file);
+      this.approvalPolicies.set(file, policy);
     }
-    return this.approvalPolicy;
+    return policy;
   }
   private writer: JsonLineWriter;
   private terminals: TerminalService;

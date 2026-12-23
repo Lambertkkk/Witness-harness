@@ -82,6 +82,7 @@ export function isNotification(msg: RpcMessage): msg is RpcNotification {
 /** Split a stream of UTF-8 text into JSONL messages. */
 export class JsonLineReader {
   private buf = "";
+  private droppingOversized = false;
 
   /** Hard cap on one undelimited frame (base64 image prompts included). */
   static readonly MAX_FRAME_BYTES = 32 * 1024 * 1024;
@@ -89,28 +90,37 @@ export class JsonLineReader {
   push(chunk: string | Buffer): RpcMessage[] {
     this.buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
     const out: RpcMessage[] = [];
-    // Cap the FIRST line: a newline later in the buffer must not let
-    // an oversized frame through (previous check only fired when no
-    // newline existed at all).
-    {
-      const firstNl = this.buf.indexOf("\n");
-      const firstLineLen = firstNl >= 0 ? firstNl : this.buf.length;
-      if (firstLineLen > JsonLineReader.MAX_FRAME_BYTES) {
-        this.buf = firstNl >= 0 ? this.buf.slice(firstNl + 1) : "";
-        out.push({
-          id: 0,
-          error: {
-            code: JSONRPC_ERRORS.PARSE_ERROR,
-            message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes`,
-          },
-        } as RpcResponse);
-        if (firstNl < 0) return out;
+    const oversizeError = () =>
+      ({
+        id: 0,
+        error: {
+          code: JSONRPC_ERRORS.PARSE_ERROR,
+          message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes`,
+        },
+      }) as RpcResponse;
+
+    // A previous chunk began an oversized, newline-free frame. Discard its
+    // remainder without accumulating it, then resume parsing after the newline.
+    if (this.droppingOversized) {
+      const end = this.buf.indexOf("\n");
+      if (end < 0) {
+        this.buf = "";
+        return out;
       }
+      this.buf = this.buf.slice(end + 1);
+      this.droppingOversized = false;
     }
+
     let nl: number;
     while ((nl = this.buf.indexOf("\n")) >= 0) {
-      const raw = this.buf.slice(0, nl).trim();
+      const line = this.buf.slice(0, nl);
       this.buf = this.buf.slice(nl + 1);
+      if (Buffer.byteLength(line, "utf8") > JsonLineReader.MAX_FRAME_BYTES) {
+        // Cap EVERY line, not just the first one in a chunk.
+        out.push(oversizeError());
+        continue;
+      }
+      const raw = line.trim();
       if (!raw) continue;
       let msg: unknown;
       try {
@@ -137,6 +147,13 @@ export class JsonLineReader {
       }
       out.push(msg as RpcMessage);
     }
+    if (this.buf.length > JsonLineReader.MAX_FRAME_BYTES) {
+      // UTF-8 bytes >= code units, so length > cap already proves the pending
+      // frame cannot fit. Drop the partial frame now rather than buffering more.
+      this.buf = "";
+      this.droppingOversized = true;
+      out.push(oversizeError());
+    }
     return out;
   }
 
@@ -144,7 +161,22 @@ export class JsonLineReader {
   flush(): RpcMessage[] {
     const raw = this.buf.trim();
     this.buf = "";
+    if (this.droppingOversized) {
+      this.droppingOversized = false;
+      return [];
+    }
     if (!raw) return [];
+    if (Buffer.byteLength(raw, "utf8") > JsonLineReader.MAX_FRAME_BYTES) {
+      return [
+        {
+          id: 0,
+          error: {
+            code: JSONRPC_ERRORS.PARSE_ERROR,
+            message: `Frame exceeds ${JsonLineReader.MAX_FRAME_BYTES} bytes`,
+          },
+        } as RpcResponse,
+      ];
+    }
     try {
       return [JSON.parse(raw) as RpcMessage];
     } catch {

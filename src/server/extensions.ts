@@ -14,7 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../core/types.js";
 import { McpClient } from "../core/mcp.js";
@@ -355,22 +355,54 @@ function parsePluginAuth(raw: unknown): PluginProviderAuth | undefined {
   };
 }
 
-/** Resolve an auth.file spec to an existing absolute path, if any. */
+/** Resolve an auth.file spec to an existing absolute path, if any.
+ *  Audit L3: the spec comes from a plugin manifest, so reject absolute
+ *  paths/`..` escapes and keep both the literal file AND the `*` glob
+ *  directory strictly inside the user's home directory. */
 export function resolveAuthFile(file: string): string | undefined {
-  const rel = file.replace(/^~\//, "").replace(/^~\\/, "");
+  const rawRel = file.replace(/^~[/\\]/, "");
+  if (!rawRel || isAbsolute(rawRel) || /^[a-zA-Z]:/.test(rawRel)) return undefined;
+  const home = resolve(homedir());
+  const insideHome = (p: string): boolean => {
+    const r = resolve(p);
+    if (process.platform === "win32") {
+      const rl = r.toLowerCase();
+      const hl = home.toLowerCase();
+      return rl === hl || rl.startsWith(hl + "\\") || rl.startsWith(hl + "/");
+    }
+    return r === home || r.startsWith(home + "/");
+  };
+  const rel = rawRel;
   const star = rel.indexOf("*");
   if (star < 0) {
-    const abs = join(homedir(), rel);
-    return existsSync(abs) ? abs : undefined;
+    const abs = resolve(home, rel);
+    return insideHome(abs) && existsSync(abs) ? abs : undefined;
   }
-  const dirPart = rel.slice(0, star).replace(/[/\\][^/\\]*$/, "");
-  const dir = join(homedir(), dirPart);
-  if (!existsSync(dir)) return undefined;
+  // Only a single trailing `*` in the basename is supported as a glob
+  // (`dir/*.json`); anything else (`*` in a directory segment, `**`) is
+  // rejected rather than guessed at.
+  const prefix = rel.slice(0, star);
+  if (rel.indexOf("*", star + 1) >= 0) return undefined;
+  const suffix = rel.slice(star + 1);
+  // A `*` cannot span directories: the suffix must be part of the filename.
+  if (suffix.includes("/") || suffix.includes("\\")) return undefined;
+  const slash = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"));
+  const dirPart = slash >= 0 ? prefix.slice(0, slash) : ".";
+  const namePrefix = slash >= 0 ? prefix.slice(slash + 1) : prefix;
+  const dir = resolve(home, dirPart || ".");
+  if (!insideHome(dir) || !existsSync(dir)) return undefined;
+  const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matcher = new RegExp(
+    `^${escapeRe(namePrefix)}.*${escapeRe(suffix)}$`,
+    process.platform === "win32" ? "i" : "",
+  );
   try {
     const hit = readdirSync(dir)
-      .filter((f) => f.endsWith(".json"))
+      .filter((f) => matcher.test(f) && existsSync(join(dir, f)))
       .sort()[0];
-    return hit ? join(dir, hit) : undefined;
+    if (!hit) return undefined;
+    const abs = join(dir, hit);
+    return insideHome(abs) ? abs : undefined;
   } catch {
     return undefined;
   }

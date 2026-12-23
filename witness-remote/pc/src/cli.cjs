@@ -184,8 +184,8 @@ function printHelp() {
     "  devices      查看已配对设备",
     "  revoke <id>  撤销设备授权",
     "  log [n]      查看最近的远程操作审计日志（默认 20 条）",
-    "  off          暂停远程访问并断开全部手机连接",
-    "  on           恢复远程访问",
+    "  off          暂停远程访问、断开手机连接并撤销 Funnel 映射",
+    "  on           恢复远程访问（已配置公网地址时重新挂上 Funnel）",
     "  pair-cancel  作废当前未使用的配对码",
   ].join("\n"));
 }
@@ -334,7 +334,7 @@ async function main() {
     }
     case "off": {
       await adminRequest("POST", "/admin/power", { enabled: false });
-      console.log("远程访问已关闭，监听端口已停止，所有手机连接已断开。");
+      console.log("远程访问已关闭，手机连接已断开，监听端口已隔离，Funnel 映射已撤销。");
       break;
     }
     case "pair-cancel":

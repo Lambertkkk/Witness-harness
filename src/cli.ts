@@ -40,6 +40,7 @@ import {
   builtinModels,
   defaultModelFor,
   fetchModels,
+  providerAlias,
   resolveModel,
   validModelId,
   type ModelInfo,
@@ -981,7 +982,7 @@ async function runOnce(
     state.adapter.cfg.apiKey !== cfg.apiKey ||
     state.adapter.cfg.model !== cfg.model
   ) {
-    state.adapter = new DeepSeekAdapter(cfg);
+    state.adapter = new DeepSeekAdapter(cfg, { sessionId: session.id });
   }
 
   const loop = new AgentLoop(cfg, session, mcpTools, skillSections, {
@@ -1222,6 +1223,7 @@ async function runOnboardingWizard(
   const choices: EndpointPresetId[] = [
     "deepseek",
     "longcat",
+    "opencode-go",
     "openai",
     "openrouter",
     "siliconflow",
@@ -1237,7 +1239,7 @@ async function runOnboardingWizard(
     );
   });
 
-  const rawChoice = (await askLine(pc.cyan("  选择 [1-7] (默认 1): "))).trim();
+  const rawChoice = (await askLine(pc.cyan("  选择 [1-8] (默认 1): "))).trim();
   const choiceIdx = rawChoice ? Number(rawChoice) - 1 : 0;
   const presetId: EndpointPresetId =
     Number.isInteger(choiceIdx) && choiceIdx >= 0 && choiceIdx < choices.length
@@ -1245,9 +1247,13 @@ async function runOnboardingWizard(
       : "deepseek";
   const preset = ENDPOINT_PRESETS[presetId];
 
+  const isNative =
+    presetId === "deepseek" ||
+    presetId === "longcat" ||
+    presetId === "opencode-go";
   let baseURL = preset.defaultBaseURL;
   let model = preset.defaultModel;
-  if (presetId !== "deepseek" && presetId !== "longcat") {
+  if (!isNative) {
     const inUrl = (
       await askLine(pc.cyan(`  Base URL (默认 ${preset.defaultBaseURL}): `))
     ).trim();
@@ -1291,7 +1297,7 @@ async function runOnboardingWizard(
   if (saveTarget === "2") {
     const envPath = harnessRootEnvPath();
     saveKeyToEnvFile(envPath, preset.keyEnv, apiKey);
-    if (presetId === "deepseek" || presetId === "longcat") {
+    if (isNative) {
       saveKeyToEnvFile(envPath, "HARNESS_PROVIDER", presetId);
     } else {
       saveKeyToEnvFile(envPath, "HARNESS_BASE_URL", baseURL);
@@ -1302,7 +1308,7 @@ async function runOnboardingWizard(
   } else {
     const userCfg = loadUserConfig();
     const keys = { ...(userCfg.keys ?? {}), [preset.keyEnv]: apiKey };
-    if (presetId === "deepseek" || presetId === "longcat") {
+    if (isNative) {
       saveUserConfig({
         ...userCfg,
         defaultProvider: presetId,
@@ -1331,10 +1337,9 @@ async function runOnboardingWizard(
     output.write(pc.green(`  ✔ 已保存到 ${userConfigPath()}\n\n`));
   }
 
-  const isNative = presetId === "deepseek" || presetId === "longcat";
   return {
     ...cfg,
-    provider: isNative ? presetId : cfg.provider,
+    provider: isNative ? (presetId as Provider) : cfg.provider,
     baseURL,
     model,
     apiKey,
@@ -2347,7 +2352,8 @@ async function interactive(cfg: Config, session: Session): Promise<void> {
       const focus = text.slice(8).trim() || undefined;
       output.write(pc.dim("  · 正在压缩早期对话为结构化摘要…\n"));
       const cm = new ContextManager(cfg);
-      const adapter = state.adapter ?? new DeepSeekAdapter(cfg);
+      const adapter =
+        state.adapter ?? new DeepSeekAdapter(cfg, { sessionId: session.id });
       state.adapter = adapter;
       const ac = new AbortController();
       const masked = await cm.compactWithLLM(session, adapter, ac.signal, focus);
@@ -2661,7 +2667,10 @@ program
   .option("-r, --resume <id>", "恢复指定会话")
   .option("-s, --sessions", "列出历史会话")
   .option("--mode <mode>", "权限模式")
-  .option("--provider <name>", "模型供应商：longcat（默认）| deepseek")
+  .option(
+    "--provider <name>",
+    "模型供应商：longcat（默认）| deepseek | opencode-go | openai | openrouter | siliconflow | ollama",
+  )
   .option("--model <id>", "指定模型 ID（同一 key 下全系列可选；ADR 0022）")
   .option("--cwd <path>", "本次工作目录（覆盖默认 workplace）")
   .option("--no-thinking", "关闭 thinking 模式")
@@ -2705,9 +2714,17 @@ program
           }
           overrides.permissionMode = opts.mode as Config["permissionMode"];
         }
-        if (opts.provider)
-          overrides.provider =
-            opts.provider === "deepseek" ? "deepseek" : "longcat";
+        if (opts.provider) {
+          const token = opts.provider.trim().toLowerCase();
+          const p =
+            providerAlias(token) ??
+            (token in PROVIDERS ? (token as Provider) : undefined);
+          if (!p)
+            throw new Error(
+              `未知的 provider「${opts.provider}」，可选：deepseek | longcat | opencode-go | openai | openrouter | siliconflow | ollama`,
+            );
+          overrides.provider = p;
+        }
         if (opts.model) {
           const { provider, model } = resolveModel(
             opts.model,

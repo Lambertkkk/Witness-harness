@@ -51,16 +51,18 @@ export function buildTools(
  * ADR 0015 — read-only toolset for the explore sub-agent.
  *
  * Deliberately EXCLUDES every write/execute surface: no write_file, no
- * edit_file, no run_script, no todo_write. `bash` is kept but wrapped in a
- * read-only allowlist so git log/diff and similar inspection still work while
- * `rm`, `git push`, installs and redirection are refused.
+ * edit_file, no run_script, no todo_write, and (audit H3) NO bash either.
+ * Text-based shell allowlists could not reliably model cmd.exe quoting —
+ * `echo "a\" & calc.exe`, `git branch evil`, `find -execdir`, etc. — so the
+ * unattended explore child is physically limited to the read-only filesystem
+ * tools (read_file / glob / grep / list_dir).
  *
- * Being physically incapable of mutation is what lets the sub-agent run without
- * approval prompts and explore aggressively without endangering the workspace.
+ * Being physically incapable of execution or mutation is what lets the
+ * sub-agent run without approval prompts and explore aggressively without
+ * endangering the workspace.
  */
 export function buildExploreTools(cfg: Config): ToolDef[] {
-  const fs = buildFilesystemTools(cfg).filter((t) => t.category === "read");
-  return [...fs, buildBashTool(cfg, { readOnly: true })];
+  return buildFilesystemTools(cfg).filter((t) => t.category === "read");
 }
 
 export function toolSummary(

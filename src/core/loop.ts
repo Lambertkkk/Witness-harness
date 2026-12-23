@@ -236,7 +236,8 @@ export class AgentLoop {
   ) {
     this.maxSteps = opts.maxSteps ?? MAX_STEPS;
     this.allowAutoContinue = opts.allowAutoContinue ?? true;
-    this.adapter = opts.adapter ?? new DeepSeekAdapter(cfg);
+    this.adapter =
+      opts.adapter ?? new DeepSeekAdapter(cfg, { sessionId: session.id });
     this.adapter.onRetry = (attempt, maxRetries, delayMs, status) =>
       this.emit({ type: "retry", attempt, maxRetries, delayMs, status });
     // ADR 0016: server web tools require thinking mode (live-verified 400).

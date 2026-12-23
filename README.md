@@ -77,14 +77,18 @@ Approval is scope-based end to end — a remembered “always allow” only ever
 
 | Surface | Scope |
 |---|---|
-| bash | program + subcommand (`git status` ≠ `git push`) |
-| run_script | language for safe scripts, content hash for dangerous/GUI ones |
-| computer_* | foreground app (`click:wechat.exe`) |
-| browser eval / navigate | script hash / file URL / private host |
+| bash | simple single commands use `program subcommand` for package managers/VCS; compound, quoted, flagged or generic commands bind to a digest of the whole normalized command (`cmd:<hash>`) |
+| run_script | language + code + argument hash for every script |
+| computer_* | foreground app (`click:wechat.exe`); helper script lives in userData and is hash-verified before each run |
+| browser eval / navigate | script hash / full target URL digest (`navigate:file:<hash>`, `navigate:private:<hash>`) |
 | MCP | `server/tool` |
 | verification | exact command string |
 
-Plus: deny-by-default command classification in workspace-write, strict read-only allowlist, symlink-safe path confinement (`realpath` fences), credential-stripped child environments, secret redaction on every tool result, workspace `.harness/mcp.json` is untrusted unless you explicitly trust the workspace, Electron IPC sender validation on every channel, sandboxed renderers with a production CSP, and a frameless tray app that keeps the server alive in the background only until you quit it. Full Access lifts prompts for most surfaces but never permits credential files. See [`AUDIT-2026-12-14.md`](AUDIT-2026-12-14.md) for the latest full-codebase audit and its residual-risk list.
+“Always allow” rules are stored per canonical workspace under `~/.witness/approvals/<workspace-hash>.json` — never inside the repository and never shared across projects — and each rule records the original prompt so the settings UI can show what was actually approved. Legacy global `approval-rules.json` files are ignored.
+
+Plus: deny-by-default command classification in workspace-write, strict read-only allowlist, symlink-safe path confinement (`realpath` fences), credential-stripped child environments, secret redaction on every tool result, a main-process network fence for the embedded browser (private/loopback/link-local ranges, IPv6-mapped/6to4/Teredo forms, DNS rebinding and redirects), workspace `.harness/mcp.json` is untrusted unless you explicitly trust the workspace, Electron IPC sender validation on every channel, sandboxed renderers with a production CSP, and a frameless tray app that keeps the server alive in the background only until you quit it. Full Access lifts prompts for most surfaces but never permits credential files.
+
+**`workspace-write` is not an OS sandbox.** File tools are path-confined, but `bash`, `run_script` and `computer_*` run with your user privileges. For a real isolation boundary, opt in with `HARNESS_SANDBOX=wsl2` (falls back to the host when WSL2 is unavailable). See [`AUDIT-2026-12-14.md`](AUDIT-2026-12-14.md) for the original full-codebase audit and its residual-risk list.
 
 ## Architecture
 

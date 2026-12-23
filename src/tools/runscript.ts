@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { writeFileSync, mkdirSync, unlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
 import type {
@@ -88,7 +89,7 @@ const runScriptSchema = z.object({
 
 /** Dangerous operations to look for in script source (PTC inherits bash approval). */
 const DANGEROUS =
-  /(child_process|\.spawn\(|\.exec\(|\.execSync\(|\.fork\(|node:net|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|process\.mainModule|process\.binding|globalThis\s*\[|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|os\.popen|os\.remove|os\.unlink|os\.rmdir|__import__|ctypes|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s|require\s*\(\s*(?!['"](?:node:)?(?:fs|path|url|util|crypto)['"]\s*\))|import\s*\(|\.\.[/\\]|[a-zA-Z]:[/\\])/i;
+  /(child_process|\.spawn\(|\.exec\(|execSync\(|spawnSync\(|\.fork\(|getBuiltinModule|node:net|node:http|node:https|http\.|https\.|fetch\(|WebSocket|eval\(|new Function|process\.exit|process\.mainModule|process\.binding|process\s*\[|globalThis\s*\[|constructor\s*\.\s*constructor|\.constructor\s*\(|Reflect\s*\.\s*get|rmSync|\.unlinkSync|\.rmdirSync|writeFileSync\([^)]*["'`][/\\]|[\\\\/]:|shell:|Invoke-Expression|os\.system|os\.popen|os\.exec|os\.spawn|os\.fork|os\.remove|os\.unlink|os\.rmdir|__import__|importlib|import_module|getattr\s*\(|__builtins__|ctypes|subprocess|socket|requests\.|urllib|pathlib.*\.unlink|shutil\.rmtree|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|rm)|npm\s+(install|i|ci)|pnpm\s+(add|install)|rm\s+-rf|sudo|su\s|require\s*\(\s*(?!['"](?:node:)?(?:fs|path|url|util|crypto)['"]\s*\))|import\s*\(|\.\.[/\\]|[a-zA-Z]:[/\\])/i;
 
 /** Build the run_script tool (works for both DeepSeek and LongCat toolsets). */
 export function buildRunScriptTool(cfg: Config): ToolDef {
@@ -100,7 +101,8 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       "适合批量重命名、批量替换、批量生成同构代码等一次性编码任务。" +
       "language 用 js（Node.js, CommonJS）或 py（Python3）。" +
       "脚本默认以工作区为 cwd 在本地进程执行。" +
-      "含网络、派生进程、跨目录写入、删除、git 写操作等危险行为的脚本会先向你确认。",
+      "每段脚本（含每次修改和参数变化）都会向你确认，审批展示完整源码；" +
+      "workspace-write 不是操作系统沙箱，脚本以当前用户权限执行，需要真正隔离请用 HARNESS_SANDBOX=wsl2。",
     parameters: toJSONSchema(runScriptSchema),
     parallel: false, // exclusive: may write files, serialize with other writes
     category: "execute",
@@ -122,17 +124,18 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         };
       }
       const dangerHit = DANGEROUS.test(a.code);
-      // Show head AND tail so a long script can't hide its payload
-      // past the truncation point.
-      const HEAD = 3000;
-      const TAIL = 1500;
-      const shown =
-        a.code.length <= HEAD + TAIL
-          ? a.code
-          : `${a.code.slice(0, HEAD)}\n… 中间省略 ${a.code.length - HEAD - TAIL} 字符 …\n${a.code.slice(-TAIL)}`;
+      // Audit H4: show the WHOLE script in the approval prompt. The old
+      // head+tail preview hid the middle, which is exactly where a payload
+      // could sit while the user approved based on the visible ends.
+      const shown = a.code;
       const lang = isPy ? "python" : "node";
       const { createHash } = await import("node:crypto");
-      const digest = createHash("sha256").update(a.code).digest("hex").slice(0, 12);
+      const digest = createHash("sha256")
+        .update(a.code)
+        .update("\0")
+        .update(a.args ?? "")
+        .digest("hex")
+        .slice(0, 16);
       const guiHit = guiLauncherHit(a.code);
       // Full Access means the user already opted out of prompts
       // (bash classify and the browser gate both honor it) — honor
@@ -140,15 +143,12 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
       // a viewer-launching script still confirms once so windows
       // don't pop unasked.
       if (ctx.permissionMode !== "danger-full-access" || guiHit) {
-        // Scope: safe scripts remember per LANGUAGE ("始终允许" then
-        // covers this workspace's node/python scripts, which is what
-        // the button promises); dangerous or GUI-launching scripts
-        // keep the ADR 0041 content-hash scope — every distinct
-        // dangerous payload still confirms.
-        const scope =
-          dangerHit || guiHit ? `script:${lang}:${digest}` : `script:${lang}`;
+        // Audit H4: EVERY script is bound to a digest of language + exact
+        // source + args. A remembered approval never covers any other script
+        // or different arguments, regardless of the danger scan.
+        const scope = `script:${lang}:${digest}`;
         const ans = await ctx.askApproval(
-          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作" : ""}${guiHit ? "，会调起外部浏览器/查看器（只是看图请改用内置浏览器后台查看）" : ""}）：\n${shown}`,
+          `运行${isPy ? "Python" : "Node"} 脚本（${a.code.length} 字符${dangerHit ? "，含危险操作特征" : ""}${guiHit ? "，会调起外部浏览器/查看器（只是看图请改用内置浏览器后台查看）" : ""}）：\n${shown}`,
           { scope },
         );
         const accepted =
@@ -156,26 +156,37 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
         if (!accepted) return refusalResult(ans, "此脚本的运行");
       }
 
-      // Write the script into the workspace temp area so fs is confined.
-      const dir = join(cfg.workspaceRoot, ".harness", "scripts");
-      mkdirSync(dir, { recursive: true });
-      const file = join(
-        dir,
-        `${isPy ? "script" : "script"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${isPy ? "py" : "cjs"}`,
-      );
-      writeFileSync(file, a.code, "utf8");
+      // Audit H4: stage the script in a fresh private temp directory outside
+      // the workspace (no `python json.py` sibling shadowing, no model-writable
+      // `.harness/scripts`), and remove it on every exit path.
+      let dir: string;
+      let file: string;
+      try {
+        dir = mkdtempSync(join(tmpdir(), "witness-run-"));
+        file = join(
+          dir,
+          `${isPy ? "script" : "script"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${isPy ? "py" : "cjs"}`,
+        );
+        writeFileSync(file, a.code, { encoding: "utf8", mode: 0o600 });
+      } catch (e) {
+        return {
+          content: `运行脚本失败：无法创建临时脚本（${String((e as Error)?.message ?? e)}）`,
+          isError: true,
+        };
+      }
 
       const cwd = ctx.cwd;
       const timeout = cfg.toolTimeoutMs;
       const isWin = process.platform === "win32";
       // Node (harness runtime) is always present. Python: prefer `python` on
       // Windows (venvs / Anaconda ship python.exe but often no `py` launcher);
-      // on ENOENT retry once with `py`. POSIX uses python3.
+      // on ENOENT retry once with `py`. POSIX uses python3. `-I` isolates from
+      // PYTHONPATH/user site and does not add the script directory to sys.path.
       const prog = isPy ? (isWin ? "python" : "python3") : process.execPath;
       const pyFallback = isPy && isWin ? "py" : null;
       // Honor `args`: the model may pass CLI arguments the script reads via
       // process.argv / sys.argv. Quote-aware parsing preserves strings with spaces.
-      const progArgs = [file];
+      const progArgs = isPy ? ["-I", file] : [file];
       if (a.args?.trim()) progArgs.push(...parseCliArgs(a.args.trim()));
 
       return new Promise((resolve) => {
@@ -187,7 +198,10 @@ export function buildRunScriptTool(cfg: Config): ToolDef {
           if (removed) return;
           removed = true;
           try {
-            if (existsSync(file)) unlinkSync(file);
+            // On Windows the just-exited child can briefly hold a handle to
+            // the script; retry synchronously so callers never observe a
+            // leftover witness-run-* directory (audit H4).
+            rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
           } catch {
             /* best-effort */
           }

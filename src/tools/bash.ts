@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { z, toJSONSchema } from "../core/zod.js";
 import type {
   Config,
@@ -45,7 +46,10 @@ const READ_ONLY =
 
 /** Patterns that always require a one-shot approval, even in workspace-write. */
 const SENSITIVE =
-  /\b(rm|rmdir|del|erase|rd|mv|move|cp|copy|xcopy|robocopy|chmod|chown|takeown|icacls|cacls|sudo|su|runas|mklink|npm\s+(install|i|ci|uninstall|publish|run)|pnpm\s+(add|install|i|remove|publish|run)|yarn\s+(add|install)|pip3?\s+install|apt|brew|curl|wget|certutil|bitsadmin|mshta|Invoke-WebRequest|iwr|Remove-Item|Move-Item|Copy-Item|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash)|docker|kubectl|helm|terraform|aws|kill|taskkill|pkill|shutdown|reboot|reg|net|netsh|sc|vssadmin|bcdedit|schtasks|Set-ExecutionPolicy|Format-Volume|diskpart|ssh|scp|rsync|npx)\b/i;
+  /\b(rm|rmdir|del|erase|rd|mv|move|cp|copy|xcopy|robocopy|chmod|chown|takeown|icacls|cacls|sudo|su|runas|mklink|npm\s+(install|i|ci|uninstall|publish|run)|pnpm\s+(add|install|i|remove|publish|run)|yarn\s+(add|install)|pip3?\s+install|apt|brew|curl|wget|certutil|bitsadmin|mshta|msiexec|regsvr32|rundll32|wmic|wscript|cscript|Invoke-WebRequest|iwr|Remove-Item|Move-Item|Copy-Item|git\s+(push|reset|clean|rebase|commit|checkout|merge|tag|stash|clone|fetch|pull|config)|docker|kubectl|helm|terraform|aws|kill|taskkill|pkill|shutdown|reboot|reg|net|netsh|sc|vssadmin|bcdedit|schtasks|Set-ExecutionPolicy|Format-Volume|diskpart|ssh|scp|rsync|npx|node|nodejs|python3?|py|powershell|pwsh|cmd|bash|sh|wsl|bun|bunx|deno)\b/i;
+
+/** cmd.exe expansion/escape characters: `%VAR%`, `!VAR!`, `^`-escaping. */
+const CMD_EXPANSION = /[%!^]/;
 
 /**
  * Generic scanner: split on top-level separator characters, IGNORING anything
@@ -68,12 +72,16 @@ function splitOnSeparators(
     // the common `\"` idiom working). cmd.exe has no single-quote strings —
     // honouring `'` there let `echo hi '>' out.txt` bypass the redirect check
     // while cmd.exe still wrote the file.
+    // POSIX backslash escapes the next character. cmd.exe does NOT: `\` is an
+    // ordinary path character, so `\"` closes the quote there. Treating it as
+    // an escape on Windows let `echo "a\" & calc.exe` look like one quoted
+    // segment while cmd.exe ran two commands (audit H2).
     if (escaped) {
       cur += ch;
       escaped = false;
       continue;
     }
-    if (ch === "\\") {
+    if (!isWin && ch === "\\") {
       cur += ch;
       escaped = true;
       continue;
@@ -153,9 +161,11 @@ export function hasUnquotedRedirect(
       escaped = false;
       continue;
     }
-    // ADR 0041: cmd.exe does NOT treat `'` as a quote. Only `"` quotes on
-    // Windows; backslash escaping is kept for POSIX-style callers/tests.
-    if (ch === "\\") {
+    // ADR 0041 + audit H2: cmd.exe does NOT treat `'` as a quote and does NOT
+    // use backslash escaping; only `"` quotes on Windows. A backslash is a
+    // literal character there, so `\"` closes the quote and `\>` still
+    // redirects.
+    if (!isWin && ch === "\\") {
       escaped = true;
       continue;
     }
@@ -194,7 +204,9 @@ export function isSensitiveCommand(command: string): boolean {
   if (!trimmed) return false;
   if (SENSITIVE.test(trimmed)) return true;
   const scope = approvalScope(trimmed);
-  if (scope && SENSITIVE.test(scope)) return true;
+  // `cmd:<digest>` keys are hashes, not command text — never scan them (the
+  // literal "cmd" prefix would otherwise always trip SENSITIVE).
+  if (scope && !scope.startsWith("cmd:") && SENSITIVE.test(scope)) return true;
   if (/\bfind\b.*\s(-delete|-exec\b)/i.test(trimmed)) return true;
   if (
     /\b(node\s+(-e|--eval)|python\d*\s+-c|bash\s+-c|sh\s+-c|powershell|pwsh|cmd\s+\/c)\b/i.test(
@@ -202,7 +214,8 @@ export function isSensitiveCommand(command: string): boolean {
     )
   )
     return true;
-  if (/\bgit\s+[^\n]*\s-c\b/i.test(trimmed)) return true;
+  // `git -c key=val` injects config; `-C dir` only changes directory.
+  if (/\bgit\s+[^\n]*\s-c\b/.test(trimmed)) return true;
   if (/\$\([^)]+\)|`[^`]+`/.test(trimmed)) return true;
   return false;
 }
@@ -242,29 +255,93 @@ export function guiLauncherHit(command: string): boolean {
  */
 function readOnlySegmentDenied(seg: string): boolean {
   // Credential-shaped path arguments (home-relative or bare filenames).
+  if (CRED_DIRS.test(seg)) return true;
+  if (/\bid_(rsa|ed25519|ecdsa|dsa)\b/i.test(seg)) return true;
+  if (CRED_FILES.test(seg)) return true;
+  // Harness runtime state (other sessions, scripts, spill) is never read-only
+  // inspection material for an explore child.
+  if (/(^|[\s"'=:(\/\\])\.harness([\/\\]|$)/i.test(seg)) return true;
+  // rg/grep processor execution.
+  if (/^\s*(rg|grep)\b/i.test(seg) && /--pre(=|\s|--pre-glob\b)/.test(seg)) return true;
+  // git diff-family writing to a file / executing external diff helpers.
   if (
-    /(^|[\s"'=:(\/\\])(~|\$HOME|\$env:USERPROFILE|\$env:HOME)[\/\\](\.ssh|\.aws|\.gnupg)\b/i.test(
+    /^\s*git\s+(diff|show|log)\b/i.test(seg) &&
+    /--(?:output|ext-diff|no-index|textconv)(=|\s|$)/.test(seg)
+  )
+    return true;
+  // `git branch <name>` creates/mutates refs; only listing flags are read-only.
+  const branch = /^\s*git\s+branch\b(.*)$/i.exec(seg);
+  if (branch) {
+    const rest = branch[1]!.trim();
+    if (rest) {
+      for (const tok of rest.split(/\s+/)) {
+        if (
+          !/^-(a|r|v|vv|l|list|all|remotes|verbose|show-current|no-color|no-column|color(?::\w+)?|column(?::\w+)?|sort=.*|format=.*|abbrev=\d+|no-abbrev|ignore-case|no-merged|merged|contains|no-contains|points-at)$/.test(
+            tok,
+          ) &&
+          !/^--(list|all|remotes|verbose|show-current|no-color|no-column|ignore-case|no-abbrev|color(=.*)?|column(=.*)?|sort=.*|format=.*|abbrev=\d+|merged(=.*)?|no-merged(=.*)?|contains(=.*)?|no-contains(=.*)?|points-at(=.*)?)$/.test(
+            tok,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  // find action flags that execute or write (including -execdir/-ok/-okdir).
+  if (
+    /^\s*find\b/i.test(seg) &&
+    /-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)(?:\s|$)/.test(
       seg,
     )
   )
     return true;
-  if (/\bid_(rsa|ed25519|ecdsa|dsa)\b/i.test(seg)) return true;
-  if (/(^|[\s\/\\])\.env($|[\/\\.\s"')])/i.test(seg) && !/\.env\.example\b/i.test(seg))
-    return true;
-  if (/(^|[\s\/\\])[^ \t"']*credential[^ \t"']*($|\s)/i.test(seg)) return true;
-  // rg/grep processor execution.
-  if (/^\s*(rg|grep)\b/i.test(seg) && /--pre(=|\s|--pre-glob\b)/.test(seg)) return true;
-  // git diff-family writing to a file instead of stdout.
-  if (/^\s*git\s+(diff|show|log)\b/i.test(seg) && /--output(=|\s)/.test(seg)) return true;
-  // find action flags that execute or write.
-  if (/^\s*find\b/i.test(seg) && /-(exec|execdir|delete|fprint|fprintf|fls)(\s|$)/.test(seg))
-    return true;
   return false;
 }
 
+/** True when any token looks like a path outside the workspace cwd. */
+function segmentHasEscapingPath(seg: string): boolean {
+  const tokens = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  for (const raw of tokens) {
+    let tok = raw;
+    if (
+      (tok.startsWith('"') && tok.endsWith('"')) ||
+      (tok.startsWith("'") && tok.endsWith("'"))
+    ) {
+      tok = tok.slice(1, -1);
+    }
+    const candidates = [tok];
+    const eq = tok.indexOf("=");
+    if (eq > 0) candidates.push(tok.slice(eq + 1));
+    for (const c of candidates) {
+      if (!c) continue;
+      if (/^[a-zA-Z]:/.test(c)) return true; // drive-absolute (C:\...)
+      if (c.startsWith("/") || c.startsWith("\\")) return true; // root / UNC
+      if (c === "~" || c.startsWith("~/") || c.startsWith("~\\")) return true;
+      if (/(^|[\\/])\.\.([\\/]|$)/.test(c)) return true; // parent traversal
+    }
+  }
+  return false;
+}
+
+const CRED_DIRS =
+  /(^|[\s"'=:(\/\\])(~|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOME%)[\/\\](\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.claude|\.azure|\.config[\/\\]gcloud)\b/i;
+const CRED_FILES =
+  /(^|[\s"'=:(\/\\])(\.git-credentials|\.npmrc|\.netrc|_netrc|\.pypirc|\.claude\.json|\.claude|\.env(?!\.(example|sample|template)\b)|credentials(\.[a-z0-9]+)?|id_(rsa|ed25519|ecdsa|dsa)(\.pub)?|[^ \t"'=/\\]*credential[^ \t"'=/\\]*)(?=$|[\s"'\/\\:])/i;
+
 /** Read-only allowlist + argument traps + sensitive-command screen. */
 function isSafeReadOnlySegment(seg: string): boolean {
-  return READ_ONLY.test(seg) && !readOnlySegmentDenied(seg) && !isSensitiveCommand(seg);
+  // cmd.exe expands `%VAR%`/`!VAR!` even inside quotes and treats `^` as an
+  // escape; POSIX shells expand `$`/backticks. Anything expandable is not a
+  // provably read-only command.
+  if (process.platform === "win32" ? CMD_EXPANSION.test(seg) : /[$`]/.test(seg))
+    return false;
+  return (
+    READ_ONLY.test(seg) &&
+    !readOnlySegmentDenied(seg) &&
+    !segmentHasEscapingPath(seg) &&
+    !isSensitiveCommand(seg)
+  );
 }
 
 export function classifyCommand(
@@ -321,22 +398,45 @@ const FLAGS_WITH_VALUE = new Set([
 ]);
 
 /**
- * The authorization key for "always allow in this session" (ADR 0030).
+ * Shell syntax that makes a command line more than one simple invocation:
+ * separators, redirection, sub-shells, and cmd.exe/POSIX expansion or
+ * escape characters (`%VAR%`, `!VAR!`, `^x`, `` ` ``, `$`).
+ */
+const APPROVAL_META = /[&|;<>()\n\r`$%!^]/;
+/** Flags that turn a nominally simple command into execution/write. */
+const APPROVAL_DANGEROUS_FLAG =
+  /\s(?:-c|--exec-path\S*|--exec\S*|--pre\S*|--output\S*|--output|-exec(?:dir)?|--ext-diff|--no-index|--textconv|-delete|-ok(?:dir)?|-fprint0?|-fprintf|-fls|--upload-pack\S*|--pager\S*|--config\S*)(?:\s|=|$)/;
+
+function commandDigestScope(normalized: string): string {
+  const digest = createHash("sha256")
+    .update(normalized)
+    .digest("hex")
+    .slice(0, 16);
+  return `cmd:${digest}`;
+}
+
+/**
+ * The authorization key for "always allow in this session" (ADR 0030, audit H1).
  *
- * The old signature was the exact command text, so approving `git push origin
- * feat-1` did NOT cover `git push origin feat-2` — every push re-prompted and
- * the option read as broken. Key on the program plus its subcommand instead:
- * `git push`, `pnpm install`, `rm`. Danger is re-checked separately, so a
- * broader key never silently authorizes something SENSITIVE on its own.
+ * Only a SIMPLE single command may fall back to a family key
+ * (`<program> <subcommand>` for package managers/VCS). Anything compound or
+ * quoted-with-metacharacters — `git push && calc.exe`, `npm run build && del`,
+ * `git push "x" & calc`, `%VAR%`/`^`/`$` tricks, redirection, dangerous flags —
+ * is bound to a digest of the WHOLE normalized command line, so remembering
+ * one approval can never widen into a different command. Non-package programs
+ * (rm, node, python, powershell, cmd, wscript, ...) are always digest-bound.
  */
 export function approvalScope(command: string): string {
   const t = command.trim().replace(/\s+/g, " ");
-  const parts = t.split(" ");
-  const head = (parts[0] ?? "").toLowerCase();
-  if (!head) return t;
+  if (!t) return "";
+  if (APPROVAL_META.test(t) || APPROVAL_DANGEROUS_FLAG.test(t)) {
+    return commandDigestScope(t);
+  }
 
   // Package managers and VCS: the subcommand is what the user means. `git
   // status` and `git push` are entirely different risks.
+  const parts = t.split(" ");
+  const head = (parts[0] ?? "").toLowerCase();
   const scoped = new Set([
     "git",
     "npm",
@@ -363,9 +463,11 @@ export function approvalScope(command: string): string {
       if (FLAGS_WITH_VALUE.has(p)) i += 2;
       else i += 1;
     }
-    return head;
+    // Flags only (`git --version`): no subcommand to key on → bind the exact line.
+    return commandDigestScope(t);
   }
-  return head;
+  // Generic programs (rm/node/python/powershell/...) are never family-wide.
+  return commandDigestScope(t);
 }
 
 /**
@@ -405,7 +507,9 @@ export function buildBashTool(
       : "在终端执行一条命令并返回输出。" +
         "用于跑测试、构建、git 状态查询等。" +
         "删除文件、安装依赖、push、网络请求、命令组合（&&/||/管道）等操作会先向你确认。" +
-        "输出过大时会落盘并给出路径。",
+        "输出过大时会落盘并给出路径。" +
+        "注意：workspace-write 只围栏文件工具，bash 以当前用户权限运行，不是操作系统沙箱；" +
+        "需要真正隔离请用 HARNESS_SANDBOX=wsl2。",
     parameters: toJSONSchema(bashSchema),
     parallel: false, // exclusive: serializes with other writes
     category: "execute",
@@ -423,8 +527,7 @@ export function buildBashTool(
         }
         const segs = splitShellSegments(a.command.trim());
         const allReadOnly =
-          segs.length > 0 &&
-          segs.every((s) => READ_ONLY.test(s) && !isSensitiveCommand(s));
+          segs.length > 0 && segs.every((s) => isSafeReadOnlySegment(s));
         if (!allReadOnly) {
           return {
             content:

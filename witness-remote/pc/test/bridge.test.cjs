@@ -42,7 +42,6 @@ async function setup(t, respond, extraOptions = {}) {
   });
   await bridge.start();
   const adminPort = bridge.getAdminPort();
-  const publicPort = bridge.getPublicPort();
   const cfg = JSON.parse(fs.readFileSync(path.join(dir, "remote-access.json"), "utf8"));
   const admin = async (method, pathname, body) => {
     const res = await fetch(`http://127.0.0.1:${adminPort}${pathname}`, {
@@ -55,6 +54,11 @@ async function setup(t, respond, extraOptions = {}) {
     });
     return { status: res.status, body: await res.json() };
   };
+  if (!bridge.getPublicPort()) {
+    const enabled = await admin("POST", "/admin/power", { enabled: true });
+    assert.equal(enabled.status, 200);
+  }
+  const publicPort = bridge.getPublicPort();
   const configured = await admin("POST", "/admin/config", {
     publicUrl: `http://127.0.0.1:${publicPort}`,
   });
@@ -249,7 +253,10 @@ test("revocation and power off immediately cut live connections; admin stays on 
   const off = await ctx.admin("POST", "/admin/power", { enabled: false });
   assert.equal(off.status, 200);
   assert.equal(off.body.enabled, false);
-  await assert.rejects(() => fetch(`${ctx.publicUrl}/healthz`));
+  const closed = await fetch(`${ctx.publicUrl}/healthz`);
+  assert.equal(closed.status, 503);
+  assert.match((await closed.json()).error, /已关闭/);
+  assert.ok(ctx.bridge.getPublicPort() > 0, "paused bridge must keep its port reserved");
   assert.equal((await ctx.admin("GET", "/admin/status")).body.enabled, false);
   const on = await ctx.admin("POST", "/admin/power", { enabled: true });
   assert.equal(on.status, 200);
@@ -601,4 +608,128 @@ test("history replay works even when the desktop already replayed the session", 
     e.params?.update?.type === "user_message" && e.params.update.text === "电脑端历史消息"));
   await waitFor(() => sse.events.some((e) =>
     e.params?.update?.type === "files_created" && e.params.update.paths?.[0] === "C:/work/report.docx"));
+});
+
+test("fresh bridge config starts with remote access disabled", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "witness-remote-default-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridge = createRemoteBridge({
+    userDataDir: dir,
+    ports: { publicPort: 0, adminPort: 0 },
+    isServerAvailable: () => true,
+    sendToServer: () => true,
+  });
+  await bridge.start();
+  t.after(() => bridge.stop());
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, "remote-access.json"), "utf8"));
+  assert.equal(cfg.enabled, false);
+  assert.equal(bridge.getPublicPort(), 0);
+  const adminPort = bridge.getAdminPort();
+  const status = await fetch(`http://127.0.0.1:${adminPort}/admin/status`, {
+    headers: { "x-witness-admin": cfg.adminToken },
+  }).then((response) => response.json());
+  assert.equal(status.enabled, false);
+});
+
+test("mobile decisions cannot grant accept_session and can only answer once", async (t) => {
+  const ctx = await setup(t);
+  const device = await pair(ctx);
+  ctx.bridge.handleServerLine(JSON.stringify({
+    id: "approval-c9-1",
+    method: "session/request_permission",
+    params: { sessionId: "s1", callId: "c9", name: "run_script", reason: "script" },
+  }));
+  for (const decision of ["accept_session", "cancel", "bogus"]) {
+    const rejected = await ctx.api("/v1/approvals/decide", {
+      method: "POST",
+      body: JSON.stringify({ approvalId: "approval-c9-1", decision }),
+    }, device.token);
+    assert.equal(rejected.status, 400, `mobile must reject ${decision}`);
+  }
+  assert.ok(!ctx.written.some((entry) => entry.id === "approval-c9-1"));
+  const accepted = await ctx.api("/v1/approvals/decide", {
+    method: "POST",
+    body: JSON.stringify({ approvalId: "approval-c9-1", decision: "accept" }),
+  }, device.token);
+  assert.equal(accepted.status, 200);
+  assert.ok(ctx.written.some((entry) => entry.id === "approval-c9-1" && entry.result.decision === "accept"));
+  const again = await ctx.api("/v1/approvals/decide", {
+    method: "POST",
+    body: JSON.stringify({ approvalId: "approval-c9-1", decision: "decline" }),
+  }, device.token);
+  assert.equal(again.status, 409);
+});
+
+test("adminFetch only permits fixed admin routes on the loopback origin", async (t) => {
+  const ctx = await setup(t);
+  const good = await ctx.bridge.adminFetch("GET", "/admin/status");
+  assert.equal(good.ok, true);
+  for (const [method, route] of [
+    ["GET", "@example.com/collect"],
+    ["GET", "/admin/status?x=1"],
+    ["POST", "//example.com/x"],
+    ["POST", "/admin/not-a-route"],
+    ["DELETE", "/admin/config"],
+  ]) {
+    const blocked = await ctx.bridge.adminFetch(method, route);
+    assert.equal(blocked.ok, false, `${method} ${route} must be rejected`);
+  }
+});
+
+test("upload paths stay inside the uploads root and reject ../session ids", async (t) => {
+  const ctx = await setup(t);
+  const device = await pair(ctx);
+  for (const badSession of ["..", ".", "..%2Fescape", ".hidden"]) {
+    const response = await ctx.api(`/v1/uploads?sessionId=${badSession}&kind=file&name=escape.txt`, {
+      method: "POST",
+      body: Buffer.from("x"),
+    }, device.token);
+    assert.equal(response.status, 400, `sessionId ${badSession} must be rejected`);
+  }
+  assert.equal(fs.existsSync(path.join(ctx.dir, "escape.txt")), false);
+  const good = await ctx.api("/v1/uploads?sessionId=s1&kind=file&name=ok.txt", {
+    method: "POST",
+    body: Buffer.from("ok"),
+  }, device.token);
+  assert.equal(good.status, 200);
+  const stored = fs.readdirSync(path.join(ctx.dir, "remote-uploads", "s1"));
+  assert.equal(stored.length, 1);
+});
+
+test("upload total-size, file-count, and per-minute quotas are enforced", async (t) => {
+  const makeUploader = async (limits) => {
+    const ctx = await setup(t, undefined, { uploadLimits: limits });
+    const device = await pair(ctx);
+    return (name, bytes) => ctx.api(`/v1/uploads?sessionId=s1&kind=file&name=${name}`, {
+      method: "POST",
+      body: Buffer.from(bytes),
+    }, device.token);
+  };
+
+  const countUpload = await makeUploader({
+    maxFiles: 2,
+    maxTotalBytes: 100,
+    maxPerMinute: 10,
+  });
+  assert.equal((await countUpload("a.txt", "1")).status, 200);
+  assert.equal((await countUpload("b.txt", "2")).status, 200);
+  assert.equal((await countUpload("c.txt", "3")).status, 413, "file-count quota");
+
+  const bytesUpload = await makeUploader({
+    maxFiles: 10,
+    maxTotalBytes: 10,
+    maxPerMinute: 10,
+  });
+  assert.equal((await bytesUpload("a.txt", "12345")).status, 200);
+  assert.equal((await bytesUpload("b.txt", "67890")).status, 200);
+  assert.equal((await bytesUpload("c.txt", "x")).status, 413, "total-size quota");
+
+  const rateUpload = await makeUploader({
+    maxFiles: 10,
+    maxTotalBytes: 100,
+    maxPerMinute: 2,
+  });
+  assert.equal((await rateUpload("a.txt", "1")).status, 200);
+  assert.equal((await rateUpload("b.txt", "2")).status, 200);
+  assert.equal((await rateUpload("c.txt", "3")).status, 429, "per-minute rate limit");
 });

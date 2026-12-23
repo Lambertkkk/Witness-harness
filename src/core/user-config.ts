@@ -59,6 +59,18 @@ export const ENDPOINT_PRESETS: Record<EndpointPresetId, EndpointPreset> = {
     keyHint: "ak_...",
     keyUrl: "https://longcat.chat/platform/api_keys",
   },
+  "opencode-go": {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    keyEnv: "OPENCODE_API_KEY",
+    defaultBaseURL: "https://opencode.ai/inference/go/openai/v1",
+    defaultModel: "deepseek-v4.1-flash",
+    contextWindow: 1_000_000,
+    supportsReasoningEffort: true,
+    supportsWebTools: false,
+    keyHint: "oc_sk_...",
+    keyUrl: "https://opencode.ai/console",
+  },
   openai: {
     id: "openai",
     label: "OpenAI",

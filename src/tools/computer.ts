@@ -20,7 +20,14 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z, toJSONSchema } from "../core/zod.js";
 import type { Config, ToolDef, ToolResult } from "../core/types.js";
@@ -234,25 +241,49 @@ export function buildComputerTools(
   // script-content scan on this machine (ScriptContainedMaliciousContent,
   // covering CopyFromScreen and keybd_event/mouse_event alike), so the
   // action layer runs as a .py file under the system python3 instead.
-  const pyScriptPath = join(_cfg.workspaceRoot, ".harness", "computer-actions.py");
-  let scriptReady = false;
+  //
+  // Audit M1: the helper lives OUTSIDE the workspace (user temp runtime dir)
+  // under a content-addressed name, is verified against its expected SHA-256
+  // before EVERY run, and is rewritten atomically if missing/tampered. The old
+  // in-workspace `.harness/computer-actions.py` could be overwritten by the
+  // model via write_file (no approval) and then executed on the next screenshot.
+  const PY_SCRIPT_HASH = createHash("sha256").update(PY_SCRIPT).digest("hex");
+  const runtimeDir = join(tmpdir(), "witness-runtime");
+  const pyScriptPath = join(
+    runtimeDir,
+    `computer-actions-${PY_SCRIPT_HASH.slice(0, 16)}.py`,
+  );
+  const ensureHelperScript = (): void => {
+    try {
+      if (existsSync(pyScriptPath)) {
+        const current = readFileSync(pyScriptPath);
+        if (
+          createHash("sha256").update(current).digest("hex") === PY_SCRIPT_HASH
+        ) {
+          return;
+        }
+      }
+    } catch {
+      /* fall through and rewrite */
+    }
+    mkdirSync(runtimeDir, { recursive: true });
+    const tmp = `${pyScriptPath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, PY_SCRIPT, "utf8");
+    renameSync(tmp, pyScriptPath);
+  };
   const run: ComputerRunner =
     runner ??
     ((action, env) =>
       new Promise<{ stdout: string }>((resolve, reject) => {
         try {
-          if (!scriptReady) {
-            mkdirSync(join(_cfg.workspaceRoot, ".harness"), { recursive: true });
-            writeFileSync(pyScriptPath, PY_SCRIPT, "utf8");
-            scriptReady = true;
-          }
+          ensureHelperScript();
         } catch (e) {
           reject(e instanceof Error ? e : new Error(String(e)));
           return;
         }
         execFile(
           "python",
-          [pyScriptPath],
+          ["-I", pyScriptPath],
           {
             // Same credential scrubbing as bash/run_script children:
             // the parent env carries API keys that must never reach
@@ -300,9 +331,20 @@ export function buildComputerTools(
       return "";
     }
   };
-  const appScope = async (action: string, fallback: string): Promise<string> => {
+  const appScope = async (
+    action: string,
+    fallback: string,
+    args: unknown,
+  ): Promise<string> => {
     const app = await frontApp();
-    return app ? `${action}:${app}` : fallback;
+    // Remembering a foreground app must not approve different input on that
+    // app: bind each remembered scope to the concrete action arguments too
+    // (coordinates, key, text, delta...). Audit M2.
+    const digest = createHash("sha256")
+      .update(JSON.stringify(args ?? null))
+      .digest("hex")
+      .slice(0, 16);
+    return `${action}:${app || fallback}:${digest}`;
   };
 
   const gate = async (
@@ -411,7 +453,7 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `在屏幕 (${p.x}, ${p.y}) ${button === "right" ? "右键" : button === "middle" ? "中键" : "左键"}${clicks > 1 ? `（${clicks} 连击）` : ""}`,
-          () => appScope("click", "click"),
+          () => appScope("click", "click", { ...a, x: p.x, y: p.y }),
         );
         if (refused) return refused;
         try {
@@ -440,7 +482,7 @@ export function buildComputerTools(
         const refusedMove = await gate(
           ctx,
           `移动鼠标到 (${p.x}, ${p.y})`,
-          () => appScope("move", "move"),
+          () => appScope("move", "move", { ...a, x: p.x, y: p.y }),
         );
         if (refusedMove) return refusedMove;
         try {
@@ -464,16 +506,7 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `输入文本：${a.text.slice(0, 40)}${a.text.length > 40 ? "…" : ""}`,
-          // Per-app scope when the foreground app is known (DSH-style
-          // consent): "始终允许" covers typing into THAT app. Unknown
-          // app falls back to exact-text scope — remembering one
-          // typed string must not blanket-allow arbitrary text.
-          async () => {
-            const app = await frontApp();
-            return app
-              ? `type:${app}`
-              : `type:${createHash("sha256").update(a.text).digest("hex").slice(0, 12)}`;
-          },
+          () => appScope("type", "type", a),
         );
         if (refused) return refused;
         try {
@@ -493,7 +526,7 @@ export function buildComputerTools(
       category: "execute",
       async execute(args: unknown, ctx): Promise<ToolResult> {
         const a = keySchema.parse(args);
-        const refused = await gate(ctx, `按键 ${a.key}`, () => appScope("key", "key"));
+        const refused = await gate(ctx, `按键 ${a.key}`, () => appScope("key", "key", a));
         if (refused) return refused;
         try {
           await run("key", { CU_KEYS: a.key });
@@ -515,7 +548,7 @@ export function buildComputerTools(
         const refused = await gate(
           ctx,
           `快捷键 ${a.keys.join("+")}`,
-          () => appScope("hotkey", "hotkey"),
+          () => appScope("hotkey", "hotkey", a),
         );
         if (refused) return refused;
         try {
@@ -544,7 +577,7 @@ export function buildComputerTools(
         const refusedScroll = await gate(
           ctx,
           `滚动屏幕（${a.delta} 格）`,
-          () => appScope("scroll", "scroll"),
+          () => appScope("scroll", "scroll", { ...a, x: p.x, y: p.y }),
         );
         if (refusedScroll) return refusedScroll;
         try {

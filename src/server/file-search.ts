@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { isSensitiveFilePath } from "../tools/helpers.js";
 
 export interface FileSearchHit {
   /** Workspace-relative path with forward slashes. */
@@ -179,11 +180,14 @@ export function searchWorkspaceFiles(root: string, query: string, limit = 20): F
       if (!isDir && !entry.isFile()) continue;
 
       const rel = relative(root, join(dir, name)).split(sep).join("/");
+      const full = join(dir, name);
+      // Audit L4: never surface credential files in the @-mention picker.
+      if (!isDir && isSensitiveFilePath(full)) continue;
       if (!q || rel.toLowerCase().includes(q)) {
         const base = name.toLowerCase().includes(q) ? 0 : 1000;
         hits.push({ path: rel, name, kind: isDir ? "folder" : "file", score: base + rel.length });
       }
-      if (isDir) walk(join(dir, name));
+      if (isDir) walk(full);
     }
   };
 
@@ -267,6 +271,9 @@ export function confineToRoot(root: string, rel: string): string | undefined {
 export function readWorkspaceFile(root: string, rel: string): WorkspaceFileRead | undefined {
   const abs = confineToRoot(root, rel);
   if (!abs || !existsSync(abs)) return undefined;
+  // Audit L4: the preview panel must apply the same credential-file block as
+  // read_file (isSensitiveFilePath also keeps .env.example/.sample/.template).
+  if (isSensitiveFilePath(abs)) return undefined;
   let size: number;
   try {
     const stat = statSync(abs);
@@ -360,15 +367,13 @@ function extractDocxText(absPath: string): string | undefined {
   }
 }
 
-/** Basenames the preview editor must never write, symlink or not. */
-const SENSITIVE_BASENAME =
-  /^(\.env|\.env\..+|id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials(\..+)?|.*\.(pem|key|p12|pfx))$/i;
-
 export function writeWorkspaceFile(root: string, rel: string, content: string): boolean {
-  if (SENSITIVE_BASENAME.test(basename(rel)) && !/\.env\.example$/i.test(basename(rel)))
-    return false;
+  // Audit L4: reject credential files using the shared rule (absolute path,
+  // so directory-scoped stores like ~/.aws/credentials are covered too).
+  // `.env.example/.sample/.template` stay allowed by isSensitiveFilePath.
   const abs = confineToRoot(root, rel);
   if (!abs) return false;
+  if (isSensitiveFilePath(abs)) return false;
   try {
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content, "utf8");

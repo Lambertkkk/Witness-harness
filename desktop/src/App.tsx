@@ -789,7 +789,9 @@ function Shell() {
             : "light"
         }
         position="bottom-right"
+        closeButton
         toastOptions={{
+          closeButtonAriaLabel: "关闭通知",
           className:
             "!bg-[var(--color-elevated)] !text-[var(--color-primary)] !border-[var(--color-line-strong)] !rounded-[var(--radius-control)] !text-[length:var(--font-size-meta)]",
         }}

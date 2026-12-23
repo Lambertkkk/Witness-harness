@@ -15,7 +15,8 @@
  * ```
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -30,18 +31,34 @@ export function trustedMcpWorkspacesFile(): string {
   return join(homedir(), ".witness", "trusted-mcp-workspaces.json");
 }
 
+/** Canonical comparison key for a workspace path (audit L3): resolve
+ *  symlinks/junctions and fold case on Windows so `C:\Repo` and `c:\repo`
+ *  are the same trust entry. */
+function workspaceTrustKey(p: string): string {
+  let r = resolve(p);
+  try {
+    r = realpathSync.native(r);
+  } catch {
+    /* workspace may not exist yet */
+  }
+  return process.platform === "win32" ? r.toLowerCase() : r;
+}
+
 export function readTrustedMcpWorkspaces(): string[] {
   try {
     const parsed = JSON.parse(readFileSync(trustedMcpWorkspacesFile(), "utf8")) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((s): s is string => typeof s === "string").map((s) => resolve(s));
+    const keys = parsed
+      .filter((s): s is string => typeof s === "string" && s.length > 0)
+      .map((s) => workspaceTrustKey(s));
+    return [...new Set(keys)];
   } catch {
     return [];
   }
 }
 
 export function trustWorkspaceMcp(workspaceRoot: string): boolean {
-  const root = resolve(workspaceRoot);
+  const root = workspaceTrustKey(workspaceRoot);
   const file = trustedMcpWorkspacesFile();
   const list = readTrustedMcpWorkspaces();
   if (!list.includes(root)) list.push(root);
@@ -54,7 +71,7 @@ function isWorkspaceMcpTrusted(cfg: Config): boolean {
   return (
     process.env.HARNESS_TRUST_WORKSPACE_MCP === "1" ||
     cfg.trustWorkspaceMcp === true ||
-    readTrustedMcpWorkspaces().includes(resolve(cfg.workspaceRoot))
+    readTrustedMcpWorkspaces().includes(workspaceTrustKey(cfg.workspaceRoot))
   );
 }
 
@@ -108,8 +125,17 @@ export function mcpTimeoutMs(): number {
  * `shell:true` path turned a path into an injected command).
  */
 function quoteWinArg(s: string): string {
-  if (s.includes('"') || s.includes("\n") || s.includes("\r"))
-    throw new Error(`MCP 参数含引号/换行，无法安全传给 cmd.exe：${s}`);
+  // Audit L3: `%VAR%` (and `!VAR!` with delayed expansion) is expanded by
+  // cmd.exe EVEN INSIDE double quotes. Refuse those rather than let an MCP
+  // argument silently expand into a different value / inject `&`-joined text.
+  if (
+    s.includes('"') ||
+    s.includes("\n") ||
+    s.includes("\r") ||
+    s.includes("%") ||
+    s.includes("!")
+  )
+    throw new Error(`MCP 参数含引号/换行/展开字符（% 或 !），无法安全传给 cmd.exe：${s}`);
   // Metacharacters stay literal inside quotes; `^` is only needed outside.
   if (/^[\w./\\:=-]+$/.test(s)) return s;
   return `"${s}"`;
@@ -414,9 +440,16 @@ export class McpClient {
           };
         }
         const argPreview = JSON.stringify(_args ?? {}).slice(0, 300);
+        // Remembered "always allow" is bound to the exact arguments; tool
+        // name alone must not widen one approved call into arbitrary later
+        // calls with different parameters (audit M1).
+        const argDigest = createHash("sha256")
+          .update(JSON.stringify(_args ?? {}))
+          .digest("hex")
+          .slice(0, 16);
         const ans = await ctx.askApproval(
           `调用 MCP 工具 ${serverName}/${mcpTool.name}（参数：${argPreview}）`,
-          { scope: `mcp:${serverName}/${mcpTool.name}` },
+          { scope: `mcp:${serverName}/${mcpTool.name}:${argDigest}` },
         );
         if (ans.decision !== "accept" && ans.decision !== "accept_session")
           return refusalResult(ans, `MCP 工具 ${serverName}/${mcpTool.name}`);

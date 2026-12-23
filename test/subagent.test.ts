@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/core/config.js";
 import { buildTools, buildExploreTools } from "../src/tools/index.js";
+import { buildBashTool } from "../src/tools/bash.js";
 import { parseReport } from "../src/core/subagent.js";
 import { makeToolContext } from "../src/tools/helpers.js";
 import { Session } from "../src/core/session.js";
@@ -35,29 +36,63 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     expect(names).not.toContain("edit_file");
     expect(names).not.toContain("run_script");
     expect(names).not.toContain("todo_write");
-    // It DOES keep the read surface + bash.
+    // It keeps only the read-only filesystem surface — audit H3 removed bash
+    // entirely because a text allowlist cannot model cmd.exe semantics.
     expect(names).toContain("read_file");
     expect(names).toContain("grep");
-    expect(names).toContain("bash");
+    expect(names).not.toContain("bash");
   });
 
-  it("REGRESSION: bash refuses non-readonly commands outright (no approval)", async () => {
-    const bash = buildExploreTools(cfg).find((t) => t.name === "bash")!;
+  it("explore toolset contains ONLY read-only filesystem tools (no execute surface)", () => {
+    const tools = buildExploreTools(cfg);
+    const names = tools.map((t) => t.name).sort();
+    expect(names).toEqual(["glob", "grep", "list_dir", "read_file"]);
+    expect(tools.every((t) => t.category === "read")).toBe(true);
+    for (const forbidden of [
+      "bash",
+      "run_script",
+      "write_file",
+      "edit_file",
+      "todo_write",
+      "browser_navigate",
+      "browser_eval",
+      "computer",
+    ]) {
+      expect(names).not.toContain(forbidden);
+    }
+  });
+
+  // Defense in depth (audit H3): even though explore no longer exposes bash,
+  // the read-only bash wrapper must still refuse everything non-read-only.
+  it("REGRESSION: read-only bash wrapper refuses non-readonly commands outright (no approval)", async () => {
+    const bash = buildBashTool(cfg, { readOnly: true });
     let asked = false;
     const ctx = makeToolContext(cfg, new AbortController().signal, async () => {
       asked = true;
       return { decision: "accept" as const };
     });
-    const r = await bash.execute({ command: "rm -rf /tmp/x" }, ctx);
-    expect(r.isError).toBe(true);
-    expect(r.content).toContain("拒绝执行非只读命令");
+    for (const cmd of [
+      "rm -rf /tmp/x",
+      'echo "a\\" & calc.exe',
+      "git branch evil",
+      "git -C repo push",
+      "find . -execdir calc.exe ;",
+      "node -e 'console.log(1)'",
+      "cat ~/.ssh/id_rsa",
+      "cat .git-credentials",
+      "git diff --no-index a b",
+      "echo %PATH%",
+    ]) {
+      const r = await bash.execute({ command: cmd }, ctx);
+      expect(r.isError, cmd).toBe(true);
+    }
     // It must NOT ask the user — the child has no one to ask.
     expect(asked).toBe(false);
   });
 
-  it("bash still runs genuine read-only commands", async () => {
+  it("read-only bash still runs genuine read-only commands", async () => {
     writeFileSync(join(dir, "a.txt"), "hello-sub");
-    const bash = buildExploreTools(cfg).find((t) => t.name === "bash")!;
+    const bash = buildBashTool(cfg, { readOnly: true });
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
@@ -71,8 +106,8 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     expect(r.content).toContain("hello-sub");
   });
 
-  it("bash in explore subagent blocks output redirection and destructive commands", async () => {
-    const bash = buildExploreTools(cfg).find((t) => t.name === "bash")!;
+  it("read-only bash blocks output redirection and destructive commands", async () => {
+    const bash = buildBashTool(cfg, { readOnly: true });
     const ctx = makeToolContext(
       cfg,
       new AbortController().signal,
@@ -116,7 +151,9 @@ describe("Explore sub-agent toolset (ADR 0015)", () => {
     expect(loopTools).not.toContain("todo_write");
     expect(loopTools).not.toContain("explore");
     expect(loopTools).toContain("read_file");
-    expect(loopTools).toContain("bash");
+    expect(loopTools).not.toContain("bash");
+    expect(loopTools).not.toContain("write_file");
+    expect(loopTools).not.toContain("run_script");
   });
 });
 

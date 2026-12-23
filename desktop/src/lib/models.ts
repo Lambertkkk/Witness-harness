@@ -173,9 +173,9 @@ export interface PermissionOption {
 }
 
 export const PERMISSIONS: PermissionOption[] = [
-  { id: "chat", label: "Chat", hint: "只读" },
-  { id: "agent", label: "Agent", hint: "可写工作区" },
-  { id: "full", label: "Full Access", hint: "无限制" },
+  { id: "chat", label: "Chat", hint: "只读，命令受限" },
+  { id: "agent", label: "Agent", hint: "可写工作区，命令需确认（非系统沙箱）" },
+  { id: "full", label: "Full Access", hint: "无限制，含危险命令" },
 ];
 
 /**
