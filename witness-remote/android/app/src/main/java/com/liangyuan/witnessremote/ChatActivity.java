@@ -30,6 +30,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 
@@ -753,26 +754,71 @@ public final class ChatActivity extends AppCompatActivity implements RemoteClien
             loadModels();
             return;
         }
-        String[] labels = new String[models.size()];
+        showProviderPicker();
+    }
+
+    /** Step 1 of model switching: pick a provider from a short list. */
+    private void showProviderPicker() {
+        LinkedHashMap<String, String> providerLabels = new LinkedHashMap<>();
+        LinkedHashMap<String, Integer> providerCounts = new LinkedHashMap<>();
+        for (ModelChoice choice : models) {
+            if (!providerLabels.containsKey(choice.provider)) {
+                providerLabels.put(choice.provider, choice.providerLabel);
+            }
+            Integer count = providerCounts.get(choice.provider);
+            providerCounts.put(choice.provider, count == null ? 1 : count + 1);
+        }
+        ArrayList<String> providerIds = new ArrayList<>(providerLabels.keySet());
+        String[] items = new String[providerIds.size()];
         int checked = -1;
-        for (int i = 0; i < models.size(); i++) {
-            ModelChoice choice = models.get(i);
-            labels[i] = choice.dialogLabel();
+        for (int i = 0; i < providerIds.size(); i++) {
+            String provider = providerIds.get(i);
+            boolean current = provider.equals(currentModelProvider);
+            if (current) checked = i;
+            items[i] = providerLabels.get(provider)
+                    + "（" + providerCounts.get(provider) + " 个模型"
+                    + (current ? " · 当前" : "") + "）";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择供应商")
+                .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    String provider = providerIds.get(which);
+                    showModelListForProvider(provider, providerLabels.get(provider));
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** Step 2: models of the chosen provider only. */
+    private void showModelListForProvider(String provider, String providerLabel) {
+        ArrayList<ModelChoice> choices = new ArrayList<>();
+        for (ModelChoice choice : models) {
+            if (choice.provider.equals(provider)) choices.add(choice);
+        }
+        if (choices.isEmpty()) return;
+        String[] labels = new String[choices.size()];
+        int checked = -1;
+        for (int i = 0; i < choices.size(); i++) {
+            ModelChoice choice = choices.get(i);
+            labels[i] = choice.hint.isEmpty()
+                    ? choice.label
+                    : choice.label + " — " + choice.hint;
             if (choice.id.equals(currentModelId) && choice.provider.equals(currentModelProvider)) {
                 checked = i;
             }
         }
         new AlertDialog.Builder(this)
-                .setTitle("切换模型")
+                .setTitle(providerLabel)
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     dialog.dismiss();
-                    ModelChoice selected = models.get(which);
+                    ModelChoice selected = choices.get(which);
                     if (selected.id.equals(currentModelId) && selected.provider.equals(currentModelProvider)) {
                         return;
                     }
                     switchModel(selected);
                 })
-                .setNegativeButton("取消", null)
+                .setNegativeButton("返回", (dialog, which) -> showProviderPicker())
                 .show();
     }
 
