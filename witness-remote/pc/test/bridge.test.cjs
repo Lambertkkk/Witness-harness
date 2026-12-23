@@ -449,6 +449,42 @@ test("OpenCode Go models are listed and switchable when a Go key is configured",
   });
 });
 
+test("providers configured only in core config are listed (keyEnv probe)", async (t) => {
+  let appliedSelection = null;
+  const ctx = await setup(t, (msg) => {
+    if (msg.method === "session/list") return [{ id: msg.id, result: { sessions: [] } }];
+    return [];
+  }, {
+    getModelContext: async () => ({
+      prefs: { providerId: "deepseek", modelId: "deepseek-flash" },
+      appliedProviders: [],
+      customModels: {},
+      pluginProviders: [],
+      hasKeys: {},
+    }),
+    coreKeyProbe: (keyEnv) => keyEnv === "OPENCODE_API_KEY",
+    applyModelSelection: async (selection) => {
+      appliedSelection = selection;
+      return { ok: true };
+    },
+  });
+  const device = await pair(ctx);
+
+  const listed = await ctx.api("/v1/models", {}, device.token);
+  assert.equal(listed.status, 200);
+  const modelData = await listed.json();
+  assert.ok(modelData.models.some((m) => m.provider === "opencode-go"), "core-configured Go must be listed");
+  assert.ok(!modelData.models.some((m) => m.provider === "deepseek"), "probe-negative providers stay hidden");
+
+  const switched = await ctx.api("/v1/model", {
+    method: "POST",
+    body: JSON.stringify({ provider: "opencode-go", model: "kimi-k3" }),
+  }, device.token);
+  assert.equal(switched.status, 200);
+  assert.equal(appliedSelection.provider, "opencode-go");
+  assert.equal(appliedSelection.model, "kimi-k3");
+});
+
 test("live desktop prompts reach phones and desktop list changes are announced after responses", async (t) => {
   const ctx = await setup(t);
   const device = await pair(ctx);

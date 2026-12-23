@@ -58,6 +58,7 @@ const BUILTIN_PROVIDERS = [
   {
     id: "deepseek",
     label: "DeepSeek",
+    keyEnv: "DEEPSEEK_API_KEY",
     models: [
       { id: "deepseek-flash", label: "deepseek-v4.1-flash", hint: "快速" },
       { id: "deepseek-v4-pro", label: "deepseek-v4-pro", hint: "更强推理" },
@@ -65,10 +66,11 @@ const BUILTIN_PROVIDERS = [
       { id: "deepseek-chat", label: "deepseek-chat", hint: "V3.2 非思考" },
     ],
   },
-  { id: "longcat", label: "LongCat (龙猫)", models: [{ id: "LongCat-2.5", label: "LongCat-2.5", hint: "长上下文" }] },
+  { id: "longcat", label: "LongCat (龙猫)", keyEnv: "LONGCAT_API_KEY", models: [{ id: "LongCat-2.5", label: "LongCat-2.5", hint: "长上下文" }] },
   {
     id: "opencode-go",
     label: "OpenCode Go",
+    keyEnv: "OPENCODE_API_KEY",
     models: [
       { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", hint: "默认 · 多模态" },
       { id: "deepseek-v4-pro", label: "deepseek-v4-pro", hint: "更强推理" },
@@ -86,6 +88,7 @@ const BUILTIN_PROVIDERS = [
   {
     id: "openai",
     label: "OpenAI",
+    keyEnv: "OPENAI_API_KEY",
     models: [
       { id: "gpt-5", label: "gpt-5", hint: "旗舰" },
       { id: "gpt-5-mini", label: "gpt-5-mini", hint: "均衡" },
@@ -96,6 +99,7 @@ const BUILTIN_PROVIDERS = [
   {
     id: "openrouter",
     label: "OpenRouter",
+    keyEnv: "OPENROUTER_API_KEY",
     models: [
       { id: "anthropic/claude-sonnet-4.5", label: "anthropic/claude-sonnet-4.5", hint: "Claude" },
       { id: "google/gemini-2.5-pro", label: "google/gemini-2.5-pro", hint: "Gemini" },
@@ -106,6 +110,7 @@ const BUILTIN_PROVIDERS = [
   {
     id: "siliconflow",
     label: "SiliconFlow (硅基流动)",
+    keyEnv: "SILICONFLOW_API_KEY",
     models: [
       { id: "Qwen/Qwen2.5-Coder-32B-Instruct", label: "Qwen/Qwen2.5-Coder-32B-Instruct", hint: "代码" },
       { id: "Qwen/Qwen3-Coder-480B-A22B-Instruct", label: "Qwen/Qwen3-Coder-480B-A22B-Instruct", hint: "代码旗舰" },
@@ -115,13 +120,14 @@ const BUILTIN_PROVIDERS = [
   {
     id: "ollama",
     label: "Ollama (本地模型)",
+    keyEnv: "OLLAMA_API_KEY",
     models: [
       { id: "qwen2.5-coder:14b", label: "qwen2.5-coder:14b", hint: "本地代码" },
       { id: "qwen3-coder:30b", label: "qwen3-coder:30b", hint: "本地代码" },
       { id: "deepseek-r1:14b", label: "deepseek-r1:14b", hint: "本地推理" },
     ],
   },
-  { id: "custom", label: "自定义兼容接口", models: [] },
+  { id: "custom", label: "自定义兼容接口", keyEnv: "HARNESS_API_KEY", models: [] },
 ];
 
 class HttpError extends Error {
@@ -787,6 +793,31 @@ function createRemoteBridge(options = {}) {
     }
   }
 
+  // A provider is also usable when its key lives in core config
+  // (~/.witness-harness/config.json keys[keyEnv] or the process env)
+  // rather than renderer localStorage — the server falls back to the
+  // same sources (core/config.ts), so listing it here is honest.
+  // Presence only; key values never leave this process.
+  function coreConfigHasKey(keyEnv) {
+    if (!keyEnv) return false;
+    if (typeof options.coreKeyProbe === "function") {
+      try {
+        return options.coreKeyProbe(keyEnv) === true;
+      } catch {
+        return false;
+      }
+    }
+    if (process.env[keyEnv]) return true;
+    try {
+      const file = path.join(os.homedir(), ".witness-harness", "config.json");
+      const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+      const value = cfg && cfg.keys ? cfg.keys[keyEnv] : "";
+      return typeof value === "string" && value.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   function modelState(context) {
     const ctx = context && typeof context === "object" ? context : {};
     const builtinIds = new Set(BUILTIN_PROVIDERS.map((p) => p.id));
@@ -818,6 +849,9 @@ function createRemoteBridge(options = {}) {
     const hasKeys = ctx.hasKeys && typeof ctx.hasKeys === "object" ? ctx.hasKeys : {};
     for (const provider of providers) {
       if (hasKeys[provider.id] === true || provider.authAvailable === true) configured.add(provider.id);
+    }
+    for (const provider of providers) {
+      if (provider.keyEnv && coreConfigHasKey(provider.keyEnv)) configured.add(provider.id);
     }
     const customs = ctx.customModels && typeof ctx.customModels === "object" ? ctx.customModels : {};
     const models = [];
