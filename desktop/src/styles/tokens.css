@@ -11,7 +11,7 @@
   --font-size-meta: 12.5px;
   --font-size-body: 14px;
   --font-size-section: 16px;
-  --font-size-prose: 18px;
+  --font-size-prose: 16px;
   --font-size-welcome: 22px;
   --font-size-hero: 32px;
   --font-weight-regular: 400;
@@ -20,7 +20,7 @@
   --line-height-tight: 1.35;
   --line-height-normal: 1.5;
   --line-height-code: 1.6;
-  --line-height-prose: 1.75;
+  --line-height-prose: 1.7;
   --radius-chip: 6px;
   --radius-control: 8px;
   --radius-block: 10px;
@@ -540,11 +540,11 @@
 /* ---- conversation prose size (after compact: explicit setting wins,
    md included so compact density cannot silently override the default) ---- */
 [data-prose-size="sm"] {
-  --font-size-prose: 16px;
+  --font-size-prose: 15px;
 }
 [data-prose-size="md"] {
-  --font-size-prose: 18px;
+  --font-size-prose: 16px;
 }
 [data-prose-size="lg"] {
-  --font-size-prose: 20px;
+  --font-size-prose: 18px;
 }

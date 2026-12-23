@@ -22,9 +22,8 @@ export function InlineCode({
   return (
     <code
       className={cn(
-        "rounded-[var(--radius-tiny)] border border-[var(--color-line)]",
-        "bg-[var(--color-elevated)] px-1.5 py-px font-code",
-        "text-[length:var(--font-size-meta)] text-[var(--color-secondary)]",
+        "rounded-[var(--radius-tiny)] bg-[color-mix(in_srgb,var(--color-primary)_7%,transparent)] px-1 font-code",
+        "text-[length:calc(1em*0.85)] text-[var(--color-secondary)]",
         className,
       )}
     >

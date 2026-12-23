@@ -53,12 +53,12 @@ const MdPiece = memo(function MdPiece({ block }: { block: MdBlock }) {
     case "heading": {
       const size =
         block.level <= 2
-          ? "text-[length:var(--font-size-welcome)]"
+          ? "text-[length:calc(var(--font-size-prose)*1.22)] leading-snug"
           : block.level === 3
             ? "text-[length:var(--font-size-prose)]"
             : "text-[length:var(--font-size-section)]";
       return (
-        <p className={`m-0 mb-2 mt-3 text-[var(--color-primary)] font-semibold ${size} first:mt-0`}>
+        <p className={`m-0 mb-2.5 mt-5 text-[var(--color-primary)] font-semibold ${size} first:mt-0`}>
           <Inline text={block.text} />
         </p>
       );
@@ -66,14 +66,14 @@ const MdPiece = memo(function MdPiece({ block }: { block: MdBlock }) {
 
     case "list": {
       const items = block.items.map((item, i) => (
-        <li key={i} className="whitespace-pre-wrap break-words marker:text-[var(--color-muted)]">
+        <li key={i} className="whitespace-pre-wrap break-words pl-1.5 marker:text-[var(--color-muted)]">
           <Inline text={item} />
         </li>
       ));
       return block.ordered ? (
-        <ol className="m-0 mb-3 mr-0 ml-4 list-decimal space-y-1 pl-1">{items}</ol>
+        <ol className="m-0 mb-3.5 ml-6 list-decimal space-y-1.5 [list-style-position:outside]">{items}</ol>
       ) : (
-        <ul className="m-0 mb-3 mr-0 ml-4 list-disc space-y-1 pl-1">{items}</ul>
+        <ul className="m-0 mb-3.5 ml-6 list-disc space-y-1.5 [list-style-position:outside]">{items}</ul>
       );
     }
 
@@ -129,7 +129,7 @@ const MdPiece = memo(function MdPiece({ block }: { block: MdBlock }) {
           {block.text.split(/\n{2,}/).map((para, j) => (
             <p
               key={j}
-              className="m-0 mb-3 last:mb-0 whitespace-pre-wrap break-words"
+              className="m-0 mb-3.5 last:mb-0 whitespace-pre-wrap break-words"
             >
               <Inline text={para} />
             </p>

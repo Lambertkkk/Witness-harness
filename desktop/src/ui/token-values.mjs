@@ -388,7 +388,7 @@ export const fontSize = {
   meta: "12.5px",
   body: "14px",
   section: "16px",
-  prose: "18px",
+  prose: "16px",
   welcome: "22px",
   hero: "32px",
 };
@@ -400,7 +400,7 @@ export const fontFamily = {
   code: '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", ui-monospace, monospace',
 };
 
-export const lineHeight = { tight: "1.35", normal: "1.5", code: "1.6", prose: "1.75" };
+export const lineHeight = { tight: "1.35", normal: "1.5", code: "1.6", prose: "1.7" };
 
 /* ---- motion ---- */
 export const motion = {
@@ -505,7 +505,7 @@ export const densities = {
 };
 
 /* Conversation prose size steps (Settings → 对话字号). */
-export const proseSizes = { sm: "16px", md: "18px", lg: "20px" };
+export const proseSizes = { sm: "15px", md: "16px", lg: "18px" };
 
 /* ---- code syntax tones: five vivid-but-balanced colours, text only ---- */
 export const darkCode = {
