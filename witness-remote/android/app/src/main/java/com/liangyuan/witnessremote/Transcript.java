@@ -17,6 +17,7 @@ final class Transcript {
     static final int KIND_TOOL = 2;
     static final int KIND_APPROVAL = 3;
     static final int KIND_NOTICE = 4;
+    static final int KIND_REASONING = 5;
 
     private static final Pattern DANGER = Pattern.compile(
             "rm |rmdir|del |git reset|git clean|drop |truncate",
@@ -41,6 +42,18 @@ final class Transcript {
         }
     }
 
+    static final class ReasoningItem extends Item {
+        String text = "";
+        boolean finished;
+        boolean expanded;
+        boolean userToggled;
+
+        @Override
+        int kind() {
+            return KIND_REASONING;
+        }
+    }
+
     static final class ToolItem extends Item {
         final String callId;
         final String name;
@@ -49,7 +62,8 @@ final class Transcript {
         boolean finished;
         boolean ok;
         long durationMs;
-        boolean expanded;
+        boolean expanded = true;
+        boolean userToggled;
 
         ToolItem(String callId, String name, String args) {
             this.callId = callId == null ? "" : callId;
@@ -105,6 +119,7 @@ final class Transcript {
     private final Map<String, ToolItem> tools = new HashMap<>();
     private final Map<String, ApprovalItem> approvals = new LinkedHashMap<>();
     private Bubble activeAssistant;
+    private ReasoningItem activeReasoning;
     private boolean running;
 
     List<Item> items() {
@@ -121,7 +136,10 @@ final class Transcript {
 
     void setRunning(boolean value) {
         running = value;
-        if (!value) activeAssistant = null;
+        if (!value) {
+            activeAssistant = null;
+            finishReasoning();
+        }
     }
 
     void clear() {
@@ -129,18 +147,21 @@ final class Transcript {
         tools.clear();
         approvals.clear();
         activeAssistant = null;
+        activeReasoning = null;
         running = false;
     }
 
     boolean addLocalUserMessage(String text) {
         if (text == null || text.trim().isEmpty()) return false;
         activeAssistant = null;
+        finishReasoning();
         items.add(new Bubble(true, text));
         return true;
     }
 
     boolean addError(String message) {
         activeAssistant = null;
+        finishReasoning();
         items.add(new NoticeItem(message == null || message.isEmpty() ? "发生未知错误" : message, true));
         running = false;
         return true;
@@ -152,6 +173,13 @@ final class Transcript {
         return true;
     }
 
+    private void finishReasoning() {
+        if (activeReasoning == null) return;
+        activeReasoning.finished = true;
+        if (!activeReasoning.userToggled) activeReasoning.expanded = false;
+        activeReasoning = null;
+    }
+
     boolean processUpdate(JSONObject update) {
         if (update == null) return false;
         String type = update.optString("type", "");
@@ -159,10 +187,12 @@ final class Transcript {
             case "agent_start":
                 running = true;
                 activeAssistant = null;
+                finishReasoning();
                 return true;
             case "turn_start":
                 running = true;
                 activeAssistant = null;
+                finishReasoning();
                 return true;
             case "user_message": {
                 String text = update.optString("text", "");
@@ -172,12 +202,14 @@ final class Transcript {
                 }
                 if (text.trim().isEmpty()) return false;
                 activeAssistant = null;
+                finishReasoning();
                 items.add(new Bubble(true, text));
                 return true;
             }
             case "text_delta": {
                 String delta = update.optString("delta", "");
                 if (delta.isEmpty()) return false;
+                finishReasoning();
                 if (activeAssistant == null) {
                     activeAssistant = new Bubble(false, "");
                     items.add(activeAssistant);
@@ -188,6 +220,7 @@ final class Transcript {
             case "text_final": {
                 String text = update.optString("text", "");
                 if (text.isEmpty()) return false;
+                finishReasoning();
                 if (activeAssistant == null) {
                     activeAssistant = new Bubble(false, text);
                     items.add(activeAssistant);
@@ -197,11 +230,30 @@ final class Transcript {
                 activeAssistant = null;
                 return true;
             }
-            case "reasoning_delta":
-            case "reasoning_final":
-                return false;
+            case "reasoning_delta": {
+                String delta = update.optString("delta", "");
+                if (delta.isEmpty()) return false;
+                if (activeReasoning == null) {
+                    activeReasoning = new ReasoningItem();
+                    items.add(activeReasoning);
+                }
+                activeReasoning.text += delta;
+                return true;
+            }
+            case "reasoning_final": {
+                String text = update.optString("text", "");
+                if (activeReasoning == null) {
+                    if (text.trim().isEmpty()) return false;
+                    activeReasoning = new ReasoningItem();
+                    items.add(activeReasoning);
+                }
+                if (!text.isEmpty()) activeReasoning.text = text;
+                finishReasoning();
+                return true;
+            }
             case "tool_start": {
                 activeAssistant = null;
+                finishReasoning();
                 String callId = update.optString("callId", "");
                 ToolItem tool = new ToolItem(callId, update.optString("name", "tool"),
                         update.optString("args", ""));
@@ -220,6 +272,7 @@ final class Transcript {
                 }
                 tool.finished = true;
                 tool.ok = update.optBoolean("ok", false);
+                if (!tool.userToggled) tool.expanded = false;
                 String summary = update.optString("summary", "");
                 if (!summary.isEmpty()) tool.summary = summary;
                 tool.durationMs = update.optLong("durationMs", 0);
@@ -273,6 +326,7 @@ final class Transcript {
             case "agent_end": {
                 running = false;
                 activeAssistant = null;
+                finishReasoning();
                 String reason = update.optString("reason", "completed");
                 if ("aborted".equals(reason) || "cancelled".equals(reason)) {
                     items.add(new NoticeItem("已停止", false));

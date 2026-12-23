@@ -26,6 +26,21 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
     }
 
     private static final Pattern CODE_BLOCK = Pattern.compile("(?s)```[^\\n]*\\n(.*?)```");
+    private static final Pattern INLINE_CODE = Pattern.compile("`([^`\\n]+)`");
+    private static final Pattern HEADING = Pattern.compile("^\\s{0,3}(#{1,6})\\s+(.*)$");
+    private static final Pattern HR = Pattern.compile("^\\s*(-{3,}|\\*{3,}|_{3,})\\s*$");
+    private static final Pattern QUOTE = Pattern.compile("^\\s*>\\s?(.*)$");
+    private static final Pattern UL_ITEM = Pattern.compile("^\\s*[-*+]\\s+(.*)$");
+    private static final Pattern TASK_ITEM = Pattern.compile("^\\s*[-*+]\\s+\\[( |x|X)\\]\\s+(.*)$");
+    private static final Pattern OL_ITEM = Pattern.compile("^\\s*\\d+[.)]\\s+(.*)$");
+    private static final Pattern TABLE_SEPARATOR = Pattern.compile("^\\s*\\|?[\\s:|-]+\\|?\\s*$");
+    private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)");
+    private static final Pattern AUTO_LINK = Pattern.compile("&lt;(https?://[^\\s]+?)&gt;");
+    private static final Pattern STRIKE = Pattern.compile("~~([^~]+)~~");
+    private static final Pattern BOLD = Pattern.compile("\\*\\*([^*]+)\\*\\*");
+    private static final Pattern BOLD_UNDERSCORE = Pattern.compile("(?<![\\w])__([^_]+)__(?![\\w])");
+    private static final Pattern ITALIC = Pattern.compile("\\*([^*]+)\\*");
+    private static final Pattern ITALIC_UNDERSCORE = Pattern.compile("(?<![\\w])_([^_]+)_(?![\\w])");
 
     private final Transcript transcript;
     private final ApprovalCallback callback;
@@ -56,6 +71,8 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
                 return new BubbleHolder(inflater.inflate(R.layout.item_message_assistant, parent, false));
             case Transcript.KIND_TOOL:
                 return new ToolHolder(inflater.inflate(R.layout.item_tool, parent, false));
+            case Transcript.KIND_REASONING:
+                return new ReasoningHolder(inflater.inflate(R.layout.item_reasoning, parent, false));
             case Transcript.KIND_APPROVAL:
                 return new ApprovalHolder(inflater.inflate(R.layout.item_approval, parent, false));
             default:
@@ -70,6 +87,8 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
             ((BubbleHolder) holder).bind((Transcript.Bubble) item);
         } else if (holder instanceof ToolHolder && item instanceof Transcript.ToolItem) {
             ((ToolHolder) holder).bind((Transcript.ToolItem) item);
+        } else if (holder instanceof ReasoningHolder && item instanceof Transcript.ReasoningItem) {
+            ((ReasoningHolder) holder).bind((Transcript.ReasoningItem) item);
         } else if (holder instanceof ApprovalHolder && item instanceof Transcript.ApprovalItem) {
             ((ApprovalHolder) holder).bind((Transcript.ApprovalItem) item, callback);
         } else if (holder instanceof NoticeHolder && item instanceof Transcript.NoticeItem) {
@@ -87,8 +106,10 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
 
         void bind(Transcript.Bubble bubble) {
             if (bubble.user) {
+                text.setMovementMethod(null);
                 text.setText(bubble.text);
             } else {
+                text.setMovementMethod(LinkMovementMethod.getInstance());
                 text.setText(renderMarkdown(bubble.text));
             }
             text.setTextColor(ContextCompat.getColor(itemView.getContext(),
@@ -116,6 +137,7 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
                 if (tag instanceof Transcript.ToolItem) {
                     Transcript.ToolItem tool = (Transcript.ToolItem) tag;
                     tool.expanded = !tool.expanded;
+                    tool.userToggled = true;
                     int position = getBindingAdapterPosition();
                     if (position != RecyclerView.NO_POSITION) {
                         notifyItemChanged(position);
@@ -129,9 +151,9 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
             name.setText(tool.name);
             String pretty = Ui.prettyArgs(tool.args);
             args.setText(pretty);
-            args.setVisibility(pretty.isEmpty() ? View.GONE : View.VISIBLE);
-            args.setMaxLines(tool.expanded ? 30 : 2);
-            args.setEllipsize(tool.expanded ? null : TextUtils.TruncateAt.END);
+            args.setVisibility(tool.expanded && !pretty.isEmpty() ? View.VISIBLE : View.GONE);
+            args.setMaxLines(30);
+            args.setEllipsize(TextUtils.TruncateAt.END);
             bullet.setText(tool.expanded ? "▾" : "▸");
             if (!tool.finished) {
                 state.setText("运行中");
@@ -148,6 +170,50 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
             boolean showSummary = tool.expanded && !tool.summary.isEmpty();
             summary.setVisibility(showSummary ? View.VISIBLE : View.GONE);
             if (showSummary) summary.setText(Ui.compact(tool.summary, 5000));
+        }
+    }
+
+    private final class ReasoningHolder extends RecyclerView.ViewHolder {
+        private final TextView bullet;
+        private final TextView title;
+        private final TextView state;
+        private final TextView body;
+
+        ReasoningHolder(@NonNull View itemView) {
+            super(itemView);
+            bullet = itemView.findViewById(R.id.tvReasoningBullet);
+            title = itemView.findViewById(R.id.tvReasoningTitle);
+            state = itemView.findViewById(R.id.tvReasoningState);
+            body = itemView.findViewById(R.id.tvReasoningBody);
+            itemView.setOnClickListener(view -> {
+                Object tag = view.getTag();
+                if (tag instanceof Transcript.ReasoningItem) {
+                    Transcript.ReasoningItem reasoning = (Transcript.ReasoningItem) tag;
+                    reasoning.expanded = !reasoning.expanded;
+                    reasoning.userToggled = true;
+                    int position = getBindingAdapterPosition();
+                    if (position != RecyclerView.NO_POSITION) {
+                        notifyItemChanged(position);
+                    }
+                }
+            });
+        }
+
+        void bind(Transcript.ReasoningItem reasoning) {
+            itemView.setTag(reasoning);
+            title.setText("思考过程");
+            bullet.setText(reasoning.expanded ? "▾" : "▸");
+            if (!reasoning.finished) {
+                state.setText("思考中…");
+                state.setTextColor(ContextCompat.getColor(itemView.getContext(), R.color.accent));
+            } else {
+                state.setText(reasoning.text.length() + " 字");
+                state.setTextColor(ContextCompat.getColor(itemView.getContext(), R.color.text_muted));
+            }
+            body.setVisibility(reasoning.expanded ? View.VISIBLE : View.GONE);
+            if (reasoning.expanded) {
+                body.setText(renderMarkdown(reasoning.text));
+            }
         }
     }
 
@@ -222,23 +288,146 @@ final class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder>
     static CharSequence renderMarkdown(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         String escaped = TextUtils.htmlEncode(raw);
-        Matcher matcher = CODE_BLOCK.matcher(escaped);
-        List<String> blocks = new ArrayList<>();
-        StringBuffer replaced = new StringBuffer();
-        while (matcher.find()) {
-            blocks.add(matcher.group(1));
-            matcher.appendReplacement(replaced, "\u0001B" + (blocks.size() - 1) + "\u0001");
+
+        // Pull fenced code blocks and inline code into placeholders
+        // first, so no other rule rewrites inside code (e.g. ** in a
+        // snippet must stay literal).
+        List<String> codeSpans = new ArrayList<>();
+        Matcher blockMatcher = CODE_BLOCK.matcher(escaped);
+        StringBuffer stage = new StringBuffer();
+        while (blockMatcher.find()) {
+            codeSpans.add(blockMatcher.group(1));
+            blockMatcher.appendReplacement(stage, "\u0001B" + (codeSpans.size() - 1) + "\u0001");
         }
-        matcher.appendTail(replaced);
-        String text = replaced.toString();
-        text = Pattern.compile("`([^`\\n]+)`").matcher(text).replaceAll("<tt>$1</tt>");
-        text = Pattern.compile("\\*\\*([^*\\n]+)\\*\\*").matcher(text).replaceAll("<b>$1</b>");
-        text = text.replace("\n", "<br>");
-        for (int i = 0; i < blocks.size(); i++) {
-            String code = blocks.get(i).replace("\n", "<br>");
-            text = text.replace("\u0001B" + i + "\u0001", "<br><tt>" + code + "</tt><br>");
+        blockMatcher.appendTail(stage);
+        Matcher inlineMatcher = INLINE_CODE.matcher(stage.toString());
+        StringBuffer staged = new StringBuffer();
+        while (inlineMatcher.find()) {
+            codeSpans.add(inlineMatcher.group(1));
+            inlineMatcher.appendReplacement(staged, "\u0001B" + (codeSpans.size() - 1) + "\u0001");
         }
+        inlineMatcher.appendTail(staged);
+
+        StringBuilder html = new StringBuilder();
+        String listTag = null;
+        boolean inQuote = false;
+        boolean inTable = false;
+        for (String rawLine : staged.toString().split("\n", -1)) {
+            String line = rawLine;
+            int end = line.length();
+            while (end > 0 && Character.isWhitespace(line.charAt(end - 1))) end--;
+            line = line.substring(0, end);
+            String trimmed = line.trim();
+            Matcher m;
+
+            if (trimmed.isEmpty()) {
+                if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+                if (inQuote) { html.append("</blockquote>"); inQuote = false; }
+                inTable = false;
+                html.append("<br>");
+                continue;
+            }
+
+            boolean tableRow = trimmed.contains("|")
+                    && (trimmed.startsWith("|") || inTable || TABLE_SEPARATOR.matcher(line).matches());
+            if (tableRow) {
+                if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+                if (inQuote) { html.append("</blockquote>"); inQuote = false; }
+                if (TABLE_SEPARATOR.matcher(line).matches()) {
+                    inTable = true;
+                    continue;
+                }
+                boolean header = !inTable;
+                inTable = true;
+                String body = trimmed;
+                if (body.startsWith("|")) body = body.substring(1);
+                if (body.endsWith("|")) body = body.substring(0, body.length() - 1);
+                StringBuilder row = new StringBuilder();
+                String[] cells = body.split("\\|", -1);
+                for (int i = 0; i < cells.length; i++) {
+                    if (i > 0) row.append(" · ");
+                    row.append(inlineMarkdown(cells[i].trim()));
+                }
+                if (header) html.append("<b>").append(row).append("</b><br>");
+                else html.append(row).append("<br>");
+                continue;
+            }
+            inTable = false;
+
+            if ((m = HEADING.matcher(line)).find()) {
+                if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+                if (inQuote) { html.append("</blockquote>"); inQuote = false; }
+                int level = Math.min(m.group(1).length(), 6);
+                html.append("<h").append(level).append('>')
+                        .append(inlineMarkdown(m.group(2).trim()))
+                        .append("</h").append(level).append('>');
+                continue;
+            }
+            if (HR.matcher(line).matches()) {
+                if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+                if (inQuote) { html.append("</blockquote>"); inQuote = false; }
+                html.append("<hr>");
+                continue;
+            }
+            if ((m = QUOTE.matcher(line)).find()) {
+                if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+                if (!inQuote) { html.append("<blockquote>"); inQuote = true; }
+                html.append(inlineMarkdown(m.group(1))).append("<br>");
+                continue;
+            }
+            if (inQuote) { html.append("</blockquote>"); inQuote = false; }
+
+            String wantList = null;
+            String item = null;
+            Matcher task = TASK_ITEM.matcher(line);
+            Matcher ul = UL_ITEM.matcher(line);
+            Matcher ol = OL_ITEM.matcher(line);
+            if (task.find()) {
+                wantList = "ul";
+                item = ("x".equalsIgnoreCase(task.group(1)) ? "☑ " : "☐ ") + task.group(2);
+            } else if (ul.find()) {
+                wantList = "ul";
+                item = ul.group(1);
+            } else if (ol.find()) {
+                wantList = "ol";
+                item = ol.group(1);
+            }
+            if (wantList != null) {
+                if (listTag == null) {
+                    html.append('<').append(wantList).append('>');
+                    listTag = wantList;
+                } else if (!listTag.equals(wantList)) {
+                    html.append("</").append(listTag).append('>')
+                            .append('<').append(wantList).append('>');
+                    listTag = wantList;
+                }
+                html.append("<li>").append(inlineMarkdown(item)).append("</li>");
+                continue;
+            }
+            if (listTag != null) { html.append("</").append(listTag).append('>'); listTag = null; }
+            html.append(inlineMarkdown(line)).append("<br>");
+        }
+        if (listTag != null) html.append("</").append(listTag).append('>');
+        if (inQuote) html.append("</blockquote>");
+        String text = html.toString();
+        for (int i = 0; i < codeSpans.size(); i++) {
+            String code = codeSpans.get(i).replace("\n", "<br>");
+            text = text.replace("\u0001B" + i + "\u0001", "<tt>" + code + "</tt>");
+        }
+        while (text.startsWith("<br>")) text = text.substring(4);
+        while (text.endsWith("<br>")) text = text.substring(0, text.length() - 4);
         Spanned spanned = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY);
         return spanned;
+    }
+
+    private static String inlineMarkdown(String s) {
+        String out = MD_LINK.matcher(s).replaceAll("<a href=\"$2\">$1</a>");
+        out = AUTO_LINK.matcher(out).replaceAll("<a href=\"$1\">$1</a>");
+        out = STRIKE.matcher(out).replaceAll("<strike>$1</strike>");
+        out = BOLD.matcher(out).replaceAll("<b>$1</b>");
+        out = BOLD_UNDERSCORE.matcher(out).replaceAll("<b>$1</b>");
+        out = ITALIC.matcher(out).replaceAll("<i>$1</i>");
+        out = ITALIC_UNDERSCORE.matcher(out).replaceAll("<i>$1</i>");
+        return out;
     }
 }
