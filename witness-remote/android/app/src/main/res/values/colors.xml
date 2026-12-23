@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#050505</color>
+    <color name="surface">#151515</color>
+    <color name="surface_high">#303030</color>
+    <color name="surface_bubble">#202020</color>
+    <color name="outline">#3B3B3B</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#D9D9D9</color>
+    <color name="text_muted">#9A9A9A</color>
+    <color name="accent">#E0E0E0</color>
+    <color name="accent_strong">#FFFFFF</color>
+    <color name="accent_ink">#111111</color>
+    <color name="user_bubble">#3A3A3A</color>
+    <color name="success">#6E9B7E</color>
+    <color name="success_bg">#1A241E</color>
+    <color name="warning">#C9A96A</color>
+    <color name="warning_bg">#242017</color>
+    <color name="danger">#FF7A72</color>
+    <color name="danger_bg">#2A1919</color>
+    <color name="ripple">#22FFFFFF</color>
+    <color name="transparent">#00000000</color>
+    <color name="icon_bg">#0D0D0D</color>
+</resources>

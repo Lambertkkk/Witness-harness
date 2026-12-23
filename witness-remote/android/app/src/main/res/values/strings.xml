@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Witness Remote</string>
+    <string name="notification_channel_name">Witness 连接通知</string>
+    <string name="notification_channel_description">只在手机连接电脑期间显示任务状态</string>
+    <string name="connection_channel_name">Witness 连接状态</string>
+    <string name="connection_channel_description">连接电脑期间常驻，断开后自动消失</string>
+</resources>

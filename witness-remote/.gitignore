@@ -1,0 +1,19 @@
+# local build output and dependencies
+node_modules/
+dist/
+pc/build/
+pc/dist/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.log
+*.tsbuildinfo
+
+# signing material — never commit
+android/keystore/
+android/keystore.properties
+
+# local reference snapshot and packaged artifacts
+source-extract/
+witness-source.zip

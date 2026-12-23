@@ -21,6 +21,7 @@ It is adapted end-to-end for **DeepSeek V4.1 Flash 1214** (the current `deepseek
 - **Atomic `/undo`** — an isolated bare shadow-Git repo (`.harness/shadow.git`) snapshots the workspace at turn boundaries, so undo rolls back conversation and disk together — files created after the checkpoint are deleted, pre-existing files are never touched.
 - **Prefix-cache friendly by construction** — tool definitions and skill catalogs are sorted by name, volatile environment data goes last in the system prompt, and cache-hit tokens from the API are surfaced in the UI. Long sessions routinely run at 85%+ cache hit on cache-reporting routes.
 - **Desktop client** — Electron + React: windowed transcript rendering (80-node anchored window), real PTY terminals (bottom bar or right dock, inline run cards with send-result-back), streaming SenseVoice dictation, QQ-style region screenshots, system-tray background mode, and an 8-theme design-token system (generated CSS, lint-enforced).
+- **Android remote companion** — optional add-on in [`witness-remote/`](witness-remote/README.md): continue the same Witness session from Android over a device-token-protected Tailscale Funnel, with a dedicated **Remote connection** page in both desktop and mobile clients.
 
 ## Quick start
 
