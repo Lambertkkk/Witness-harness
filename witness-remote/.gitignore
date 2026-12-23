@@ -11,7 +11,7 @@ android/local.properties
 *.tsbuildinfo
 
 # signing material — never commit
-android/keystore/
+android/keystore
 android/keystore.properties
 
 # local reference snapshot and packaged artifacts
